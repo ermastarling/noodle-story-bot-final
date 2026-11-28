@@ -34,8 +34,8 @@
     "@discordjs/rest": "^2.6.3",
     "better-sqlite3": "^12.11.1",
     "discord.js": "^13.17.1",
-    "dotenv": "^18.0.9",
-    "jose": "^6.2.14",
+    "dotenv": "^18.0.10",
+    "jose": "^6.2.18",
     "node-cron": "^4.6.0"
   },
   "overrides": {
@@ -43,6 +43,6 @@
     "minimatch": "^11.0.1"
   },
   "devDependencies": {
-    "eslint": "^10.13.0"
+    "eslint": "^10.15.0"
   }
 }
