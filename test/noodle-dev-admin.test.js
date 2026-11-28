@@ -24,6 +24,7 @@ test("noodle-dev command schema includes admin control group", () => {
     "game_update_schedule",
     "giveaway_entries",
     "giveaway_valor_fulfilled",
+    "party_migrate",
     "recipe",
     "season_event",
     "spec",
@@ -38,10 +39,13 @@ test("noodle-dev command schema includes admin control group", () => {
   const giveawayEntriesSub = (adminGroup.options ?? []).find((option) => option.name === "giveaway_entries");
   const valorFulfilledSub = (adminGroup.options ?? []).find((option) => option.name === "giveaway_valor_fulfilled");
   const deliveryReconcileSub = (adminGroup.options ?? []).find((option) => option.name === "delivery_reconcile");
+  const partyMigrateSub = (adminGroup.options ?? []).find((option) => option.name === "party_migrate");
   const specIdOption = (specSub?.options ?? []).find((option) => option.name === "spec_id");
   const recipeIdOption = (recipeSub?.options ?? []).find((option) => option.name === "recipe_id");
   const eventIdOption = (seasonEventSub?.options ?? []).find((option) => option.name === "event_id");
 
+  assert.deepEqual((partyMigrateSub?.options ?? []).map((option) => option.name), ["party_id", "target_server_id"]);
+  assert.ok((partyMigrateSub?.options ?? []).every((option) => option.required));
   assert.equal(specIdOption?.autocomplete, true);
   assert.equal(recipeIdOption?.autocomplete, true);
   assert.equal(eventIdOption?.autocomplete, true);
@@ -57,6 +61,19 @@ test("noodle-dev command schema includes admin control group", () => {
     "message_id",
     "verified_absent"
   ]);
+});
+
+test("noodle-dev subcommands and groups use the exact dev-only description", () => {
+  const schema = noodleDevCommand.data.toJSON();
+  const assertDevOnlyDescriptions = (options = []) => {
+    for (const option of options) {
+      if (option.type !== 1 && option.type !== 2) continue;
+      assert.equal(option.description, "Dev only.", `${option.name} must use the exact dev-only description`);
+      assertDevOnlyDescriptions(option.options);
+    }
+  };
+
+  assertDevOnlyDescriptions(schema.options);
 });
 
 test("noodle-dev admin recipe autocomplete includes event recipes", async () => {

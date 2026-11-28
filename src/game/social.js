@@ -307,6 +307,90 @@ export function getParty(db, partyId) {
 }
 
 /**
+ * Move an active party to another server without changing its members or points.
+ */
+export function migratePartyToServer(db, partyIdPrefix, targetServerId) {
+  const normalizedPrefix = String(partyIdPrefix ?? "").trim();
+  const normalizedTargetServerId = String(targetServerId ?? "").trim();
+  if (!/^[\da-f-]{8,36}$/i.test(normalizedPrefix)) {
+    throw new Error("Party ID must be at least 8 characters");
+  }
+  if (!normalizedTargetServerId) {
+    throw new Error("Target server ID is required");
+  }
+
+  return db.transaction(() => {
+    const matches = db.prepare(
+      "SELECT * FROM guild_parties WHERE party_id LIKE ? ORDER BY created_at DESC"
+    ).all(`${normalizedPrefix}%`);
+    if (!matches.length) {
+      throw new Error("Party not found");
+    }
+    if (matches.length > 1) {
+      throw new Error("Party ID prefix is ambiguous");
+    }
+
+    const party = matches[0];
+    if (party.status !== "active") {
+      throw new Error("Only active parties can be migrated");
+    }
+    if (party.server_id === normalizedTargetServerId) {
+      return {
+        partyId: party.party_id,
+        sourceServerId: party.server_id,
+        targetServerId: normalizedTargetServerId,
+        migrated: false
+      };
+    }
+
+    if (getActiveSharedOrderByParty(db, party.party_id)) {
+      throw new Error("Complete or cancel the party's active shared order before migrating");
+    }
+
+    const activeMemberCount = db.prepare(
+      "SELECT COUNT(*) AS count FROM party_members WHERE party_id = ? AND left_at IS NULL"
+    ).get(party.party_id).count;
+    if (activeMemberCount === 0) {
+      throw new Error("Party has no active members");
+    }
+
+    const destinationConflict = db.prepare(`
+      SELECT target_member.user_id
+      FROM party_members moving_member
+      JOIN party_members target_member
+        ON target_member.user_id = moving_member.user_id
+       AND target_member.party_id != moving_member.party_id
+       AND target_member.left_at IS NULL
+      JOIN guild_parties target_party
+        ON target_party.party_id = target_member.party_id
+       AND target_party.server_id = ?
+       AND target_party.status = 'active'
+      WHERE moving_member.party_id = ?
+        AND moving_member.left_at IS NULL
+      LIMIT 1
+    `).get(normalizedTargetServerId, party.party_id);
+    if (destinationConflict) {
+      throw new Error("A party member already belongs to an active party in the destination server");
+    }
+
+    const result = db.prepare(
+      "UPDATE guild_parties SET server_id = ? WHERE party_id = ? AND server_id = ? AND status = 'active'"
+    ).run(normalizedTargetServerId, party.party_id, party.server_id);
+    if (result.changes !== 1) {
+      throw new Error("Party changed while migration was in progress");
+    }
+
+    return {
+      partyId: party.party_id,
+      sourceServerId: party.server_id,
+      targetServerId: normalizedTargetServerId,
+      migrated: true,
+      activeMemberCount
+    };
+  })();
+}
+
+/**
  * Repair party integrity for a party id (or id prefix) in a server.
  * Fixes:
  * 1) Leader is not an active member.

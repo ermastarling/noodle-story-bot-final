@@ -16,6 +16,7 @@ applyTo: "src/**/*.js, test/**/*.js, scripts/**/*.js, README.md, docs/**/*.md, .
 - Reuse shared formatters, effect calculators, and content loaders.
 - Avoid repeated expensive operations in hot command paths; cache or precompute where practical.
 - Keep component custom IDs compact and parseable; use token mapping when IDs would become long or brittle.
+- Every `/noodle-dev` subcommand and subcommand group must use the exact description `Dev only.`; do not append feature-specific text. Keep access restrictions in runtime authorization checks.
 
 ## Components V2 Payload Contracts
 - Never spread a `buildComponentsV2*` payload and then overwrite `components` in the same object; compose action rows into `mainComponents` before building the V2 payload.

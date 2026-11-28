@@ -160,7 +160,7 @@ const noodleDevData = new SlashCommandBuilder()
       .addSubcommand((sc) =>
         sc
           .setName("giveaway_entries")
-          .setDescription("Dev only. View entrants in a currently open weekly giveaway.")
+          .setDescription("Dev only.")
           .addStringOption((o) => o.setName("giveaway_id").setDescription("Open giveaway (current week)").setRequired(true).setAutocomplete(true))
           .addIntegerOption((o) => o.setName("page").setDescription("Entrant page (20 users per page)").setRequired(false).setMinValue(1).setMaxValue(10000))
       )
@@ -169,6 +169,23 @@ const noodleDevData = new SlashCommandBuilder()
           .setName("giveaway_valor_fulfilled")
           .setDescription("Dev only.")
           .addStringOption((o) => o.setName("giveaway_id").setDescription("Giveaway ID to confirm").setRequired(true).setAutocomplete(true))
+      )
+      .addSubcommand((sc) =>
+        sc
+          .setName("party_migrate")
+          .setDescription("Dev only.")
+          .addStringOption((o) =>
+            o
+              .setName("party_id")
+              .setDescription("Party ID or unambiguous prefix (at least 8 characters)")
+              .setRequired(true)
+          )
+          .addStringOption((o) =>
+            o
+              .setName("target_server_id")
+              .setDescription("Destination Discord server ID")
+              .setRequired(true)
+          )
       )
   )
   .addSubcommand((sc) =>

@@ -125,6 +125,7 @@ import {
   clearExpiredBlessings,
   BLESSING_EFFECTS,
   repairPartyRecord,
+  migratePartyToServer,
   getActiveSharedOrderByParty
 } from "../game/social.js";
 import {
@@ -8262,6 +8263,51 @@ if (inDevPath && sub === "repair_party") {
             isError: true
           }),
         ephemeral: true
+      });
+    }
+  });
+}
+
+if (inDevPath && sub === "admin_party_migrate") {
+  const partyIdInput = opt.getString("party_id")?.trim();
+  const targetServerId = opt.getString("target_server_id")?.trim();
+
+  if (!db) {
+    return commit({
+      content: " ",
+      ...buildDevAdminNoticePayload({ message: "Database unavailable in this environment.", isError: true })
+    });
+  }
+  if (!partyIdInput || !/^[\da-f-]{8,36}$/i.test(partyIdInput)) {
+    return commit({
+      content: " ",
+      ...buildDevAdminNoticePayload({ message: "Provide a party ID or an unambiguous prefix of at least 8 characters.", isError: true })
+    });
+  }
+  if (!targetServerId || !/^\d{17,20}$/.test(targetServerId)) {
+    return commit({
+      content: " ",
+      ...buildDevAdminNoticePayload({ message: "Provide a valid destination Discord server ID.", isError: true })
+    });
+  }
+
+  return await withLock(db, `lock:party:migrate:${partyIdInput}`, owner, 8000, async () => {
+    try {
+      const result = migratePartyToServer(db, partyIdInput, targetServerId);
+      const message = result.migrated
+        ? `${getIcon("status_complete")} Migrated party **${result.partyId}** from server \`${result.sourceServerId}\` to \`${result.targetServerId}\`. Members and contribution points were preserved.`
+        : `Party **${result.partyId}** is already assigned to server \`${result.targetServerId}\`; no changes were made.`;
+      return commit({
+        content: " ",
+        ...buildDevAdminNoticePayload({ message })
+      });
+    } catch (err) {
+      return commit({
+        content: " ",
+        ...buildDevAdminNoticePayload({
+          message: `${getIcon("error")} Party migration failed: ${err?.message || "unknown error"}`,
+          isError: true
+        })
       });
     }
   });
