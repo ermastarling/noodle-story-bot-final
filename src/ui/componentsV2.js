@@ -865,6 +865,37 @@ export async function rawChannelSendMessage(client, channelId, payload, { botTok
   return rest.post(`/channels/${resolvedChannelId}/messages`, { body: data });
 }
 
+export async function rawChannelEditMessage(client, channelId, messageId, payload, { botToken = "" } = {}) {
+  const resolvedChannelId = String(channelId || "").trim();
+  const resolvedMessageId = String(messageId || "").trim();
+  if (!resolvedChannelId || !resolvedMessageId) {
+    throw new Error("Raw channel message edit unavailable: missing channelId or messageId");
+  }
+
+  const data = normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL });
+  if ((Number(data.flags) & MESSAGE_FLAG_EPHEMERAL) !== 0) {
+    data.flags = Number(data.flags) & ~MESSAGE_FLAG_EPHEMERAL;
+  }
+
+  if (client?.api) {
+    try {
+      return await client.api.channels(resolvedChannelId).messages(resolvedMessageId).patch({ data });
+    } catch (error) {
+      if (!isClientTokenUnavailableError(error)) throw error;
+      const token = resolveBotToken(client, botToken);
+      if (!token) throw error;
+      client.token = token;
+    }
+  }
+
+  const token = resolveBotToken(client, botToken);
+  if (!token) {
+    throw new Error("Raw channel message edit unavailable: missing bot token");
+  }
+  const rest = new REST({ version: "10" }).setToken(token);
+  return rest.patch(`/channels/${resolvedChannelId}/messages/${resolvedMessageId}`, { body: data });
+}
+
 export async function rawWebhookEditOriginal(interaction, payload) {
   const applicationId = interaction?.applicationId || interaction?.client?.user?.id;
   const token = interaction?.token;

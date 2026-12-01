@@ -13,6 +13,7 @@ import {
   parseScheduledAt,
   queueOneTimeSeasonRepost,
   recordSeasonChange,
+  refreshOneTimeSeasonAnnouncement,
   resolveGameUpdateSettings,
   scheduleGameUpdate,
   startGameUpdateScheduler,
@@ -246,19 +247,19 @@ test("game-update and season payloads use banner containers and scoped role ment
   const productionSeason = buildGameUpdatePayload({
     ...season,
     body: season.body.replaceAll("{{events_role}}", `<@&${roleId}>`)
-  }, { allowedRoleIds: [roleId], bannerKey: "season" });
+  }, { allowedRoleIds: [roleId], bannerKey: "season", includeTitle: false });
   assert.equal(productionSeason.components?.[0]?.type, 17);
   assert.equal(productionSeason.content, undefined);
   assert.equal(productionSeason.components?.[0]?.components?.[0]?.type, 12);
   assert.match(JSON.stringify(productionSeason), /Season\.png/);
   assert.equal(productionSeason.components[0].components.filter((component) => component.type === 12).length, 1);
-  assert.match(JSON.stringify(productionSeason), /## spring Seasonal Update/);
+  assert.doesNotMatch(JSON.stringify(productionSeason), /spring Seasonal Update/);
   assert.deepEqual(productionSeason.allowed_mentions, { parse: [], roles: [roleId] });
   assert.match(JSON.stringify(productionSeason), new RegExp(`<@&${roleId}>`));
   const canarySeason = buildGameUpdatePayload({
     ...season,
     body: season.body.replaceAll("{{events_role}}", "")
-  }, { bannerKey: "season" });
+  }, { bannerKey: "season", includeTitle: false });
   assert.equal(canarySeason.components?.[0]?.type, 17);
   assert.equal(canarySeason.content, undefined);
   assert.equal(canarySeason.components?.[0]?.components?.[0]?.type, 12);
@@ -333,6 +334,92 @@ test("season announcements track computed season changes once, not event-sync ch
   assert.equal(state.status, "sent");
   assert.equal(state.last_event_id, "winter_market");
   assert.match(JSON.parse(state.payload_json).body, /Winter Market/);
+  db.close();
+});
+
+test("one-time season formatting correction edits the existing message without the title", async () => {
+  const db = new Database(":memory:");
+  db.exec(fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8"));
+  const guildId = "92345678901234567";
+  const channelId = "32345678901234567";
+  const messageId = "42345678901234567";
+  db.prepare(`INSERT INTO game_update_season_state
+    (guild_id, last_season, last_event_id, payload_json, status, message_id,
+      attempt_channel_id, attempt_canary, restart_repost_done, format_fix_done, updated_at)
+    VALUES (?, 'winter', 'winter_market', ?, 'sent', ?, ?, 0, 1, 0, 1)`)
+    .run(guildId, JSON.stringify({
+      title: "winter Seasonal Update",
+      body: "Old body with excessive spacing."
+    }), messageId, channelId);
+
+  const edits = [];
+  const client = {
+    api: {
+      channels: (requestedChannelId) => ({
+        messages: (requestedMessageId) => ({
+          patch: async ({ data }) => {
+            edits.push({ channelId: requestedChannelId, messageId: requestedMessageId, data });
+            return { id: requestedMessageId };
+          }
+        })
+      })
+    }
+  };
+  const settings = {
+    guildId,
+    canary: false,
+    channelId,
+    announcementsRoleId: "52345678901234567",
+    eventsRoleId: "62345678901234567"
+  };
+  const eventsContent = {
+    events: [{
+      event_id: "winter_market",
+      name: "Winter Market",
+      season: "winter",
+      tagline: "Warm lights and hearty bowls.",
+      description: "Cozy cooking brings rewards.",
+      start_at: "2025-12-01T00:00:00Z",
+      end_at: "2026-02-28T23:59:59Z",
+      effects: { rewards: { sxp_mult: 1.06, rep_mult: 1.08 } },
+      event_recipes: [{ recipe_id: "warm_shio", name: "Warm Shio" }]
+    }]
+  };
+  const logger = { info() {}, warn() {}, error() {} };
+  const now = Date.UTC(2026, 11, 1);
+
+  assert.equal(await refreshOneTimeSeasonAnnouncement({
+    db,
+    client,
+    settings,
+    env: {},
+    logger,
+    eventsContent,
+    now
+  }), true);
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].channelId, channelId);
+  assert.equal(edits[0].messageId, messageId);
+  assert.equal(edits[0].data.components[0].components.filter((component) => component.type === 12).length, 1);
+  assert.doesNotMatch(JSON.stringify(edits[0].data), /winter Seasonal Update/);
+  const body = edits[0].data.components[0].components.find((component) => component.type === 10).content;
+  assert.match(body, /has transitioned to \*\*winter\*\*!\n\*\*Winter Market\*\*\n_Warm lights and hearty bowls\._/);
+  assert.match(body, /\*\*Rewards\*\*\n• \+6% SXP\n• \+8% REP/);
+
+  const state = db.prepare(`SELECT payload_json, format_fix_done
+    FROM game_update_season_state WHERE guild_id = ?`).get(guildId);
+  assert.equal(state.format_fix_done, 1);
+  assert.equal(JSON.parse(state.payload_json).body.includes("Old body"), false);
+  assert.equal(await refreshOneTimeSeasonAnnouncement({
+    db,
+    client,
+    settings,
+    env: {},
+    logger,
+    eventsContent,
+    now
+  }), false);
+  assert.equal(edits.length, 1);
   db.close();
 });
 

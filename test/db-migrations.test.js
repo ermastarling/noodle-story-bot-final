@@ -38,6 +38,10 @@ test("runtime schema migration adds giveaway delivery fields idempotently", () =
     .all().find((column) => column.name === "restart_repost_done");
   assert.equal(repostColumn?.notnull, 1);
   assert.equal(repostColumn?.dflt_value, "0");
+  const formatFixColumn = db.prepare("PRAGMA table_info(game_update_season_state)")
+    .all().find((column) => column.name === "format_fix_done");
+  assert.equal(formatFixColumn?.notnull, 1);
+  assert.equal(formatFixColumn?.dflt_value, "0");
   db.prepare("INSERT INTO weekly_giveaways (giveaway_id, status, created_at) VALUES ('legacy', 'open', 1)").run();
   assert.equal(db.prepare("SELECT confirmation_status FROM weekly_giveaways WHERE giveaway_id='legacy'").get().confirmation_status, "pending");
   db.close();

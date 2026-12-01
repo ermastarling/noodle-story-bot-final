@@ -8,6 +8,7 @@ import { getEventWindow, resolveActiveEventId } from "../game/events.js";
 import {
   buildComponentsV2PayloadWithNoticeCards,
   isComponentsV2Payload,
+  rawChannelEditMessage,
   rawChannelSendMessage
 } from "../ui/componentsV2.js";
 import { ensureClientToken } from "../util/clientToken.js";
@@ -106,7 +107,8 @@ export function buildGameUpdatePayload({
   allowedRoleIds = [],
   announcementsRoleId = null,
   gameUpdatesRoleId = null,
-  bannerKey = "news"
+  bannerKey = "news",
+  includeTitle = true
 } = {}) {
   const safeTitle = String(title ?? "").trim();
   const baseBody = String(bodyValue ?? "").trim();
@@ -129,7 +131,7 @@ export function buildGameUpdatePayload({
   }
   const payload = buildComponentsV2PayloadWithNoticeCards({
     mainComponents: [
-      { type: 10, content: `## ${safeTitle}` },
+      ...(includeTitle ? [{ type: 10, content: `## ${safeTitle}` }] : []),
       ...bodyComponents
     ],
     ephemeral: false,
@@ -321,6 +323,21 @@ function getEventForServer(eventsContent, eventId) {
   return (eventsContent?.events ?? []).find((entry) => entry?.event_id === id) ?? null;
 }
 
+function buildSeasonAnnouncementPayload(updateValue, settings) {
+  const update = { ...updateValue };
+  if (String(update.body ?? "").includes("{{events_role}}")) {
+    const roleMention = settings.canary ? "" : `<@&${settings.eventsRoleId}>`;
+    update.body = String(update.body).replaceAll("{{events_role}}", roleMention);
+  }
+  return buildGameUpdatePayload(update, {
+    allowedRoleIds: settings.canary ? [] : [settings.eventsRoleId],
+    announcementsRoleId: settings.canary ? null : settings.announcementsRoleId,
+    gameUpdatesRoleId: settings.canary ? null : settings.eventsRoleId,
+    bannerKey: "season",
+    includeTitle: false
+  });
+}
+
 async function ensureOfficialChannel(client, channelId, guildId, env = process.env) {
   ensureClientToken(client, env);
   const channel = await client.channels.fetch(channelId);
@@ -427,17 +444,7 @@ export async function postPendingSeasonUpdate({ db, client, settings, env, logge
   let payload;
   try {
     const update = JSON.parse(row.payload_json);
-    const allowedRoleIds = settings.canary ? [] : [settings.eventsRoleId];
-    if (String(update.body ?? "").includes("{{events_role}}")) {
-      const roleMention = settings.canary ? "" : `<@&${settings.eventsRoleId}>`;
-      update.body = String(update.body).replaceAll("{{events_role}}", roleMention);
-    }
-    payload = buildGameUpdatePayload(update, {
-      allowedRoleIds,
-      announcementsRoleId: settings.canary ? null : settings.announcementsRoleId,
-      gameUpdatesRoleId: settings.canary ? null : settings.eventsRoleId,
-      bannerKey: "season"
-    });
+    payload = buildSeasonAnnouncementPayload(update, settings);
   } catch (error) {
     db.prepare(`
       UPDATE game_update_season_state SET status = 'failed_invalid', updated_at = ?
@@ -477,6 +484,58 @@ export async function postPendingSeasonUpdate({ db, client, settings, env, logge
       errorCode: error?.code ?? null,
       errorName: error?.name ?? null
     });
+  }
+}
+
+export async function refreshOneTimeSeasonAnnouncement({
+  db,
+  client,
+  settings,
+  env,
+  logger,
+  eventsContent,
+  now = Date.now()
+}) {
+  const row = db.prepare(`
+    SELECT last_season, last_event_id, message_id, attempt_channel_id
+    FROM game_update_season_state
+    WHERE guild_id = ? AND last_season = ? AND last_event_id = ?
+      AND status = 'sent' AND restart_repost_done = 1 AND format_fix_done = 0
+      AND attempt_canary = 0
+  `).get(settings.guildId, ONE_TIME_SEASON_REPOST.season, ONE_TIME_SEASON_REPOST.eventId);
+  if (!row) return false;
+
+  try {
+    if (!DISCORD_SNOWFLAKE.test(String(row.message_id ?? ""))) {
+      throw new Error("Season update has no valid message ID to edit");
+    }
+    if (!DISCORD_SNOWFLAKE.test(String(row.attempt_channel_id ?? ""))) {
+      throw new Error("Season update has no valid channel ID to edit");
+    }
+    const event = getEventForServer(eventsContent, row.last_event_id);
+    if (!event) throw new Error(`Season update event is missing: ${row.last_event_id}`);
+    const update = buildSeasonUpdate({ season: row.last_season, event, now });
+    const payload = buildSeasonAnnouncementPayload(update, settings);
+    await rawChannelEditMessage(client, row.attempt_channel_id, row.message_id, payload, {
+      botToken: env.DISCORD_TOKEN || ""
+    });
+    const updated = db.prepare(`
+      UPDATE game_update_season_state SET
+        payload_json = ?, format_fix_done = 1, updated_at = ?
+      WHERE guild_id = ? AND status = 'sent' AND restart_repost_done = 1
+        AND format_fix_done = 0 AND message_id = ?
+    `).run(JSON.stringify(update), now, settings.guildId, row.message_id);
+    if (updated.changes === 1) logger.info("Updated the one-time Winter Market announcement formatting in place.");
+    return updated.changes === 1;
+  } catch (error) {
+    logger.error("One-time season announcement formatting update failed.", error);
+    emitTelemetry("hard_failure_scheduled_job", {
+      job: "game_updates",
+      stage: "season_format_fix",
+      errorCode: error?.code ?? null,
+      errorName: error?.name ?? null
+    });
+    return false;
   }
 }
 
@@ -556,6 +615,17 @@ export function startGameUpdateScheduler({ client, env = process.env, logger = c
         }
         await postScheduledUpdates({ db, client, settings, env, logger, now });
         await postPendingSeasonUpdate({ db, client, settings, env, logger, now });
+        if (reason === "startup" && !settings.canary) {
+          await refreshOneTimeSeasonAnnouncement({
+            db,
+            client,
+            settings,
+            env,
+            logger,
+            eventsContent,
+            now
+          });
+        }
       }
       return true;
     } catch (error) {
