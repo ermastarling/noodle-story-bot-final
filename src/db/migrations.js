@@ -10,7 +10,8 @@ export function ensureRuntimeSchemaColumns(db) {
     ["scheduled_game_updates", "attempt_canary", "INTEGER"],
     ["scheduled_message_delivery", "attempt_channel_id", "TEXT"],
     ["game_update_season_state", "attempt_channel_id", "TEXT"],
-    ["game_update_season_state", "attempt_canary", "INTEGER"]
+    ["game_update_season_state", "attempt_canary", "INTEGER"],
+    ["game_update_season_state", "restart_repost_done", "INTEGER NOT NULL DEFAULT 0 CHECK (restart_repost_done IN (0, 1))"]
   ];
   const migrate = db.transaction(() => {
     for (const [table, column, definition] of additions) {

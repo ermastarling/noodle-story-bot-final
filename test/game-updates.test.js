@@ -2,13 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
-import { loadGameUpdatesContent, loadNewsContent, parseGameUpdatesMarkdown } from "../src/content/index.js";
+import { loadGameUpdatesContent, loadNewsContent, loadSettingsCatalog, parseGameUpdatesMarkdown } from "../src/content/index.js";
+import { upsertServer } from "../src/db/index.js";
 import { resolveActiveEventId } from "../src/game/events.js";
+import { newServerState } from "../src/game/server.js";
 import {
   buildGameUpdatePayload,
   buildSeasonUpdate,
   findGameUpdate,
   parseScheduledAt,
+  queueOneTimeSeasonRepost,
+  recordSeasonChange,
   resolveGameUpdateSettings,
   scheduleGameUpdate,
   startGameUpdateScheduler,
@@ -242,23 +246,116 @@ test("game-update and season payloads use banner containers and scoped role ment
   const productionSeason = buildGameUpdatePayload({
     ...season,
     body: season.body.replaceAll("{{events_role}}", `<@&${roleId}>`)
-  }, { allowedRoleIds: [roleId] });
+  }, { allowedRoleIds: [roleId], bannerKey: "season" });
   assert.equal(productionSeason.components?.[0]?.type, 17);
   assert.equal(productionSeason.content, undefined);
   assert.equal(productionSeason.components?.[0]?.components?.[0]?.type, 12);
   assert.match(JSON.stringify(productionSeason), /Season\.png/);
+  assert.equal(productionSeason.components[0].components.filter((component) => component.type === 12).length, 1);
+  assert.match(JSON.stringify(productionSeason), /## spring Seasonal Update/);
   assert.deepEqual(productionSeason.allowed_mentions, { parse: [], roles: [roleId] });
   assert.match(JSON.stringify(productionSeason), new RegExp(`<@&${roleId}>`));
   const canarySeason = buildGameUpdatePayload({
     ...season,
     body: season.body.replaceAll("{{events_role}}", "")
-  });
+  }, { bannerKey: "season" });
   assert.equal(canarySeason.components?.[0]?.type, 17);
   assert.equal(canarySeason.content, undefined);
   assert.equal(canarySeason.components?.[0]?.components?.[0]?.type, 12);
   assert.deepEqual(canarySeason.allowed_mentions, { parse: [] });
   assert.doesNotMatch(JSON.stringify(canarySeason), /<@&\d{17,20}>/);
   assert.equal(buildSeasonUpdate({ season: "winter", event: null }).body.includes("no special event"), true);
+  assert.ok(season.body.includes([
+    "The world of Noodle Story has transitioned to **spring**!",
+    "**Spring Festival**",
+    "_A market-wide celebration of spring._",
+    "<t:1772323200:F> - <t:1780271999:F>",
+    "_A special event description._",
+    "",
+    "**Rewards**",
+    "• +10% SXP",
+    "",
+    "Special event recipes:",
+    "• **Garden Bowl**"
+  ].join("\n")));
+});
+
+test("season announcements track computed season changes once, not event-sync changes", () => {
+  const db = new Database(":memory:");
+  db.exec(fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8"));
+  const guildId = "82345678901234567";
+  const now = Date.UTC(2026, 11, 1);
+  const server = newServerState(guildId);
+  server.settings = { SEASON_MODE: "fixed_dates" };
+  server.season = "autumn";
+  server.active_event_id = null;
+  upsertServer(db, guildId, server);
+  db.prepare(`INSERT INTO game_update_season_state
+    (guild_id, last_season, last_event_id, payload_json, status, updated_at)
+    VALUES (?, 'autumn', 'harvest_festival', '{}', 'sent', 1)`).run(guildId);
+
+  const eventsContent = {
+    events: [
+      {
+        event_id: "winter_market",
+        name: "Winter Market",
+        season: "winter",
+        start_at: "2025-12-01T00:00:00Z",
+        end_at: "2026-02-28T23:59:59Z",
+        event_recipes: [{ recipe_id: "warm_shio", name: "Warm Shio" }]
+      },
+      {
+        event_id: "winter_special",
+        name: "Winter Special",
+        season: "winter",
+        start_at: "2025-12-01T00:00:00Z",
+        end_at: "2026-02-28T23:59:59Z"
+      }
+    ]
+  };
+  const settings = { guildId };
+  const settingsCatalog = loadSettingsCatalog();
+
+  recordSeasonChange({ db, settings, eventsContent, settingsCatalog, now });
+  let state = db.prepare("SELECT * FROM game_update_season_state WHERE guild_id = ?").get(guildId);
+  assert.equal(state.last_season, "winter");
+  assert.equal(state.last_event_id, "winter_market");
+  assert.equal(state.status, "pending");
+  assert.match(JSON.parse(state.payload_json).body, /Winter Market/);
+
+  db.prepare("UPDATE game_update_season_state SET status = 'sent' WHERE guild_id = ?").run(guildId);
+  server.season = "winter";
+  server.active_event_id = "winter_special";
+  upsertServer(db, guildId, server);
+  recordSeasonChange({ db, settings, eventsContent, settingsCatalog, now });
+
+  state = db.prepare("SELECT * FROM game_update_season_state WHERE guild_id = ?").get(guildId);
+  assert.equal(state.status, "sent");
+  assert.equal(state.last_event_id, "winter_market");
+  assert.match(JSON.parse(state.payload_json).body, /Winter Market/);
+  db.close();
+});
+
+test("the one-time Winter Market restart repost is consumed across future restarts", () => {
+  const db = new Database(":memory:");
+  db.exec(fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8"));
+  const guildId = "92345678901234567";
+  db.prepare(`INSERT INTO game_update_season_state
+    (guild_id, last_season, last_event_id, payload_json, status, message_id, updated_at)
+    VALUES (?, 'winter', 'winter_market', '{}', 'sent', '12345678901234567', 1)`).run(guildId);
+
+  assert.equal(queueOneTimeSeasonRepost(db, { guildId, now: 2 }), true);
+  assert.deepEqual(db.prepare(`SELECT status, message_id, restart_repost_done
+    FROM game_update_season_state WHERE guild_id = ?`).get(guildId), {
+    status: "pending",
+    message_id: null,
+    restart_repost_done: 1
+  });
+  assert.equal(queueOneTimeSeasonRepost(db, { guildId, now: 3 }), false);
+
+  db.prepare("UPDATE game_update_season_state SET status = 'sent' WHERE guild_id = ?").run(guildId);
+  assert.equal(queueOneTimeSeasonRepost(db, { guildId, now: 4 }), false);
+  db.close();
 });
 
 test("scheduled season event selection can include new event recipes at the boundary", () => {
