@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS game_update_season_state (
   message_id TEXT,
   attempt_channel_id TEXT,
   attempt_canary INTEGER CHECK (attempt_canary IN (0, 1) OR attempt_canary IS NULL),
+  restart_repost_done INTEGER NOT NULL DEFAULT 0 CHECK (restart_repost_done IN (0, 1)),
   updated_at INTEGER NOT NULL
 );
 

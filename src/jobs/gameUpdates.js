@@ -17,6 +17,7 @@ import { markStaleScheduledDeliveriesUnknown } from "./scheduledDelivery.js";
 
 const DISCORD_SNOWFLAKE = /^\d{17,20}$/;
 let scheduler = null;
+const ONE_TIME_SEASON_REPOST = { season: "winter", eventId: "winter_market" };
 
 export function validateGameUpdatesContent(content) {
   if (!content || !Array.isArray(content.updates)) {
@@ -133,6 +134,7 @@ export function buildGameUpdatePayload({
     ],
     ephemeral: false,
     includeGreenButtonTip: false,
+    disableSceneBanner: true,
     imageUrl: getSceneBannerUrl(bannerKey)
   });
   payload.allowed_mentions = {
@@ -178,32 +180,34 @@ export function buildSeasonUpdate({ season, event = null, now = Date.now() } = {
       throw new Error(`Season event has no valid start/end timestamps: ${event.event_id ?? event.name ?? "unknown"}`);
     }
     details = [
-      `The world of Noodle Story has transitioned to **${seasonLabel}**!`,
-      `**${String(event.name ?? event.event_id)}**`,
-      event.tagline ? `_${String(event.tagline)}_` : "",
-      `<t:${Math.floor(window.start / 1000)}:F> - <t:${Math.floor(window.end / 1000)}:F>`,
-      event.description ? `_${String(event.description)}_` : "",
-      "**Rewards**",
-      ...formatEventRewardLines(event.effects),
+      [
+        `The world of Noodle Story has transitioned to **${seasonLabel}**!`,
+        `**${String(event.name ?? event.event_id)}**`,
+        event.tagline ? `_${String(event.tagline)}_` : "",
+        `<t:${Math.floor(window.start / 1000)}:F> - <t:${Math.floor(window.end / 1000)}:F>`,
+        event.description ? `_${String(event.description)}_` : ""
+      ].filter(Boolean).join("\n"),
+      ["**Rewards**", ...formatEventRewardLines(event.effects)].join("\n"),
       recipes.length
         ? `Special event recipes:\n${recipes.map((recipe) => `• **${String(recipe.name ?? recipe.recipe_id)}**`).join("\n")}`
         : "There are no special event recipes for this season.",
       "-# Rewards apply to any order served during the event & unlocking an event scroll grants a badge!",
       "{{events_role}}"
-    ].filter(Boolean);
+    ];
   } else {
     details = [
-      `The world of Noodle Story has transitioned to **${seasonLabel}**!`,
-      "There is no special event active right now.",
-      "**Rewards**",
-      "• No additional bonuses",
+      [
+        `The world of Noodle Story has transitioned to **${seasonLabel}**!`,
+        "There is no special event active right now."
+      ].join("\n"),
+      ["**Rewards**", "• No additional bonuses"].join("\n"),
       "There are no special event recipes for this season."
     ];
   }
   return {
     id: `season-${seasonLabel}-${String(event?.event_id ?? "no-event")}`,
     title: `${seasonLabel} Seasonal Update`,
-    body: details.join("\n\n")
+    body: details.filter(Boolean).join("\n\n")
   };
 }
 
@@ -299,6 +303,17 @@ export function completeScheduledGameUpdateDelivery(db, {
     }
     return true;
   })();
+}
+
+export function queueOneTimeSeasonRepost(db, { guildId, now = Date.now() } = {}) {
+  if (!db) throw new Error("Database is required");
+  return db.prepare(`
+    UPDATE game_update_season_state
+    SET status = 'pending', message_id = NULL, attempt_channel_id = NULL,
+      attempt_canary = NULL, restart_repost_done = 1, updated_at = ?
+    WHERE guild_id = ? AND last_season = ? AND last_event_id = ?
+      AND status = 'sent' AND restart_repost_done = 0
+  `).run(now, String(guildId ?? ""), ONE_TIME_SEASON_REPOST.season, ONE_TIME_SEASON_REPOST.eventId).changes === 1;
 }
 
 function getEventForServer(eventsContent, eventId) {
@@ -465,11 +480,11 @@ export async function postPendingSeasonUpdate({ db, client, settings, env, logge
   }
 }
 
-function recordSeasonChange({ db, settings, eventsContent, settingsCatalog, now }) {
+export function recordSeasonChange({ db, settings, eventsContent, settingsCatalog, now }) {
   const server = getServer(db, settings.guildId);
   if (!server) return;
   const settingsMap = buildSettingsMap(settingsCatalog, server.settings);
-  const season = String(server.season || computeActiveSeason(settingsMap));
+  const season = computeActiveSeason(settingsMap, now);
   const state = db.prepare(
     "SELECT last_season, last_event_id FROM game_update_season_state WHERE guild_id = ?"
   ).get(settings.guildId);
@@ -491,7 +506,7 @@ function recordSeasonChange({ db, settings, eventsContent, settingsCatalog, now 
     `).run(settings.guildId, season, eventId, now);
     return;
   }
-  if (state.last_season === season && state.last_event_id === eventId) return;
+  if (state.last_season === season) return;
   const update = buildSeasonUpdate({ season, event, now });
   db.prepare(`
     UPDATE game_update_season_state SET
@@ -533,6 +548,12 @@ export function startGameUpdateScheduler({ client, env = process.env, logger = c
       recordSeasonChange({ db, settings: runSettings, eventsContent, settingsCatalog, now });
       if (settings.ok) {
         await ensureOfficialChannel(client, settings.channelId, settings.guildId, env);
+        if (reason === "startup" && !settings.canary && queueOneTimeSeasonRepost(db, {
+          guildId: settings.guildId,
+          now
+        })) {
+          logger.info("Queued the one-time Winter Market season repost.");
+        }
         await postScheduledUpdates({ db, client, settings, env, logger, now });
         await postPendingSeasonUpdate({ db, client, settings, env, logger, now });
       }
