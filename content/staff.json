@@ -27,14 +27,14 @@
     "master_chef": {
       "staff_id": "master_chef",
       "name": "Master Chef",
-      "description": "Occasionally crafts double portions from a single recipe.",
+      "description": "Occasionally crafts double portions from a single recipe, up to 90% chance.",
       "category": "kitchen",
       "rarity": "epic",
       "max_level": 10,
       "base_cost": 2000,
       "cost_scaling": 1.50,
       "effects_per_level": {
-        "double_craft_chance": 0.08
+        "double_craft_chance": 0.05625
       }
     },
     "server": {
@@ -53,28 +53,27 @@
     "host": {
       "staff_id": "host",
       "name": "Host",
-      "description": "Welcoming presence increases cook quality, improving dish rewards.",
+      "description": "Adds cooking quality input and serve coin/REP rewards; cooking quality input is capped at 90%.",
       "category": "service",
       "rarity": "rare",
       "max_level": 20,
       "base_cost": 700,
       "cost_scaling": 1.38,
       "effects_per_level": {
-        "order_quality_bonus": 0.05
+        "order_quality_bonus": 0.015625
       }
     },
     "manager": {
       "staff_id": "manager",
       "name": "Forage Manager",
-      "description": "Optimizes operations, reducing foraging and garden harvest cooldowns (up to 80%).",
+      "description": "Reduces foraging, fishing and garden harvest cooldowns by up to 80%.",
       "category": "service",
       "rarity": "epic",
       "max_level": 10,
       "base_cost": 1800,
       "cost_scaling": 1.48,
       "effects_per_level": {
-        "cooldown_reduction": 0.10,
-        "harvest_cooldown_reduction": 0.10
+        "cooldown_reduction": 0.05
       }
     },
     "dishwasher": {
@@ -93,7 +92,7 @@
     "forager": {
       "staff_id": "forager",
       "name": "Forager",
-      "description": "Knows the best spots for wild ingredients, adds +1 forage item & seed find chance per level.",
+      "description": "Adds one forage item and one percentage point seed find chance per level before Training Manuals.",
       "category": "support",
       "rarity": "common",
       "max_level": 20,
@@ -115,7 +114,7 @@
       "cost_scaling": 1.55,
       "effects_per_level": {
         "garden_autoharvest": 0.1,
-        "garden_harvest_seed_chance": 0.05
+        "garden_harvest_seed_chance": 0.03125
       }
     },
     "fisher_crew": {
@@ -134,14 +133,14 @@
     "merchant": {
       "staff_id": "merchant",
       "name": "Merchant",
-      "description": "Negotiates better market deals.",
+      "description": "Negotiates market discounts up to 75% combined with Market Help.",
       "category": "support",
       "rarity": "rare",
       "max_level": 20,
       "base_cost": 850,
       "cost_scaling": 1.38,
       "effects_per_level": {
-        "market_discount": 0.08
+        "market_discount": 0.0234375
       }
     },
     "apprentice": {
@@ -173,15 +172,16 @@
     "sommelier": {
       "staff_id": "sommelier",
       "name": "Sommelier",
-      "description": "Expertise in pairings improves rare and epic dishes, reducing failures and boosting quality.",
+      "description": "Improves rare and epic dishes with separate standard failure reduction, minigame rescue chance, and quality input.",
       "category": "service",
       "rarity": "epic",
       "max_level": 10,
       "base_cost": 2500,
       "cost_scaling": 1.52,
       "effects_per_level": {
-        "rare_epic_fail_reduction": 0.05,
-        "rare_epic_quality_bonus": 0.05
+        "rare_epic_fail_reduction": 0.003125,
+        "rare_epic_fail_rescue_chance": 0.03125,
+        "rare_epic_quality_bonus": 0.03125
       }
     }
   },

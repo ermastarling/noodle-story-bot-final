@@ -49,8 +49,15 @@ test("game-update content is editable, validated, and missing IDs are handled ex
   }
   assert.doesNotThrow(() => buildGameUpdatePayload(firstUpdate));
   const normalizedBody = firstUpdate.body.replace(/^(?:> )?(?:• )?/gm, "").replace(/\s+/g, " ");
-  const newsChanges = loadNewsContent().sections[0].entries[0].changes;
+  const newsChanges = loadNewsContent().sections.flatMap((section) => section.entries ?? [])
+    .find((entry) => entry.version === "0.6.0").changes;
   for (const change of newsChanges) assert.ok(normalizedBody.includes(change));
+  const hotfix = loadNewsContent().sections.flatMap((section) => section.entries ?? [])
+    .find((entry) => entry.version === "0.6.1");
+  assert.deepEqual(hotfix.changes, [
+    "**Balance:** Several staff benefits now progress more smoothly, with clearer limits and effect descriptions.",
+    "**Refund:** Eligible shops will receive a 50% cost refund for affected staff levels and your levels stay the same."
+  ]);
   const parsed = parseGameUpdatesMarkdown("intro\n\n---\nid: a\ntitle: T\nrollout_summary: false\n---\nOne\n---\nTwo\n\n---\nid: b\ntitle: U\nrollout_summary: true\n---\nThree\n");
   assert.deepEqual(parsed.updates.map((u) => [u.id, u.rollout_summary, u.body]), [["a", false, "One\n---\nTwo"], ["b", true, "Three"]]);
   assert.throws(() => validateGameUpdatesContent({ updates: [{ id: "same", title: "A", body: "B" }, { id: "same", title: "C", body: "D" }] }), /duplicate ID/);

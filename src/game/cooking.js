@@ -48,7 +48,7 @@ function getCookQualityBoost(effects, blessing, tier) {
     ? Math.max(0, Number(effects?.rare_epic_quality_bonus) || 0)
     : 0;
   const blessingBonus = blessing?.type === "quality_shift" ? 0.08 : 0;
-  return qualityBonus + rareEpicBonus + blessingBonus;
+  return Math.min(0.9, qualityBonus + rareEpicBonus + blessingBonus);
 }
 
 function getCookEffectQualityBoost(effects, tier) {
@@ -64,7 +64,7 @@ export function applyStaffBonusesToMinigameOutcome(outcome, { tier = null, effec
   let qualityBoosted = 0;
 
   const failReduction = (tier === "rare" || tier === "epic")
-    ? Math.max(0, Number(effects?.rare_epic_fail_reduction) || 0)
+    ? Math.min(1, Math.max(0, Number(effects?.rare_epic_fail_rescue_chance) || 0))
     : 0;
   if (failReduction > 0) {
     let rescued = 0;

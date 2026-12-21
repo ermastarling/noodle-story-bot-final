@@ -210,7 +210,8 @@ export function calculateStaffEffects(player, staffContent) {
     sxp_bonus_percent: 0,
     rare_epic_rep_bonus: 0,
     rare_epic_quality_bonus: 0,
-    rare_epic_fail_reduction: 0
+    rare_epic_fail_reduction: 0,
+    rare_epic_fail_rescue_chance: 0
   };
   
   if (!player.staff_levels) return effects;
