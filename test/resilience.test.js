@@ -288,6 +288,24 @@ test("B6: applyMarketPityDiscount - applies when player has only non-sellable fo
   assert.ok(result.discountedPrice < result.originalPrice);
 });
 
+test("Market Help directs players to the final market price", () => {
+  const player = {
+    coins: 5,
+    known_recipes: ["test_recipe"],
+    inv_ingredients: { scallions: 1 },
+    buffs: {},
+    resilience: {}
+  };
+  const serverState = { market_prices: { broth_soy: 10 } };
+  const content = {
+    recipes: { test_recipe: { ingredients: [{ item_id: "scallions", qty: 1 }] } },
+    items: { broth_soy: { name: "Soy Broth" } }
+  };
+
+  const result = applyResilienceMechanics(player, serverState, content);
+  assert.ok(result.messages.some((message) => message.includes("Check the market for your final price.")));
+});
+
 test("B6: applyMarketPityDiscount - does not apply when player has sellable items", () => {
   const player = { 
     coins: 5, 

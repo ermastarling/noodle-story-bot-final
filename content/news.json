@@ -26,12 +26,26 @@
   },
   "pinned": {
     "label": "Latest Update",
-    "version": "0.6.0",
-    "date": "2026-10-30",
+    "version": "0.6.1",
+    "date": "2026-12-20",
     "classification": "player_update",
-    "summary": "Your noodle shop has more to chase and more to show off: Achievements with claimable rewards, profile Badges, a customizable Daily Menu, plus weekly giveaways, work pings, and seasonal announcements in the Official Server."
+    "summary": "Staff benefits now progress more smoothly, and eligible shops will receive a 50% cost refund."
   },
   "sections": [
+    {
+      "title": "December 2026",
+      "entries": [
+        {
+          "version": "0.6.1",
+          "date": "2026-12-20",
+          "classification": "player_update",
+          "changes": [
+            "**Balance:** Several staff benefits now progress more smoothly, with clearer limits and effect descriptions.",
+            "**Refund:** Eligible shops will receive a 50% cost refund for affected staff levels and your levels stay the same."
+          ]
+        }
+      ]
+    },
     {
       "title": "October 2026",
       "entries": [

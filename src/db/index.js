@@ -124,6 +124,12 @@ function invalidateSharedPlayer(serverId, userId) {
   sharedProjectionCache.delete(makePlayerCacheKey(serverId, userId));
 }
 
+export function invalidatePlayerCache(serverId, userId) {
+  const storageServerId = getPlayerStorageServerId(serverId);
+  invalidateSharedPlayer(storageServerId, userId);
+  getPlayerCache()?.delete(makePlayerCacheKey(storageServerId, userId));
+}
+
 function invalidateSharedPlayerByUser(userId) {
   const suffix = `:${String(userId ?? "").trim()}`;
   if (!suffix || suffix === ":") return;

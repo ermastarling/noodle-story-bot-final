@@ -256,7 +256,7 @@ export function rollIngredientSave(effects, rng) {
  * @returns {boolean} Whether double craft occurs
  */
 export function rollDoubleCraft(effects, rng) {
-  const chance = effects.double_craft_chance || 0;
+  const chance = Math.min(0.9, Math.max(0, effects.double_craft_chance || 0));
   return rng() < chance;
 }
 
@@ -319,7 +319,16 @@ export function getTotalBowlCapacity(baseCapacity, effects) {
  * @param {Object} effects - Combined effects object
  * @returns {number} Discounted price
  */
-export function applyMarketDiscount(basePrice, effects) {
-  const discount = effects.market_discount || 0;
-  return Math.floor(basePrice * (1 - discount));
+export function applyMarketDiscount(basePrice, effects, pityPrice = null) {
+  if (!Number.isSafeInteger(basePrice) || basePrice < 0) {
+    throw new Error("Invalid market base price");
+  }
+  if (pityPrice !== null && (!Number.isSafeInteger(pityPrice) || pityPrice < 0)) {
+    throw new Error("Invalid market help price");
+  }
+  const discount = Number(effects?.market_discount ?? 0);
+  if (!Number.isFinite(discount)) throw new Error("Invalid market discount");
+  const cappedDiscount = Math.min(0.75, Math.max(0, discount));
+  const discountedBase = Math.min(basePrice, pityPrice ?? basePrice);
+  return Math.max(Math.ceil(basePrice / 4), Math.ceil(discountedBase * (1 - cappedDiscount)));
 }

@@ -11,6 +11,9 @@ import {
   applyMarketDiscount
 } from "../src/game/upgrades.js";
 import { loadUpgradesContent } from "../src/content/index.js";
+import { loadStaffContent } from "../src/content/index.js";
+import { calculateStaffEffects } from "../src/game/staff.js";
+import { sellPrice } from "../src/game/market.js";
 
 const upgradesContent = loadUpgradesContent();
 
@@ -211,6 +214,37 @@ test("Upgrades: applyMarketDiscount reduces price", () => {
   const result = applyMarketDiscount(basePrice, effects);
   
   assert.strictEqual(result, 92);
+});
+
+test("Market discounts remain bounded for all Merchant and Manual levels", () => {
+  const staff = loadStaffContent();
+  for (let merchant = 0; merchant <= 20; merchant += 1) {
+    for (let manuals = 0; manuals <= 20; manuals += 1) {
+      const effects = calculateStaffEffects({ staff_levels: { merchant }, upgrades: { u_manuals: manuals } }, staff);
+      for (const base of [1, 2, 3, 4, 7, 12, 100]) {
+        for (const pity of [null, Math.max(1, Math.floor(base / 2))]) {
+          const price = applyMarketDiscount(base, effects, pity);
+          assert.ok(price >= Math.ceil(base / 4) && price <= base);
+          assert.ok(price >= 1);
+        }
+      }
+    }
+  }
+  const reported = calculateStaffEffects({ staff_levels: { merchant: 9 }, upgrades: { u_manuals: 12 } }, staff);
+  assert.ok(Math.abs(reported.market_discount - 0.286875) < 1e-12);
+  assert.equal(applyMarketDiscount(100, reported), 72);
+  assert.equal(applyMarketDiscount(100, { market_discount: 0.75 }, 50), 25);
+  assert.equal(applyMarketDiscount(7, { market_discount: 0.75 }), 2);
+  assert.equal(applyMarketDiscount(0, { market_discount: 0.75 }), 0);
+  assert.throws(() => applyMarketDiscount(undefined, {}), /Invalid market base price/);
+  assert.throws(() => applyMarketDiscount(10, { market_discount: Infinity }), /Invalid market discount/);
+});
+
+test("Market resale does not exceed the player's current discounted buy price", () => {
+  const server = { market_prices: { broth_soy: 100 } };
+  assert.equal(sellPrice(server, "broth_soy", { market_discount: 0.75 }), 25);
+  assert.equal(sellPrice(server, "broth_soy", { market_discount: 0 }, 50), 50);
+  assert.equal(sellPrice(server, "tilapia", { market_discount: 0.75 }), 1);
 });
 
 test("Upgrades: storage upgrades increase capacity significantly", () => {

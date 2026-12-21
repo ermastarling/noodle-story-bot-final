@@ -367,7 +367,7 @@ export function applyResilienceMechanics(player, serverState, content) {
     if (pity.applied) {
       const itemName = content.items?.[pity.discountedItem]?.name || pity.discountedItem;
       messages.push(
-        `${getIcon("rescue")} **Market Help**: Today, **${itemName}** is available at a special price (${pity.discountedPrice}c).`
+        `${getIcon("rescue")} **Market Help**: Today, **${itemName}** is available at a special price. Check the market for your final price.`
       );
       applied = true;
     }

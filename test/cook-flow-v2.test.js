@@ -352,7 +352,7 @@ test("Cook flow V2: staff quality and fail-reduction bonuses apply to minigame o
   assert.equal(base.failed, 3);
   assert.equal(base.qualityCounts.good, 5);
 
-  const boosted = run({ order_quality_bonus: 0.1, rare_epic_fail_reduction: 0.05, rare_epic_quality_bonus: 0.05 });
+  const boosted = run({ order_quality_bonus: 0.1, rare_epic_fail_rescue_chance: 0.05, rare_epic_quality_bonus: 0.05 });
   assert.equal(boosted.failed, 0);
   assert.equal(boosted.success, 10);
   assert.ok((boosted.qualityCounts.excellent ?? 0) > 0);
@@ -441,7 +441,7 @@ test("Cook bonuses: minigame outcome reports staff fail rescue and quality boost
     qualityBias: "good",
     rollBatchOutcomeArgs: {
       tier: "epic",
-      effects: { rare_epic_fail_reduction: 1, rare_epic_quality_bonus: 1 },
+      effects: { rare_epic_fail_rescue_chance: 1, rare_epic_quality_bonus: 1 },
       rng: () => 0,
       blessing: null
     }

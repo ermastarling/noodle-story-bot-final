@@ -87,8 +87,8 @@ test("Effects runtime: staff cooldown reduction changes effective cooldown", () 
   const baseCooldown = 180000;
   const reduced = applyCooldownReduction(baseCooldown, effects);
 
-  assert.equal(effects.cooldown_reduction, 0.2);
-  assert.equal(reduced, 144000);
+  assert.equal(effects.cooldown_reduction, 0.1);
+  assert.equal(reduced, 162000);
 });
 
 test("Blessings runtime: coin and REP blessings apply to serve rewards", () => {
