@@ -240,6 +240,24 @@ test("Market discounts remain bounded for all Merchant and Manual levels", () =>
   assert.throws(() => applyMarketDiscount(10, { market_discount: Infinity }), /Invalid market discount/);
 });
 
+test("Market discount rounds exact prices correctly across Merchant and Manual levels", () => {
+  const staff = loadStaffContent();
+  for (let merchant = 0; merchant <= 20; merchant += 1) {
+    for (let manuals = 0; manuals <= 20; manuals += 1) {
+      const effects = calculateStaffEffects({ staff_levels: { merchant }, upgrades: { u_manuals: manuals } }, staff);
+      const discountUnits = Math.min(9600, 3 * merchant * (100 + 3 * manuals));
+      for (const base of [1, 7, 100, 12800, 12801]) {
+        const expected = Math.max(Math.ceil(base / 4), Math.ceil(base * (12800 - discountUnits) / 12800));
+        assert.equal(applyMarketDiscount(base, effects), expected, `merchant=${merchant}, manuals=${manuals}, base=${base}`);
+      }
+    }
+  }
+  const boundary = calculateStaffEffects({ staff_levels: { merchant: 12 }, upgrades: { u_manuals: 20 } }, staff);
+  assert.equal(applyMarketDiscount(100, boundary), 55);
+  assert.equal(applyMarketDiscount(101, boundary), 56);
+  assert.equal(applyMarketDiscount(100, boundary, 80), 44);
+});
+
 test("Market resale does not exceed the player's current discounted buy price", () => {
   const server = { market_prices: { broth_soy: 100 } };
   assert.equal(sellPrice(server, "broth_soy", { market_discount: 0.75 }), 25);

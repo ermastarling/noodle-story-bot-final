@@ -6,7 +6,7 @@ import { mkdtempSync, rmdirSync, unlinkSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { applyMerchantRefunds, calculateBalanceRefund, calculateMerchantRefund } from "../src/game/staffRefund.js";
-import { getPlayerStorageServerId } from "../src/db/index.js";
+import { getPlayer, getPlayerStorageServerId, invalidatePlayerCache } from "../src/db/index.js";
 
 const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
@@ -91,6 +91,29 @@ test("Refund credits eligible profiles once and preserves earned stats and staff
   db.close();
 });
 
+test("Refund preserves offline activity and all unrelated player state", () => {
+  const db = makeDb();
+  const server = globalMode ? "__global__" : "guild";
+  const player = {
+    coins: 10, shop_level: 5, staff_levels: { merchant: 1 },
+    orders: { accepted: { expired: { expires_at: 1, order: { recipe_id: "recipe" } } } },
+    notifications: { pending_pantry_messages: Array.from({ length: 51 }, (_, i) => `notice-${i}`) }
+  };
+  db.prepare("INSERT INTO players VALUES (?, ?, 1, 4, 17, 23, ?)").run(server, "offline-refund", JSON.stringify(player));
+  assert.equal(applyMerchantRefunds(db, { globalMode, dryRun: true }).total, 425);
+  let row = db.prepare("SELECT * FROM players WHERE server_id=? AND user_id=?").get(server, "offline-refund");
+  assert.equal(row.state_rev, 4);
+  assert.equal(row.last_active_at, 23);
+  assert.deepEqual(JSON.parse(row.data_json), player);
+  applyMerchantRefunds(db, { globalMode });
+  row = db.prepare("SELECT * FROM players WHERE server_id=? AND user_id=?").get(server, "offline-refund");
+  assert.equal(row.state_rev, 5);
+  assert.equal(row.created_at, 17);
+  assert.equal(row.last_active_at, 23);
+  assert.deepEqual(JSON.parse(row.data_json), { ...player, coins: 435 });
+  db.close();
+});
+
 test("Refund rolls back all profiles if an eligible level is invalid", () => {
   const db = makeDb();
   const server = globalMode ? "__global__" : "guild";
@@ -132,25 +155,63 @@ test("Refund dry run reports totals without storing a campaign or changing balan
   db.close();
 });
 
-test("Refund snapshots legacy global profiles only once", { skip: !globalMode }, () => {
+test("Refund credits the selected legacy profile once without creating a global profile", { skip: !globalMode }, () => {
   const db = makeDb();
   insertPlayer(db, "guild-a", "refund-legacy", 9);
   insertPlayer(db, "guild-b", "refund-legacy", 3);
   const result = applyMerchantRefunds(db, { globalMode });
   assert.equal(result.profiles, 1);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM staff_refund_payouts").get().count, 1);
-  const global = db.prepare("SELECT data_json FROM players WHERE server_id='__global__' AND user_id='refund-legacy'").get();
-  assert.ok(global);
-  assert.equal(JSON.parse(global.data_json).coins, 10 + result.total);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM players WHERE server_id='__global__'").get().count, 0);
+  const first = db.prepare("SELECT last_active_at, data_json FROM players WHERE server_id='guild-a' AND user_id='refund-legacy'").get();
+  const second = db.prepare("SELECT data_json FROM players WHERE server_id='guild-b' AND user_id='refund-legacy'").get();
+  assert.equal(first.last_active_at, 1);
+  assert.equal(JSON.parse(first.data_json).coins, 10 + result.total);
+  assert.equal(JSON.parse(second.data_json).coins, 10);
+  invalidatePlayerCache("__global__", "refund-legacy");
+  assert.equal(getPlayer(db, "__global__", "refund-legacy").coins, 10 + result.total);
+  invalidatePlayerCache("__global__", "refund-legacy");
   db.close();
 });
 
-test("Refund refuses to credit a canonical profile that resolves back to stale legacy data", { skip: !globalMode }, () => {
+test("Refund preserves both activity timestamps when a weak global profile resolves to legacy", { skip: !globalMode }, () => {
   const db = makeDb();
-  const weak = { coins: 10, shop_level: 1, sxp_total: 0, known_recipes: [], staff_levels: { merchant: 9 } };
-  db.prepare("INSERT INTO players VALUES (?, ?, 1, 1, 1, ?, ?)").run("guild", "weak-refund", 2000000000000, JSON.stringify(weak));
+  const weak = { coins: 10, shop_level: 1, known_recipes: [], staff_levels: { merchant: 0 } };
+  const legacy = { coins: 10, shop_level: 5, staff_levels: { merchant: 1 }, orders: { accepted: { expired: { expires_at: 1 } } } };
+  db.prepare("INSERT INTO players VALUES (?, ?, 1, 1, 1, ?, ?)").run("__global__", "weak-refund", 23, JSON.stringify(weak));
+  db.prepare("INSERT INTO players VALUES (?, ?, 1, 1, 1, ?, ?)").run("guild", "weak-refund", 42, JSON.stringify(legacy));
+  assert.equal(applyMerchantRefunds(db, { globalMode }).total, 425);
+  const global = db.prepare("SELECT last_active_at, data_json FROM players WHERE server_id='__global__'").get();
+  const source = db.prepare("SELECT last_active_at, data_json FROM players WHERE server_id='guild'").get();
+  assert.equal(global.last_active_at, 23);
+  assert.deepEqual(JSON.parse(global.data_json), weak);
+  assert.equal(source.last_active_at, 42);
+  assert.deepEqual(JSON.parse(source.data_json), { ...legacy, coins: 435 });
+  invalidatePlayerCache("__global__", "weak-refund");
+  assert.equal(getPlayer(db, "__global__", "weak-refund").coins, 435);
+  invalidatePlayerCache("__global__", "weak-refund");
+  db.close();
+});
+
+test("Refund rolls back if the revision-checked update is not applied", () => {
+  const db = makeDb();
+  const server = globalMode ? "__global__" : "guild";
+  insertPlayer(db, server, "refund-conflict", 1);
+  db.exec("CREATE TRIGGER reject_refund BEFORE UPDATE ON players BEGIN SELECT RAISE(IGNORE); END");
+  assert.throws(() => applyMerchantRefunds(db, { globalMode }), /revision conflict/);
+  assert.equal(JSON.parse(db.prepare("SELECT data_json FROM players").get().data_json).coins, 10);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE name='staff_refund_campaigns'").get().count, 0);
+  db.close();
+});
+
+test("Refund rolls back if saved player state does not resolve correctly", () => {
+  const db = makeDb();
+  const server = globalMode ? "__global__" : "guild";
+  insertPlayer(db, server, "refund-altered", 1);
+  db.exec("CREATE TRIGGER alter_refund AFTER UPDATE ON players BEGIN UPDATE players SET data_json=json_set(data_json, '$.coins', 0) WHERE server_id=NEW.server_id AND user_id=NEW.user_id; END");
   assert.throws(() => applyMerchantRefunds(db, { globalMode }), /does not resolve/);
-  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM players WHERE server_id='__global__'").get().count, 0);
+  assert.equal(JSON.parse(db.prepare("SELECT data_json FROM players").get().data_json).coins, 10);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE name='staff_refund_campaigns'").get().count, 0);
   db.close();
 });
 

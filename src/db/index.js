@@ -380,23 +380,30 @@ export function getPlayer(db, serverId, userId) {
     if (cache && cacheKey) cache.set(cacheKey, shared);
     return shared;
   }
-  const row = measureDbRead(() => prepareCached(db, "SELECT data_json, state_rev, schema_version FROM players WHERE server_id=? AND user_id=?")
-    .get(storageServerId, userId));
+  const resolved = getPlayerWithSource(db, serverId, userId);
+  if (!resolved) return null;
+  const player = resolved.player;
 
+  if (cache && cacheKey) {
+    cache.set(cacheKey, player);
+  }
+  setSharedPlayer(storageServerId, userId, player);
+  return player;
+}
+
+export function getPlayerWithSource(db, serverId, userId) {
+  const storageServerId = getPlayerStorageServerId(serverId);
+  const row = measureDbRead(() => prepareCached(db, "SELECT server_id, data_json, state_rev, schema_version FROM players WHERE server_id=? AND user_id=?")
+    .get(storageServerId, userId));
   if (!row && USE_GLOBAL_PLAYER_DATA && storageServerId === GLOBAL_PLAYER_SERVER_ID) {
     const bestLegacy = loadBestLegacyPlayerRow(db, userId);
     if (!bestLegacy?.player) return null;
-    const legacyPlayer = bestLegacy.player;
-    if (cache && cacheKey) {
-      cache.set(cacheKey, legacyPlayer);
-    }
-    setSharedPlayer(storageServerId, userId, legacyPlayer);
-    return legacyPlayer;
+    return { player: bestLegacy.player, row: bestLegacy.row };
   }
 
   if (!row) return null;
 
-  let player = parsePlayerRow(row, userId, { strict: true });
+  const player = parsePlayerRow(row, userId, { strict: true });
   if (!player) return null;
 
   if (USE_GLOBAL_PLAYER_DATA && storageServerId === GLOBAL_PLAYER_SERVER_ID && isWeakGlobalPlayer(player)) {
@@ -404,16 +411,12 @@ export function getPlayer(db, serverId, userId) {
     if (bestLegacy?.player) {
       const globalScore = getPlayerProgressScore(player);
       if (bestLegacy.score > globalScore) {
-        player = bestLegacy.player;
+        return { player: bestLegacy.player, row: bestLegacy.row };
       }
     }
   }
 
-  if (cache && cacheKey) {
-    cache.set(cacheKey, player);
-  }
-  setSharedPlayer(storageServerId, userId, player);
-  return player;
+  return { player, row };
 }
 
 function buildPlayerLite(fullPlayer) {

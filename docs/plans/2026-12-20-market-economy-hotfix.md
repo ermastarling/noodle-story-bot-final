@@ -257,6 +257,8 @@ Exit criteria: all items verified or explicitly blocked with user-visible residu
 4. With explicit payout authorization, repeat with `--apply` replacing `--dry-run`; capture aggregate totals and verify completion before starting the new bot. Merchant and expanded balance campaign credits are committed in one transaction. The internal ledger includes the upgrade entitlement as `upgrade:u_lantern`; the player receives a combined credit. A previously completed Merchant campaign is not repeated. Repeating both completed campaigns reports `already_completed`.
 5. If rolling back code after a payout, retain campaign records and credited coins; do not restore an older database or replay payouts without an explicit reconciliation plan. Never print profile contents or personal identifiers in rollout logs.
 
+The refund credits the profile selected by normal global/legacy resolution in place, preserving its activity timestamp and unrelated gameplay data. The campaign ledger still uses the canonical storage identity; payout and revision-checked credit remain atomic.
+
 ## Risk Controls
 
 - Require an additional controlled interaction check if routing/edit/defer paths change.

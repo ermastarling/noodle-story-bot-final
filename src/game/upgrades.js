@@ -330,5 +330,8 @@ export function applyMarketDiscount(basePrice, effects, pityPrice = null) {
   if (!Number.isFinite(discount)) throw new Error("Invalid market discount");
   const cappedDiscount = Math.min(0.75, Math.max(0, discount));
   const discountedBase = Math.min(basePrice, pityPrice ?? basePrice);
-  return Math.max(Math.ceil(basePrice / 4), Math.ceil(discountedBase * (1 - cappedDiscount)));
+  const scale = 1_000_000_000_000n;
+  const discountUnits = BigInt(Math.round(cappedDiscount * Number(scale)));
+  const discountedPrice = (BigInt(discountedBase) * (scale - discountUnits) + scale - 1n) / scale;
+  return Math.max(Math.ceil(basePrice / 4), Number(discountedPrice));
 }

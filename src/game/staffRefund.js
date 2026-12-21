@@ -1,4 +1,4 @@
-import { getPlayer, getPlayerStorageServerId, invalidatePlayerCache, upsertPlayer } from "../db/index.js";
+import { getPlayer, getPlayerStorageServerId, getPlayerWithSource, invalidatePlayerCache } from "../db/index.js";
 import { calculateStaffCost } from "./staff.js";
 import { calculateUpgradeCost } from "./upgrades.js";
 import { isDeepStrictEqual } from "node:util";
@@ -90,13 +90,18 @@ export function applyMerchantRefunds(db, { globalMode, dryRun = false }) {
       INSERT INTO staff_refund_payouts (campaign_id, server_id, user_id, staff_id, level, amount)
       VALUES (?, ?, ?, ?, ?, ?)
     `);
+    const updatePlayer = db.prepare(`
+      UPDATE players SET state_rev = state_rev + 1, data_json = ?
+      WHERE server_id = ? AND user_id = ? AND state_rev = ?
+    `);
     let profiles = 0;
     let total = 0;
     for (const { serverId, userId } of targets) {
       invalidatePlayerCache(serverId, userId);
       try {
-        const player = getPlayer(db, serverId, userId);
-        if (!player) throw new Error("Unable to resolve a player profile for refund");
+        const source = getPlayerWithSource(db, serverId, userId);
+        if (!source) throw new Error("Unable to resolve a player profile for refund");
+        const { player, row } = source;
         if (player.staff_levels != null && (typeof player.staff_levels !== "object" || Array.isArray(player.staff_levels))) {
           throw new Error("Invalid staff levels in refund snapshot");
         }
@@ -125,11 +130,13 @@ export function applyMerchantRefunds(db, { globalMode, dryRun = false }) {
           throw new Error("Invalid coin balance in refund snapshot");
         }
         if (!Number.isSafeInteger(total + amount)) throw new Error("Refund campaign total exceeds safe integer range");
-        player.coins += amount;
-        const revision = upsertPlayer(db, serverId, userId, player, null, player.schema_version);
+        const saved = JSON.parse(row.data_json);
+        saved.coins = player.coins + amount;
+        const result = updatePlayer.run(JSON.stringify(saved), row.server_id, userId, row.state_rev);
+        if (result.changes !== 1) throw new Error("Refund player revision conflict");
         invalidatePlayerCache(serverId, userId);
         const resolved = getPlayer(db, serverId, userId);
-        if (!isDeepStrictEqual(resolved, { ...player, state_rev: revision })) {
+        if (!isDeepStrictEqual(resolved, { ...player, coins: saved.coins, state_rev: row.state_rev + 1 })) {
           throw new Error("Refunded profile does not resolve to the saved canonical state");
         }
         for (const entitlement of entitlements) {
