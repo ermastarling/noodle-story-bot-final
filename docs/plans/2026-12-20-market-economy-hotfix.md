@@ -8,7 +8,7 @@ Operating rules: preserve authentication, player state, retry semantics and snap
 
 - Title: Market economy hotfix and upgrade/staff balance audit.
 - Branch: `hotfix/market-economy`, isolated worktree based on refreshed `origin/main` at `8955c61`.
-- PR: not created; target `main` if the user later requests a PR.
+- PR: #263, targeting `main`; the restart-based refund change requires fresh review.
 - Owner: implementing engineer; release owner to be confirmed.
 - Start date: 2026-12-20.
 - Target merge date: not set.
@@ -30,6 +30,12 @@ The approved expanded implementation plan is tracked in the session plan. Its co
 | Ambient Lighting, Art, Staff Quarters, Bait Mastery, Forager, Apprentice, Storyteller | Retain rates; assess interactions and clarify effective behavior and breakpoints. |
 
 Fix same-day market-stock replenishment, preserving daily rollovers and explicit resets. Refund 50% of cumulative frozen pre-change costs for each owned level of affected Master Chef, Host, Forage Manager, Gardener and Sommelier, in addition to the existing Merchant entitlement. Refund 50% of cumulative Ambient Lighting upgrade costs as well. Combine the refund in the player's balance and player-facing copy without individually calling out each source; keep itemized entitlements in the internal ledger for audit and replay protection. Preserve replay protection if the Merchant campaign was already paid.
+
+### Restart-based refund release
+
+The user approved automatic payout on the first hotfix restart instead of relying on a host terminal or an admin command. Before importing command handlers, starting webhooks or jobs, or logging in to Discord, the bot freezes eligible profile levels, amounts, source identities and revisions in durable snapshot tables. It then atomically applies the frozen entitlements and records the existing payout ledger and campaign completion. Successful reboots do not pay twice; a failed payout leaves the snapshot in place, rolls back all credits and prevents the bot from starting. A changed source profile causes a visible revision conflict rather than recalculating the snapshot.
+
+The snapshot is not a database backup. This startup gate cannot detect or stop old instances or other writers: the operator must establish the stopped-writer boundary and verify a restorable backup before the first hotfix restart. The ordinary delayed startup backup runs too late to protect this payout. If the hotfix has already run, the snapshot cannot reconstruct earlier levels.
 
 ### Confirmed behavior and acceptance contract
 
@@ -146,9 +152,9 @@ Exit criteria: all items verified and targeted tests pass.
 - Fix Prep Chef commit on purchased quantities rather than `totalAutoCost > 0`, preserving all other order coverage, stock, inventory, currency and message invariants.
 - Implement the approved resale cap against the same effective lowest buy price; preserve fish-only behavior and ensure the cap doesn't make deadlock recovery falsely report sellability.
 - Implement the approved automatic staff refund using a durable payout ledger with a unique entitlement for the canonical profile, affected staff member and this adjustment campaign. Freeze eligible levels and pre-change catalog costs at cutoff. Snapshot and credit inactive as well as active profiles, atomically recording each payout with its balance change. Handle retries/restarts, concurrent payout attempts, global and per-server modes, legacy profile recovery, malformed records, integer overflow and cache invalidation explicitly; never mark an unpaid entitlement as paid. Do not alter staff levels, lifetime earned coins, quest progress or achievements.
-- Stage any required migration and compensation runner behind an explicit controlled rollout procedure; creating implementation code does not authorize running it on production or deploying it. A production dry run, backup, maintenance boundary, rollout and actual balance mutations each require release authorization.
-- Specify the authorized production sequence: stop all bot and other database writers; take and verify a restorable SQLite backup including any applicable WAL state; freeze the cutoff and generate the durable refund ledger from the authoritative profiles; apply and reconcile all eligible credits; only then start the updated bot and expose the new prices and news. Keep the bot stopped and surface any unresolved snapshot or payout failure. Never overwrite the persistent `data/` directory during deployment.
-- The compensation runner must target an explicitly verified database path and refuse ambiguous or incorrect targets; do not assume the standard `openDb()` path can safely select a staging or production database. Document exact operator commands after implementation and verify the full procedure against synthetic database copies before seeking production authorization.
+- Apply the refund automatically during the first authorized hotfix startup after the operator stops all other writers and verifies a restorable backup. Creating implementation code does not itself authorize deployment or production access.
+- Preserve the persistent `data/` directory when deploying; the bot snapshots and credits before Discord login, webhooks, command handlers and jobs. Surface any snapshot or payout failure and prevent gameplay from starting. Capture the logged aggregate payout for reconciliation.
+- The optional offline runner still requires an explicitly verified absolute database path and matching storage mode. Startup uses the normal configured database and storage mode; verify those settings before deployment.
 - Remove only dead code introduced by this slice; preserve existing player data, levels and owned items, with backward-compatible persistence changes limited to those required for the refund.
 
 Verification for this phase:
@@ -248,16 +254,17 @@ Exit criteria: all items verified or explicitly blocked with user-visible residu
 - Art illustrative breakdown: assuming all 43 nonseasonal NPCs are eligible, default rarity weights, and no blessing, normalized bonus-NPC weight share is 28.529% at Art 0, 30.917% at 25 and 33.150% at 50. Actual shares depend on recipe eligibility, NPC pool and settings.
 - Final expanded validation: `npm run review:all` passed (lint, 664 tests, guard); `git diff --check` passed. `git ls-remote --heads origin main` matched the existing `origin/main` base. The original worktree retained its pre-existing pending changes. Nonproduction Discord canary and production refund reconciliation remain unauthorized/not run.
 - News date: the user confirmed that the existing `2026-12-20` date is correct; no news date change is needed.
+- Restart refund change: added durable pre-payout snapshots, an atomic payout from frozen entitlements, and a fail-closed startup gate before command imports and Discord connectivity. Global-mode `node --test test/staff-refund.test.js` passed (17 tests); server-mode `NOODLE_GLOBAL_PLAYER_DATA=0 node --test test/staff-refund.test.js` passed (15 tests, 2 global-only skipped). Tests use synthetic databases and include actual isolated startup, interrupted payout, revision conflicts and retry. A fresh PR review and production release checks remain required.
 
 ### Refund operator runbook (requires separate release authorization)
 
-1. Stop every bot process and other database writer. Take a consistent backup of the actual database, including WAL state where applicable, and verify restoration separately. Preserve the existing `data/` directory when deploying code.
-2. Verify the absolute, non-symlink database path and the live `NOODLE_GLOBAL_PLAYER_DATA` setting. With the new code available but the bot still stopped, run `node scripts/refund-merchant.js /absolute/path/to/noodlestory.sqlite global --dry-run --confirm-all-writers-stopped` for global mode. For server mode set `NOODLE_GLOBAL_PLAYER_DATA=0` and replace `global` with `server`.
-3. Review the aggregate dry-run profile count and coins. If it reports invalid profiles, a storage mismatch or a canonical/legacy resolution conflict, leave the bot stopped and resolve the issue before proceeding; no partial refund is committed.
-4. With explicit payout authorization, repeat with `--apply` replacing `--dry-run`; capture aggregate totals and verify completion before starting the new bot. Merchant and expanded balance campaign credits are committed in one transaction. The internal ledger includes the upgrade entitlement as `upgrade:u_lantern`; the player receives a combined credit. A previously completed Merchant campaign is not repeated. Repeating both completed campaigns reports `already_completed`.
-5. If rolling back code after a payout, retain campaign records and credited coins; do not restore an older database or replay payouts without an explicit reconciliation plan. Never print profile contents or personal identifiers in rollout logs.
+1. Stop every bot process and other database writer; prevent automatic starts until the reviewed code is deployed. Take a consistent backup of the actual database, including WAL state where applicable, and verify restoration separately. The normal delayed startup backup is not a substitute for this pre-payout backup.
+2. Verify the production `data/noodlestory.sqlite` location and the live `NOODLE_GLOBAL_PLAYER_DATA` setting. Deploy the reviewed code without overwriting the persistent `data/` directory. Only one bot instance may start, and all other writers must remain stopped; the application cannot verify this boundary.
+3. With release and payout authorization, start the bot normally. Before Discord login, the bot freezes eligible levels and amounts, then applies the snapshot and records its payout ledger atomically. No shell command or admin action is needed. A completed campaign is not paid again.
+4. Record the aggregate `[startup] Refund campaign completed: ...` profile count and coins from the PebbleHost console. If startup reports `Refund failed`, leave other writers stopped and investigate. A committed snapshot remains frozen for retry; no partial payout is committed. A changed profile revision requires reconciliation, not resnapshotting.
+5. After successful startup, reconcile the console totals against the snapshot and payout ledger, and check market and Prep Chef behavior. If rolling back code after a payout, retain campaign records and credited coins; do not restore an older database or replay payouts without an explicit reconciliation plan. Never print profile contents or personal identifiers in rollout logs.
 
-The refund credits the profile selected by normal global/legacy resolution in place, preserving its activity timestamp and unrelated gameplay data. The campaign ledger still uses the canonical storage identity; payout and revision-checked credit remain atomic.
+The refund credits the profile selected by normal global/legacy resolution in place, preserving its activity timestamp and unrelated gameplay data. The snapshot and campaign ledger use the canonical storage identity, while the saved source identity and revision prevent replaying a snapshot against a changed profile.
 
 ## Risk Controls
 
@@ -266,7 +273,7 @@ The refund credits the profile selected by normal global/legacy resolution in pl
 - Test intentional gameplay changes explicitly and preserve all unrelated behavior.
 - Block merge if an in-scope frozen banned pattern or unexplained regression remains.
 - Reject any approach that reads/writes real player records or uses a production bot for testing without separate authorization.
-- Require a backup, explicitly authorized production dry run and maintenance boundary before any automatic refund run. Preserve payout ledger entries across rollback and re-deployment; surface and reconcile failed records and aggregate totals without logging sensitive player data.
+- Require a verified backup, release authorization and stopped-writer maintenance boundary before automatic startup refunds. An optional offline dry run remains available but is not needed to trigger the authorized restart payout. Preserve snapshot and payout records across rollback and re-deployment; reconcile aggregate totals without logging sensitive player data.
 - Existing inventory is not cost-basis tracked; the approved same-snapshot sell cap does not prevent profits from daily price changes, cross-player transfers, or other acquisition channels. Report these as limitations and propose separate solutions if needed.
 
 ## Non-Goals
@@ -292,5 +299,7 @@ The refund credits the profile selected by normal global/legacy resolution in pl
 - `npm run review:guard`: passed, including in final `npm run review:all`. The guard lists tracked changed files only; untracked hotfix files were covered by lint and tests.
 - `npm run review:all`: passed after expanded changes (lint, 664 tests, guard).
 - Expanded-scope stock fix: earlier `npm run review:all` passed (lint, 657 tests, guard).
-- `NOODLE_GLOBAL_PLAYER_DATA=0 node --test test/staff-refund.test.js`: passed (9 tests, 2 global-only tests skipped).
+- `node --test test/staff-refund.test.js`: passed after the restart change (17 tests).
+- `NOODLE_GLOBAL_PLAYER_DATA=0 node --test test/staff-refund.test.js`: passed after the restart change (15 tests, 2 global-only tests skipped).
+- `npm run review:all`: passed after the restart change (lint, 671 tests, review guard).
 - Intentionally skipped: live Discord canary, production data access, production refund dry-run/application, deployment and announcement; none was authorized.
