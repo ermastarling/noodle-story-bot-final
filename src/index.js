@@ -28,6 +28,28 @@ console.log(`[startup] Node.js ${process.version}`);
     process.exit(1);
   }
 
+  const token = process.env.DISCORD_TOKEN;
+  if (!token) {
+    console.error("❌ Missing DISCORD_TOKEN in .env");
+    process.exitCode = 1;
+    return;
+  }
+
+  const { openDb, getPlayerStorageServerId } = await import("./db/index.js");
+  const { applyMerchantRefunds } = await import("./game/staffRefund.js");
+  let db;
+  try {
+    db = openDb();
+    if (!db) throw new Error("Refund database is unavailable");
+    const globalMode = getPlayerStorageServerId("refund-mode-probe") === "__global__";
+    const result = applyMerchantRefunds(db, { globalMode });
+    console.log(`[startup] Refund campaign ${result.status}: ${result.profiles} profiles, ${result.total}c.`);
+  } catch (error) {
+    console.error("[startup] Refund failed; bot will not start:", error?.stack ?? error);
+    process.exitCode = 1;
+    return;
+  }
+
   // Now import the rest
   const { commandMap, commands } = await import("./commands/index.js");
   const { startDailyResetScheduler } = await import("./jobs/dailyReset.js");
@@ -49,7 +71,6 @@ console.log(`[startup] Node.js ${process.version}`);
     loadCountingRewardsContent
   } = await import("./content/index.js");
   const {
-    openDb,
     getPlayer,
     getPlayerLite,
     withPlayerCache,
@@ -642,7 +663,6 @@ console.log(`[startup] Node.js ${process.version}`);
   /*  Client setup                                                       */
   /* ------------------------------------------------------------------ */
 
-  const token = process.env.DISCORD_TOKEN;
   const officialGuildId = process.env.NOODLE_OFFICIAL_GUILD_ID || process.env.DISCORD_GUILD_ID || "";
   const parseCsvValues = (value) => String(value || "")
     .split(",")
@@ -929,11 +949,6 @@ console.log(`[startup] Node.js ${process.version}`);
   let memberStatsRefreshPending = false;
   let memberStatsRefreshRunning = false;
   let memberStatsRefreshReason = "memberChange";
-  if (!token) {
-    console.error("❌ Missing DISCORD_TOKEN in .env");
-    process.exit(1);
-  }
-
   const clientIntents = [
     Intents.FLAGS.GUILDS,
     Intents.FLAGS.GUILD_MESSAGES,
@@ -1064,7 +1079,6 @@ console.log(`[startup] Node.js ${process.version}`);
     lastCheckedAt: null
   };
 
-  const db = openDb();
   const { withEventRecipes } = await import("./game/events.js");
   const baseContent = loadContentBundle(1);
   const eventsContent = loadEventsContent();

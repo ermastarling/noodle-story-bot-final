@@ -10,6 +10,30 @@ import {
   buildSpecializationConfirmV2Message,
   buildSpecializationUpdatedV2Message
 } from "../src/ui/profileFlowV2.js";
+import { loadNewsContent } from "../src/content/index.js";
+import { hasUnreadNewsUpdate, markNewsAsSeen } from "../src/util/news.js";
+import { noodleMainMenuRowNoProfile } from "../src/commands/noodle.js";
+import { statsViewButtons } from "../src/commands/noodleSocial.js";
+
+test("News buttons highlight the hotfix until it is read", () => {
+  const news = loadNewsContent();
+  const player = { notifications: { news_last_seen_version: "0.6.0" } };
+  const findButton = (rows) => rows.flatMap((row) => row.components ?? [])
+    .find((button) => String(button.custom_id ?? button.data?.custom_id ?? "").includes(":nav:news:"));
+  const styles = () => {
+    const unread = hasUnreadNewsUpdate(player, news);
+    const v2 = buildProfileHomeV2Message({ userId: "123", viewingSelf: true, newsAvailable: unread, embed: {} });
+    const v2Rows = (v2.components?.[0]?.components ?? []).filter((row) => row.type === 1);
+    return [
+      findButton(v2Rows)?.style,
+      findButton([noodleMainMenuRowNoProfile("123", { newsAvailable: unread }).toJSON()])?.style,
+      findButton(statsViewButtons("123", { newsAvailable: unread }).map((row) => row.toJSON()))?.style
+    ];
+  };
+  assert.deepEqual(styles(), [3, 3, 3]);
+  markNewsAsSeen(player, news);
+  assert.deepEqual(styles(), [2, 2, 2]);
+});
 
 test("Profile flow V2: button emojis are normalized to emoji objects", () => {
   const payload = buildProfileHomeV2Message({

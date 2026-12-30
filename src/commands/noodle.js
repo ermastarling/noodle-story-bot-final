@@ -3035,8 +3035,8 @@ function runPrepChefAutoBuy({
           break;
         }
 
-        const basePrice = s.market_prices?.[itemId] ?? item.base_price ?? 0;
-        const price = applyMarketDiscount(basePrice, combinedEffects);
+        const basePrice = s.market_prices?.[itemId] ?? item.base_price;
+        const price = applyMarketDiscount(basePrice, combinedEffects, getPityDiscount(p, itemId));
         orderCost += price * missing;
         neededItems.push({ itemId, qty: missing, name: item.name, price, type });
       }
@@ -3073,7 +3073,7 @@ function runPrepChefAutoBuy({
 
   const purchasedItems = formatPrepChefPurchasedItems(purchasedByItem);
 
-  if (totalAutoCost > 0) {
+  if (Object.keys(purchasedByItem).length > 0) {
     if (!p.inv_ingredients) p.inv_ingredients = {};
     if (!p.market_stock) p.market_stock = {};
     for (const [id, qty] of Object.entries(purchasedByItem)) {
@@ -5369,6 +5369,7 @@ export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, 
   if (!s.market_prices) s.market_prices = {};
   if (!p.market_stock) p.market_stock = {};
   const unlimitedMarketStock = hasUnlimitedMarketStock(p, nowTs());
+  const combinedEffects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
 
   const allowed = getUnlockedIngredientIds(p, content);
 
@@ -5379,7 +5380,8 @@ export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, 
       const it = content.items?.[id];
       if (!it) return null;
 
-      const price = s.market_prices?.[id] ?? it.base_price ?? 0;
+      const basePrice = s.market_prices?.[id] ?? it.base_price;
+      const price = applyMarketDiscount(basePrice, combinedEffects, getPityDiscount(p, id));
       const stock = unlimitedMarketStock ? "unlimited" : (p.market_stock?.[id] ?? 0);
       if (!unlimitedMarketStock && Number(stock) <= 0) return null;
 
@@ -5605,13 +5607,14 @@ function buildSellMenuPayload({
 }
 
 function buildSellPickerPayload({ userId, p, s, ownerUser: _ownerUser, page = 0 }) {
+  const effects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
   const ownedItems = Object.entries(p.inv_ingredients ?? {})
     .filter(([id, q]) => q > 0 && SELLABLE_ITEM_IDS.has(id))
     .map(([id, ownedQty]) => {
       const it = content.items?.[id];
       if (!it) return null;
 
-      const price = sellPrice(s, id);
+      const price = sellPrice(s, id, effects, getPityDiscount(p, id));
       if (price <= 0) return null;
 
       return { id, ownedQty, name: it.name || id, price };
@@ -13213,8 +13216,8 @@ ${lines.join("\n")}`;
 
     // Check for pity discount (B6)
     const pityPrice = getPityDiscount(p, itemId);
-    const basePrice = pityPrice ?? (s.market_prices?.[itemId] ?? item.base_price);
-    const price = applyMarketDiscount(basePrice, combinedEffects);
+    const basePrice = s.market_prices?.[itemId] ?? item.base_price;
+    const price = applyMarketDiscount(basePrice, combinedEffects, pityPrice);
     const unlimitedMarketStock = hasUnlimitedMarketStock(p, nowTs());
     const stock = unlimitedMarketStock ? Number.MAX_SAFE_INTEGER : (p.market_stock?.[itemId] ?? 0);
     const type = normalizeIngredientType(itemId);
@@ -13228,7 +13231,15 @@ ${lines.join("\n")}`;
       });
     }
 
-    const qtyToBuy = Math.min(qty, remaining);
+    const stack = checkIngredientCapacity(p, itemId, 0);
+    const stackRemaining = Math.max(0, stack.maxCapacity - stack.currentQty);
+    const qtyToBuy = Math.min(qty, remaining, stackRemaining);
+    if (qtyToBuy <= 0) {
+      return commitState({
+        content: `${getIcon("pantry")} Your ${displayItemName(itemId)} storage is full.`,
+        ephemeral: true
+      });
+    }
     const cost = price * qtyToBuy;
 
     if (!unlimitedMarketStock && stock < qtyToBuy) {
@@ -13238,7 +13249,7 @@ ${lines.join("\n")}`;
     if (p.coins < cost) return commitState({ content: "Not enough coins for that purchase." });
 
     // Check inventory capacity before purchase
-    const inventoryResult = addIngredientsToInventory(p, { [itemId]: qty }, "block");
+    const inventoryResult = addIngredientsToInventory(p, { [itemId]: qtyToBuy }, "block");
     
     if (!inventoryResult.success) {
       const friendly = displayItemName(itemId);
@@ -13249,7 +13260,6 @@ ${lines.join("\n")}`;
     }
 
     p.coins -= cost;
-    p.inv_ingredients[itemId] = (p.inv_ingredients[itemId] ?? 0) + qtyToBuy;
     p.lifetime ??= {};
     p.lifetime.market_transactions = (Number(p.lifetime.market_transactions) || 0) + 1;
     if (!unlimitedMarketStock) {
@@ -13310,7 +13320,7 @@ ${lines.join("\n")}`;
     const owned = p.inv_ingredients?.[itemId] ?? 0;
     if (owned < qty) return commitState({ content: `You only have ${owned}.`, ephemeral: true });
 
-    const unit = sellPrice(s, itemId);
+    const unit = sellPrice(s, itemId, combinedEffects, getPityDiscount(p, itemId));
     if (unit <= 0) return commitState({ content: "That item can’t be sold right now.", ephemeral: true });
     const gain = unit * qty;
 
@@ -18348,8 +18358,8 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
             return { content: `Unknown item: ${friendly}.`, ephemeral: true };
           }
 
-          const basePrice = s.market_prices?.[id3] ?? it.base_price ?? 0;
-          const price = applyMarketDiscount(basePrice, combinedEffects);
+          const basePrice = s.market_prices?.[id3] ?? it.base_price;
+          const price = applyMarketDiscount(basePrice, combinedEffects, getPityDiscount(p2, id3));
           const stock = p2.market_stock?.[id3] ?? 0;
           const type = normalizeIngredientType(id3);
           const remaining = remainingByType[type] ?? 0;
@@ -18623,6 +18633,7 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
       const lockedPayload = await withLock(db, `lock:user:${userId}`, owner2, 8000, async () => {
         let s = ensureServer(serverId);
         let p2 = ensurePlayer(serverId, userId);
+        const combinedEffects = calculateCombinedEffects(p2, upgradesContent, staffContent, calculateStaffEffects);
 
         const sellLines = [];
         let totalGain = 0;
@@ -18634,7 +18645,7 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
           const owned = p2.inv_ingredients?.[id] ?? 0;
           if (owned < qtyEach) continue;
 
-          const unit = sellPrice(s, id);
+          const unit = sellPrice(s, id, combinedEffects, getPityDiscount(p2, id));
           if (unit <= 0) continue;
           const gain = unit * qtyEach;
 
@@ -18870,6 +18881,7 @@ export {
   applyPersistentNoticeCards as applyPersistentNoticeCardsForTest,
   convertLegacyEmbedPayloadToComponentsV2 as convertLegacyEmbedPayloadToComponentsV2ForTest,
   buildServeFailurePayload as buildServeFailurePayloadForTest,
+  runPrepChefAutoBuy as runPrepChefAutoBuyForTest,
   noodleProfileEditRow as noodleProfileEditRowForTest,
   normalizeComponents as normalizeComponentsForTest,
   isDevAdmin

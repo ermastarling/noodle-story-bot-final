@@ -122,7 +122,7 @@ test("Staff: Forager remains upgradeable before garden but seed effect is locked
   assert.ok(postGarden.forage_seed_chance > 0);
 });
 
-test("Staff: Forage Manager remains upgradeable before garden but harvest cooldown effect is locked", () => {
+test("Staff: Forage Manager keeps its shared cooldown benefit after garden unlock", () => {
   const player = makeTestPlayer();
   player.shop_level = 10;
   player.coins = 999999;
@@ -140,7 +140,8 @@ test("Staff: Forage Manager remains upgradeable before garden but harvest cooldo
 
   player.shop_level = 25;
   const postGarden = calculateStaffEffects(player, staffContent);
-  assert.ok(postGarden.harvest_cooldown_reduction > 0);
+  assert.equal(postGarden.cooldown_reduction, preGarden.cooldown_reduction);
+  assert.equal(postGarden.harvest_cooldown_reduction, 0);
 });
 
 test("Staff: levelUpStaff fails at max level", () => {
@@ -349,12 +350,12 @@ test("Cook bonuses: each staff and upgrade effect applies independently of the o
   const upgradesContent = loadUpgradesContent();
   const combine = (player) => calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects);
   const base = () => ({ ...makeTestPlayer(), shop_level: 1 });
-  const cookKeys = ["ingredient_save_chance", "double_craft_chance", "prep_batch_bonus", "rare_epic_fail_reduction", "rare_epic_quality_bonus", "order_quality_bonus"];
+  const cookKeys = ["ingredient_save_chance", "double_craft_chance", "prep_batch_bonus", "rare_epic_fail_reduction", "rare_epic_fail_rescue_chance", "rare_epic_quality_bonus", "order_quality_bonus"];
 
   const cases = [
     { name: "sous_chef", apply: (p) => { p.staff_levels.sous_chef = 3; }, expected: { ingredient_save_chance: 0.03 } },
-    { name: "master_chef", apply: (p) => { p.staff_levels.master_chef = 2; }, expected: { double_craft_chance: 0.16 } },
-    { name: "sommelier", apply: (p) => { p.staff_levels.sommelier = 2; }, expected: { rare_epic_fail_reduction: 0.1, rare_epic_quality_bonus: 0.1 } },
+    { name: "master_chef", apply: (p) => { p.staff_levels.master_chef = 2; }, expected: { double_craft_chance: 0.1125 } },
+    { name: "sommelier", apply: (p) => { p.staff_levels.sommelier = 2; }, expected: { rare_epic_fail_reduction: 0.00625, rare_epic_fail_rescue_chance: 0.0625, rare_epic_quality_bonus: 0.0625 } },
     { name: "u_prep", apply: (p) => { p.upgrades.u_prep = 4; }, expected: { prep_batch_bonus: 1 } },
     { name: "u_stoves", apply: (p) => { p.upgrades.u_stoves = 2; }, expected: { ingredient_save_chance: 0.01 } }
   ];
@@ -373,7 +374,7 @@ test("Cook bonuses: each staff and upgrade effect applies independently of the o
   for (const testCase of cases) testCase.apply(all);
   const combined = combine(all);
   assert.ok(Math.abs(combined.ingredient_save_chance - 0.04) < 1e-9, "save chance from staff and upgrade stacks additively");
-  assert.ok(Math.abs(combined.double_craft_chance - 0.16) < 1e-9);
+  assert.ok(Math.abs(combined.double_craft_chance - 0.1125) < 1e-9);
   assert.equal(combined.prep_batch_bonus, 1);
 });
 

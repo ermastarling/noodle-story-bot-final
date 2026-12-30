@@ -185,10 +185,10 @@ function formatEffects(effects) {
     else if (key === "bowl_storage_capacity") lines.push(`+${formatTwoDecimals(value)} bowl storage`);
     else if (key === "rep_bonus_flat") lines.push(`+${value.toFixed(1)} rep`);
     else if (key === "rep_bonus_percent") lines.push(`+${(value * 100).toFixed(2)}% rep`);
-    else if (key === "order_quality_bonus") lines.push(`+${(value * 100).toFixed(2)}% order quality`);
-    else if (key === "npc_variety_bonus") lines.push(`+${(value * 100).toFixed(2)}% bonus regulars variety`);
+    else if (key === "order_quality_bonus") lines.push(`+${(value * 100).toFixed(2)}% quality input and serve coins/REP`);
+    else if (key === "npc_variety_bonus") lines.push(`+${(value * 100).toFixed(2)}% relative variety input`);
     else if (key === "order_board_bonus") lines.push(`+${formatTwoDecimals(value)} daily orders`);
-    else if (key === "staff_capacity") lines.push(`+${value.toFixed(1)} staff capacity`);
+    else if (key === "staff_capacity") lines.push(`+${value.toFixed(1)} staff capacity (one slot per two levels)`);
     else if (key === "staff_effect_multiplier") lines.push(`+${(value * 100).toFixed(2)}% staff effects`);
     else if (key === "prep_batch_bonus") {
       const divisor = value > 0 ? Math.round(1 / value) : 0;
@@ -200,7 +200,7 @@ function formatEffects(effects) {
     else if (key === "kitchen_simmer_time_reduction") lines.push(`-${(value * 100).toFixed(2)}% simmer time`);
     else if (key === "cooldown_reduction") lines.push(`-${(value * 100).toFixed(2)}% cooldowns`);
     else if (key === "fishing_cooldown_reduction") lines.push(`-${(value * 100).toFixed(2)}% fishing cooldown`);
-    else if (key === "fishing_rare_weight_bonus") lines.push(`+${(value * 100).toFixed(2)}% rare catch weight`);
+    else if (key === "fishing_rare_weight_bonus") lines.push(`+${(value * 100).toFixed(2)}% relative rare catch weight (rounded)`);
     else if (key === "fishing_bonus_items") lines.push(`+${formatTwoDecimals(value)} bonus catch per trip`);
     else if (key === "harvest_cooldown_reduction") lines.push(`-${(value * 100).toFixed(2)}% harvest cooldown`);
   }
@@ -242,7 +242,7 @@ function buildUpgradesPayload({ content = " ", ownerId, bodyComponents = [], act
 
 function formatStaffPickerEffectValue(effectKey, perLevel) {
   if (effectKey === "ingredient_save_chance") return `+${(perLevel * 100).toFixed(0)}% ingredient save`;
-  if (effectKey === "double_craft_chance") return `+${(perLevel * 100).toFixed(0)}% double craft`;
+  if (effectKey === "double_craft_chance") return `+${(perLevel * 100).toFixed(3)}% double craft (90% cap)`;
   if (effectKey === "rep_bonus_flat") return `+${perLevel.toFixed(1)} rep per serve`;
   if (effectKey === "rep_bonus_percent") return `+${(perLevel * 100).toFixed(0)}% rep`;
   if (effectKey === "bowl_capacity_bonus") return `+${formatTwoDecimals(perLevel)} bowl capacity`;
@@ -251,18 +251,25 @@ function formatStaffPickerEffectValue(effectKey, perLevel) {
   if (effectKey === "fishing_bonus_items") return `+${formatTwoDecimals(perLevel)} bonus catches per trip`;
   if (effectKey === "forage_seed_chance") return `+${(perLevel * 100).toFixed(2)}% seed find chance`;
   if (effectKey === "garden_autoharvest") return "Auto-harvest garden plots";
-  if (effectKey === "garden_harvest_seed_chance") return `+${(perLevel * 100).toFixed(0)}% seed chance on harvest`;
+  if (effectKey === "garden_harvest_seed_chance") return `+${(perLevel * 100).toFixed(3)} percentage points seed chance on harvest`;
   if (effectKey === "harvest_cooldown_reduction") return `-${(perLevel * 100).toFixed(2)}% harvest cooldown`;
-  if (effectKey === "market_discount") return `-${(perLevel * 100).toFixed(0)}% market prices`;
+  if (effectKey === "market_discount") return `-${(perLevel * 100).toFixed(5)}% market prices per level (75% combined cap)`;
   if (effectKey === "sxp_bonus_percent") return `+${(perLevel * 100).toFixed(0)}% SXP`;
-  if (effectKey === "rare_epic_quality_bonus") return `+${(perLevel * 100).toFixed(0)}% rare/epic quality`;
-  if (effectKey === "rare_epic_fail_reduction") return `-${(perLevel * 100).toFixed(0)}% rare/epic fail`;
-  if (effectKey === "order_quality_bonus") return `+${(perLevel * 100).toFixed(1)}% order quality`;
+  if (effectKey === "rare_epic_quality_bonus") return `+${(perLevel * 100).toFixed(3)}% rare/epic quality input`;
+  if (effectKey === "rare_epic_fail_reduction") return `-${(perLevel * 100).toFixed(4)} percentage points standard rare/epic failure`;
+  if (effectKey === "rare_epic_fail_rescue_chance") return `${(perLevel * 100).toFixed(3)}% minigame failure rescue`;
+  if (effectKey === "order_quality_bonus") return `+${(perLevel * 100).toFixed(4)}% quality input and serve coins/REP`;
   return null;
 }
 
 function buildStaffPickerEffectSummary(player, staff) {
   const visibleEffects = filterUnlockedStaffEffects(player, staff.effects_per_level ?? {});
+  if (staff.staff_id === "sommelier") {
+    const fail = Number(visibleEffects.rare_epic_fail_reduction ?? 0) * 100;
+    const rescue = Number(visibleEffects.rare_epic_fail_rescue_chance ?? 0) * 100;
+    const quality = Number(visibleEffects.rare_epic_quality_bonus ?? 0) * 100;
+    return `Rare/epic: -${fail.toFixed(4)} points standard fail, ${rescue.toFixed(3)}% rescue, +${quality.toFixed(3)}% quality`;
+  }
   const priority = {
     cooldown_reduction: 1,
     harvest_cooldown_reduction: 2
@@ -525,10 +532,10 @@ function buildUpgradesManagementComponents(player) {
     if (effectKey === "bowl_storage_capacity") return `+${formatTwoDecimals(total)} bowl storage`;
     if (effectKey === "rep_bonus_flat") return `+${total.toFixed(1)} rep per serve`;
     if (effectKey === "rep_bonus_percent") return `+${(total * 100).toFixed(2)}% rep`;
-    if (effectKey === "order_quality_bonus") return `+${(total * 100).toFixed(2)}% order quality`;
-    if (effectKey === "npc_variety_bonus") return `+${(total * 100).toFixed(2)}% bonus regulars variety`;
+    if (effectKey === "order_quality_bonus") return `+${(total * 100).toFixed(2)}% quality input and serve coins/REP (90% combined quality cap)`;
+    if (effectKey === "npc_variety_bonus") return `+${(total * 100).toFixed(2)}% relative variety input`;
     if (effectKey === "order_board_bonus") return `+${formatTwoDecimals(total)} daily orders`;
-    if (effectKey === "staff_capacity") return `+${total.toFixed(1)} staff capacity`;
+    if (effectKey === "staff_capacity") return `+${Math.floor(total)} usable staff slots${level < upgrade.max_level ? ` (next at Lv${Math.floor(level / 2) * 2 + 2})` : ""}`;
     if (effectKey === "staff_effect_multiplier") return `+${(total * 100).toFixed(2)}% staff effects`;
     if (effectKey === "prep_batch_bonus") {
       const divisor = perLevel > 0 ? Math.round(1 / perLevel) : 0;
@@ -540,7 +547,7 @@ function buildUpgradesManagementComponents(player) {
     if (effectKey === "kitchen_simmer_capacity") return `+${formatTwoDecimals(total)} kitchen slots`;
     if (effectKey === "kitchen_simmer_time_reduction") return `-${(total * 100).toFixed(2)}% simmer time`;
     if (effectKey === "fishing_cooldown_reduction") return `-${(total * 100).toFixed(2)}% fishing cooldown`;
-    if (effectKey === "fishing_rare_weight_bonus") return `+${(total * 100).toFixed(2)}% rare catch weight`;
+    if (effectKey === "fishing_rare_weight_bonus") return `+${(total * 100).toFixed(2)}% relative rare catch weight (rounded)`;
     if (effectKey === "fishing_bonus_items") return `+${formatTwoDecimals(total)} bonus catch per trip`;
     return null;
   };

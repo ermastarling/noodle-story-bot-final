@@ -1,5 +1,6 @@
 import { makeStreamRng, rngBetween } from "../util/rng.js";
 import { dayKeyUTC } from "../util/time.js";
+import { applyMarketDiscount } from "./upgrades.js";
 
 const MARKET_ROLL_MIN = 0.85;
 const MARKET_ROLL_MAX = 1.15;
@@ -136,6 +137,10 @@ export function rollPlayerMarketStock({
   const dayKey = dayKeyUTC();
 
   const rng = makeStreamRng({ mode:"seeded", seed:54321, streamName:"player_market", serverId, userId, dayKey });
+  if (playerState.market_stock_day === dayKey && playerState.market_stock != null &&
+      (typeof playerState.market_stock !== "object" || Array.isArray(playerState.market_stock))) {
+    throw new Error("Invalid daily market stock");
+  }
   const stock = playerState.market_stock_day === dayKey ? { ...(playerState.market_stock ?? {}) } : {};
 
   const stockMultRaw = Number(eventEffects?.market?.stock_mult ?? 1);
@@ -157,7 +162,13 @@ export function rollPlayerMarketStock({
     if (max <= 0) continue;
     
     const qty = rngInt(rng, min, max);
-    stock[itemId] = Math.max(0, Math.floor(qty * stockMult * orderScale));
+    if (Object.hasOwn(stock, itemId)) {
+      if (!Number.isSafeInteger(stock[itemId]) || stock[itemId] < 0) {
+        throw new Error(`Invalid daily market stock for ${itemId}`);
+      }
+    } else {
+      stock[itemId] = Math.max(0, Math.floor(qty * stockMult * orderScale));
+    }
   }
 
   playerState.market_stock = stock;
@@ -165,9 +176,14 @@ export function rollPlayerMarketStock({
   return playerState;
 }
 
-export function sellPrice(serverState, itemId) {
+export function sellPrice(serverState, itemId, effects = null, pityPrice = null) {
   const p = serverState.market_prices?.[itemId] ?? 0;
-  if (p > 0) return Math.floor(p * SELL_RATE);
+  if (p > 0) {
+    const regularSellPrice = Math.floor(p * SELL_RATE);
+    return effects && MARKET_ITEM_IDS.includes(itemId)
+      ? Math.min(regularSellPrice, applyMarketDiscount(p, effects, pityPrice))
+      : regularSellPrice;
+  }
   if (FISH_SELLABLE_IDS.has(itemId)) return FISH_SELL_PRICES[itemId] ?? 0;
   return 0;
 }
