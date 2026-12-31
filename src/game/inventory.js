@@ -5,6 +5,62 @@
  * Manages inventory capacity limits, overflow handling, and bowl storage.
  */
 
+import { INGREDIENT_CAPACITY_BASE } from "../constants.js";
+
+const PROTEIN_ITEM_IDS = new Set([
+  "topping_roasted_pork", "topping_grilled_chicken", "topping_braised_tofu", "topping_brisket"
+]);
+
+export function normalizeIngredientType(itemId, items) {
+  const raw = String(items?.[itemId]?.category ?? "").toLowerCase();
+  const tags = Array.isArray(items?.[itemId]?.tags) ? items[itemId].tags.map((tag) => String(tag).toLowerCase()) : [];
+  if (raw === "broth") return "broth";
+  if (raw === "noodles" || raw === "noodle") return "noodles";
+  if (raw === "spice" || raw === "aromatic") return "spice";
+  if (tags.includes("fish") || tags.includes("seafood") || tags.includes("protein") || tags.includes("meat") || PROTEIN_ITEM_IDS.has(itemId)) return "protein";
+  return "topping";
+}
+
+export function getIngredientCountsByType(player, items) {
+  const counts = { broth: 0, noodles: 0, spice: 0, topping: 0, protein: 0 };
+  for (const [id, qtyRaw] of Object.entries(player?.inv_ingredients ?? {})) {
+    const qty = Math.max(0, Number(qtyRaw) || 0);
+    if (!qty) continue;
+    const type = normalizeIngredientType(id, items);
+    counts[type] = (counts[type] ?? 0) + qty;
+  }
+  return counts;
+}
+
+export function getIngredientCapacitiesByType(_player, effects) {
+  const base = Math.max(0, INGREDIENT_CAPACITY_BASE + Math.floor(effects?.ingredient_capacity || 0));
+  const protein = Math.max(0, INGREDIENT_CAPACITY_BASE + Math.floor(effects?.ingredient_capacity || 0)
+    + Math.floor(effects?.protein_capacity_bonus || 0));
+  return { broth: base, noodles: base, spice: base, topping: base, protein };
+}
+
+export function canFitIngredientsByType(player, drops, items, effects) {
+  const inventory = player?.inv_ingredients ?? {};
+  if (typeof inventory !== "object" || Array.isArray(inventory)
+    || Object.values(inventory).some((quantity) => !Number.isSafeInteger(quantity) || quantity < 0)) {
+    throw new Error("Invalid ingredient inventory");
+  }
+  const counts = getIngredientCountsByType(player, items);
+  const capacities = getIngredientCapacitiesByType(player, effects);
+  if (Object.values(counts).some((count) => !Number.isSafeInteger(count))
+    || Object.values(capacities).some((capacity) => !Number.isSafeInteger(capacity))) {
+    throw new Error("Invalid ingredient capacity");
+  }
+  for (const [itemId, quantity] of Object.entries(drops)) {
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error("Invalid ingredient quantity");
+    const type = normalizeIngredientType(itemId, items);
+    counts[type] += quantity;
+    if (!Number.isSafeInteger(counts[type])) throw new Error("Invalid ingredient total");
+    if (counts[type] > capacities[type]) return false;
+  }
+  return true;
+}
+
 // ========== Capacity Constants ==========
 
 /**

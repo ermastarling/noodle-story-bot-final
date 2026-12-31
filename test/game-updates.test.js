@@ -1,15 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createRequire } from "node:module";
-import { loadGameUpdatesContent, loadNewsContent, loadSettingsCatalog, parseGameUpdatesMarkdown } from "../src/content/index.js";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadContentBundle, loadGameUpdatesContent, loadNewsContent, loadSettingsCatalog, loadUpdateGiftsContent, parseGameUpdatesMarkdown } from "../src/content/index.js";
 import { upsertServer } from "../src/db/index.js";
 import { resolveActiveEventId } from "../src/game/events.js";
 import { newServerState } from "../src/game/server.js";
 import {
   buildGameUpdatePayload,
   buildSeasonUpdate,
+  claimScheduledGameUpdateDelivery,
+  completeScheduledGameUpdateDelivery,
   findGameUpdate,
+  findUpdateGift,
+  formatUpdateGiftPreview,
   parseScheduledAt,
   queueOneTimeSeasonRepost,
   recordSeasonChange,
@@ -17,8 +24,10 @@ import {
   resolveGameUpdateSettings,
   scheduleGameUpdate,
   startGameUpdateScheduler,
-  validateGameUpdatesContent
+  validateGameUpdatesContent,
+  validateUpdateGiftsContent
 } from "../src/jobs/gameUpdates.js";
+import { reconcileScheduledDelivery } from "../src/jobs/scheduledDelivery.js";
 
 const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
@@ -487,4 +496,196 @@ test("scheduled game updates persist an immutable content snapshot for a future 
     createdBy: "admin"
   }), /future timestamp/);
   db.close();
+});
+
+test("update gifts are validated and frozen with the scheduled update", () => {
+  const bundle = loadContentBundle();
+  const configured = loadUpdateGiftsContent();
+  assert.equal(validateUpdateGiftsContent(configured, bundle), true);
+  const gift = structuredClone(findUpdateGift(configured, "v0-7-1", bundle));
+  assert.match(formatUpdateGiftPreview(gift), /5000c.*1500 SXP.*250 REP/);
+  assert.match(formatUpdateGiftPreview(null), /No gift/);
+  assert.equal(findUpdateGift(configured, "no-gift", bundle), null);
+  const invalidGift = (reward) => ({ version: 1, gifts: [{ update_id: "release", reward }] });
+  const reward = { coins: 5, sxp: 3, rep: 1, items: { scallions: 2 }, recipes: ["simple_broth"] };
+  assert.equal(validateUpdateGiftsContent(invalidGift(reward), bundle), true);
+  assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, coins: -1 }), bundle), /invalid coins/);
+  assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, sxp: 1.5 }), bundle), /invalid sxp/);
+  assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, items: { missing: 1 } }), bundle), /invalid item/);
+  assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, items: { scallions: 0 } }), bundle), /invalid item/);
+  assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, recipes: ["missing"] }), bundle), /invalid recipes/);
+  assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, recipes: ["simple_broth", "simple_broth"] }), bundle), /invalid recipes/);
+  assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, premium: true }), bundle), /invalid reward/);
+  assert.throws(() => validateUpdateGiftsContent({ version: 1, gifts: [gift, gift] }, bundle), /duplicate ID/);
+
+  const db = new Database(":memory:");
+  try {
+    db.exec(fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8"));
+    const update = { id: gift.update_id, title: "Update", body: "Reviewed update." };
+    const options = { guildId: ids.guild, update, gift, scheduledAt: Date.now() + 60_000, createdBy: "admin" };
+    assert.throws(() => scheduleGameUpdate(db, { ...options, gift: { ...gift, update_id: "other" } }), /does not match/);
+    assert.throws(() => scheduleGameUpdate(db, { ...options, gift: { ...gift, reward: { ...gift.reward, coins: -1 } } }), /invalid coins/);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM scheduled_game_updates").get().count, 0);
+    db.exec(`CREATE TRIGGER fail_update_schedule BEFORE INSERT ON scheduled_game_updates
+      BEGIN SELECT RAISE(ABORT, 'injected schedule failure'); END`);
+    assert.throws(() => scheduleGameUpdate(db, options), /injected schedule failure/);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM update_gift_campaigns").get().count, 0);
+    db.exec("DROP TRIGGER fail_update_schedule");
+    const result = scheduleGameUpdate(db, options);
+    const frozen = db.prepare("SELECT * FROM update_gift_campaigns WHERE update_id=?").get(update.id);
+    assert.equal(frozen.snapshot_status, "pending");
+    assert.equal(frozen.production_delivered_at, null);
+    scheduleGameUpdate(db, { ...options, now: frozen.reward_frozen_at + 1 });
+    assert.equal(db.prepare("SELECT reward_frozen_at FROM update_gift_campaigns WHERE update_id=?").get(update.id).reward_frozen_at, frozen.reward_frozen_at);
+    gift.reward.coins = 1;
+    assert.throws(() => scheduleGameUpdate(db, options), /already frozen/);
+    assert.throws(() => scheduleGameUpdate(db, { ...options, gift: null }), /already has a frozen gift/);
+    const stored = JSON.parse(db.prepare("SELECT payload_json FROM scheduled_game_updates WHERE schedule_id=?").get(result.scheduleId).payload_json);
+    assert.equal(stored.gift.update_id, update.id);
+    assert.equal(stored.gift.reward.coins, 5000);
+  } finally {
+    db.close();
+  }
+});
+
+test("gift delivery evidence requires the matching confirmed production post", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8"));
+    const reward = { coins: 5, sxp: 3, rep: 1, items: {}, recipes: [] };
+    const schedule = (id) => scheduleGameUpdate(db, {
+      guildId: ids.guild, update: { id, title: "Update", body: "Body", rollout_summary: true },
+      gift: { update_id: id, reward }, scheduledAt: 1000, now: 1, createdBy: "admin"
+    }).scheduleId;
+    const campaign = (id) => db.prepare("SELECT * FROM update_gift_campaigns WHERE update_id=?").get(id);
+    const normal = schedule("gift-normal");
+    assert.equal(claimScheduledGameUpdateDelivery(db, {
+      scheduleId: normal, expectedStatus: "pending", channelId: ids.canary, canary: true, now: 2
+    }), true);
+    assert.equal(completeScheduledGameUpdateDelivery(db, { scheduleId: normal, messageId: ids.canary, now: 3 }), true);
+    assert.equal(campaign("gift-normal").production_delivered_at, null);
+    assert.equal(claimScheduledGameUpdateDelivery(db, {
+      scheduleId: normal, expectedStatus: "canary_previewed", channelId: ids.production, canary: false, now: 4
+    }), true);
+    assert.equal(completeScheduledGameUpdateDelivery(db, { scheduleId: normal, messageId: ids.production, now: 5 }), true);
+    assert.equal(campaign("gift-normal").production_delivered_at, 5);
+    assert.equal(campaign("gift-normal").production_schedule_id, normal);
+    assert.equal(campaign("gift-normal").production_message_id, ids.production);
+    assert.equal(campaign("gift-normal").snapshot_status, "pending");
+    const repeated = schedule("gift-normal");
+    assert.equal(claimScheduledGameUpdateDelivery(db, {
+      scheduleId: repeated, expectedStatus: "pending", channelId: ids.production, canary: false, now: 6
+    }), true);
+    assert.equal(completeScheduledGameUpdateDelivery(db, { scheduleId: repeated, messageId: ids.production, now: 6 }), true);
+    assert.equal(campaign("gift-normal").production_schedule_id, normal);
+    assert.equal(campaign("gift-normal").production_delivered_at, 5);
+
+    const uncertain = schedule("gift-uncertain");
+    db.prepare(`UPDATE scheduled_game_updates SET status='delivery_unknown', attempt_channel_id=?, attempt_canary=?
+      WHERE schedule_id=?`).run(ids.canary, 1, uncertain);
+    assert.equal(reconcileScheduledDelivery(db, {
+      type: "game_update", recordId: uncertain, resolution: "delivered", messageId: ids.canary, now: 6
+    }).status, "canary_previewed");
+    assert.equal(campaign("gift-uncertain").production_delivered_at, null);
+    db.prepare(`UPDATE scheduled_game_updates SET status='delivery_unknown', attempt_channel_id=?, attempt_canary=?
+      WHERE schedule_id=?`).run(ids.production, 0, uncertain);
+    assert.equal(reconcileScheduledDelivery(db, {
+      type: "game_update", recordId: uncertain, resolution: "delivered", messageId: ids.production, now: 7
+    }).status, "sent");
+    assert.equal(campaign("gift-uncertain").production_delivered_at, 7);
+    assert.equal(campaign("gift-uncertain").production_schedule_id, uncertain);
+    assert.equal(campaign("gift-uncertain").production_message_id, ids.production);
+
+    const mismatched = schedule("gift-mismatch");
+    const corrupted = { title: "Update", body: "Body", gift: { update_id: "gift-mismatch", reward: { ...reward, coins: 6 } } };
+    db.prepare("UPDATE scheduled_game_updates SET payload_json=? WHERE schedule_id=?").run(JSON.stringify(corrupted), mismatched);
+    assert.equal(claimScheduledGameUpdateDelivery(db, {
+      scheduleId: mismatched, expectedStatus: "pending", channelId: ids.production, canary: false, now: 8
+    }), true);
+    assert.throws(() => completeScheduledGameUpdateDelivery(db, {
+      scheduleId: mismatched, messageId: ids.production, now: 9
+    }), /does not match/);
+    assert.equal(campaign("gift-mismatch").production_delivered_at, null);
+    assert.equal(db.prepare("SELECT status FROM scheduled_game_updates WHERE schedule_id=?").get(mismatched).status, "sending");
+    db.prepare("UPDATE scheduled_game_updates SET status='delivery_unknown' WHERE schedule_id=?").run(mismatched);
+    assert.throws(() => reconcileScheduledDelivery(db, {
+      type: "game_update", recordId: mismatched, resolution: "delivered", messageId: ids.production, now: 10
+    }), /does not match/);
+    assert.equal(campaign("gift-mismatch").production_delivered_at, null);
+    assert.equal(db.prepare("SELECT status FROM scheduled_game_updates WHERE schedule_id=?").get(mismatched).status, "delivery_unknown");
+
+    const noGift = scheduleGameUpdate(db, {
+      guildId: ids.guild, update: { id: "without-gift", title: "Update", body: "Body" },
+      scheduledAt: 1000, now: 1, createdBy: "admin"
+    }).scheduleId;
+    assert.equal(claimScheduledGameUpdateDelivery(db, {
+      scheduleId: noGift, expectedStatus: "pending", channelId: ids.production, canary: false, now: 11
+    }), true);
+    assert.equal(completeScheduledGameUpdateDelivery(db, { scheduleId: noGift, messageId: ids.production, now: 12 }), true);
+    assert.equal(campaign("without-gift"), undefined);
+  } finally {
+    db.close();
+  }
+});
+
+test("dev preview and scheduling show and snapshot the selected gift", async () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "noodle-update-gift-"));
+  const settings = {
+    NOODLE_GAME_UPDATES_ENABLED: "1",
+    NOODLE_GAME_UPDATES_COPY_APPROVED: "1",
+    NOODLE_OFFICIAL_GUILD_ID: ids.guild,
+    NOODLE_DEV_ALERT_CHANNEL_ID: ids.canary,
+    NOODLE_OFFICIAL_FEATURE_CANARY: "1",
+    NOODLE_OFFICIAL_FEATURE_CANARY_PRIVATE_VERIFIED: "1"
+  };
+  const previous = Object.fromEntries(Object.keys(settings).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, settings);
+  let db;
+  try {
+    fs.cpSync(path.join(root, "src"), path.join(fixture, "src"), { recursive: true });
+    fs.cpSync(path.join(root, "content"), path.join(fixture, "content"), { recursive: true });
+    fs.copyFileSync(path.join(root, "package.json"), path.join(fixture, "package.json"));
+    fs.symlinkSync(path.join(root, "node_modules"), path.join(fixture, "node_modules"), "dir");
+    const load = (relativePath) => import(pathToFileURL(path.join(fixture, relativePath)).href);
+    const { runNoodle } = await load("src/commands/noodle.js");
+    const { openDb } = await load("src/db/index.js");
+    db = openDb();
+    const user = { id: "705521883335885031", username: "admin" };
+    const interaction = (id, updateId = "v0-7-1") => ({
+      id, guildId: ids.guild, channelId: "channel", user,
+      member: { id: user.id, user },
+      deferred: true, replied: false,
+      options: {
+        getString: (name) => name === "update_id" ? updateId : new Date(Date.now() + 60_000).toISOString(),
+        getInteger: () => null, getBoolean: () => null
+      }
+    });
+    const run = (sub, request) => runNoodle(request, { sub, group: "dev", overrides: { silentResponse: true } });
+    const preview = await run("admin_game_update_preview", interaction("gift-preview"));
+    assert.match(JSON.stringify(preview), /A fresh batch of improvements is being served!/);
+    assert.match(JSON.stringify(preview), /5000c.*1500 SXP.*250 REP/);
+    assert.match(JSON.stringify(preview), /Claims remain disabled/);
+    const noGift = await run("admin_game_update_preview", interaction("no-gift-preview", "v0-6-0-first-update"));
+    assert.match(JSON.stringify(noGift), /No gift is configured/);
+    const scheduled = await run("admin_game_update_schedule", interaction("gift-schedule"));
+    assert.match(JSON.stringify(scheduled), /Scheduled/);
+    const row = db.prepare("SELECT payload_json FROM scheduled_game_updates WHERE update_id=?").get("v0-7-1");
+    assert.equal(JSON.parse(row.payload_json).gift.reward.coins, 5000);
+    fs.writeFileSync(path.join(fixture, "content/update-gifts.json"), JSON.stringify({
+      version: 1, gifts: [{ update_id: "v0-7-1", reward: { coins: -1, sxp: 0, rep: 0, items: {}, recipes: [] } }]
+    }));
+    const invalid = await run("admin_game_update_schedule", interaction("invalid-gift-schedule"));
+    assert.match(JSON.stringify(invalid), /Invalid update gift configuration/);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM scheduled_game_updates").get().count, 1);
+    const persisted = db.prepare("SELECT payload_json FROM scheduled_game_updates WHERE update_id=?").get("v0-7-1");
+    assert.equal(JSON.parse(persisted.payload_json).gift.reward.coins, 5000);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    db?.close();
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
 });

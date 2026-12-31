@@ -1,8 +1,9 @@
 import cron from "node-cron";
 import { emitTelemetry, runWithTelemetry } from "../infra/telemetry.js";
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import {
   getPlayer,
+  invalidatePlayerCache,
   openDb,
   upsertPlayer
 } from "../db/index.js";
@@ -296,17 +297,22 @@ function selectWinner(db, giveaway) {
   return winner;
 }
 
-async function grantInGamePrize(db, giveaway) {
+export async function grantInGamePrize(db, giveaway) {
   const prize = JSON.parse(giveaway.prize_json);
   if (prize.type === "valor") {
     db.prepare("UPDATE weekly_giveaways SET award_status = 'awaiting_manual' WHERE giveaway_id = ? AND award_status = 'pending'")
       .run(giveaway.giveaway_id);
     return;
   }
+  const lockKey = `lock:user:${giveaway.winner_user_id}`;
+  const owner = `giveaway:${giveaway.giveaway_id}:${randomUUID()}`;
   const grant = db.transaction(() => {
+    const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+      .get(lockKey, owner, Date.now());
+    if (!held) throw new Error("Giveaway prize lock expired before persistence.");
     const current = db.prepare("SELECT award_status FROM weekly_giveaways WHERE giveaway_id = ?").get(giveaway.giveaway_id);
     if (current?.award_status !== "pending") return;
-    const player = getPlayer(db, giveaway.guild_id, giveaway.winner_user_id) || newPlayerProfile(giveaway.winner_user_id);
+    const player = getPlayer(db, giveaway.guild_id, giveaway.winner_user_id, { fresh: true }) || newPlayerProfile(giveaway.winner_user_id);
     const now = Date.now();
     if (prize.type === "coins") {
       player.coins = (Number(player.coins) || 0) + prize.amount;
@@ -331,11 +337,14 @@ async function grantInGamePrize(db, giveaway) {
       }
     }
     upsertPlayer(db, giveaway.guild_id, giveaway.winner_user_id, player, null, player.schema_version);
-    db.prepare("UPDATE weekly_giveaways SET award_status = 'granted' WHERE giveaway_id = ? AND award_status = 'pending'")
+    const updated = db.prepare("UPDATE weekly_giveaways SET award_status = 'granted' WHERE giveaway_id = ? AND award_status = 'pending'")
       .run(giveaway.giveaway_id);
+    if (updated.changes !== 1) throw new Error("Giveaway prize status changed during grant.");
   });
-  const owner = `giveaway:${giveaway.giveaway_id}`;
-  await withLock(db, `lock:user:${giveaway.winner_user_id}`, owner, 8000, grant);
+  await withLock(db, lockKey, owner, 8000, () => {
+    grant.immediate();
+    invalidatePlayerCache(giveaway.guild_id, giveaway.winner_user_id);
+  });
 }
 
 async function settleExpiredGiveaways({ db, client, env, logger, now }) {

@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import cron from "node-cron";
 import { openDb, getServer } from "../db/index.js";
-import { loadEventsContent, loadGameUpdatesContent, loadSettingsCatalog } from "../content/index.js";
+import { loadContentBundle, loadEventsContent, loadGameUpdatesContent, loadSettingsCatalog } from "../content/index.js";
 import { buildSettingsMap } from "../settings/resolve.js";
 import { computeActiveSeason } from "../game/seasons.js";
+import { canonicalGiftReward, recordConfirmedGiftDelivery, validateUpdateGiftsContent } from "../game/updateGiftCampaign.js";
 import { getEventWindow, resolveActiveEventId } from "../game/events.js";
 import {
   buildComponentsV2PayloadWithNoticeCards,
@@ -46,6 +47,21 @@ export function validateGameUpdatesContent(content) {
 export function findGameUpdate(content, updateId) {
   validateGameUpdatesContent(content);
   return content.updates.find((update) => update.id === String(updateId ?? "").trim()) ?? null;
+}
+
+export { validateUpdateGiftsContent };
+
+export function findUpdateGift(content, updateId, bundle = loadContentBundle()) {
+  validateUpdateGiftsContent(content, bundle);
+  return content.gifts.find((gift) => gift.update_id === String(updateId ?? "").trim()) ?? null;
+}
+
+export function formatUpdateGiftPreview(gift) {
+  if (!gift) return "No gift is configured for this update.";
+  const { coins, sxp, rep, items, recipes } = gift.reward;
+  const itemText = Object.entries(items).map(([id, quantity]) => `${id} × ${quantity}`).join(", ") || "none";
+  const recipeText = recipes.join(", ") || "none";
+  return `Gift: ${coins}c · ${sxp} SXP · ${rep} REP\nItems: ${itemText}\nRecipes: ${recipeText}\nClaims remain disabled until snapshot and production delivery are verified.`;
 }
 
 export function parseScheduledAt(value, now = Date.now()) {
@@ -216,6 +232,7 @@ export function buildSeasonUpdate({ season, event = null, now = Date.now() } = {
 export function scheduleGameUpdate(db, {
   guildId,
   update,
+  gift = null,
   scheduledAt,
   createdBy,
   now = Date.now()
@@ -223,24 +240,45 @@ export function scheduleGameUpdate(db, {
   if (!db) throw new Error("Database is unavailable");
   if (!DISCORD_SNOWFLAKE.test(String(guildId ?? ""))) throw new Error("A valid official guild ID is required");
   if (!update || !String(update.id ?? "").trim()) throw new Error("A configured game update is required");
+  if (gift !== null) {
+    validateUpdateGiftsContent({ version: 1, gifts: [gift] }, loadContentBundle());
+    if (gift.update_id !== update.id) throw new Error("Update gift ID does not match the scheduled update");
+  }
   const dueAt = Number(scheduledAt);
   if (!Number.isFinite(dueAt) || dueAt <= now) throw new Error("Schedule time must be a future timestamp");
   const scheduleId = randomUUID();
-  db.prepare(`
-    INSERT INTO scheduled_game_updates
-      (schedule_id, guild_id, update_id, scheduled_at, payload_json, rollout_summary, status, created_by, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-  `).run(
-    scheduleId,
-    guildId,
-    String(update.id),
-    dueAt,
-    JSON.stringify({ title: String(update.title), body: String(update.body) }),
-    update.rollout_summary === true ? 1 : 0,
-    String(createdBy ?? ""),
-    now,
-    now
-  );
+  db.transaction(() => {
+    const campaign = db.prepare("SELECT reward_json FROM update_gift_campaigns WHERE update_id=?").get(update.id);
+    if (gift) {
+      const rewardJson = JSON.stringify(canonicalGiftReward(gift.reward));
+      if (campaign?.reward_json && campaign.reward_json !== rewardJson) {
+        throw new Error("The update gift reward is already frozen with different amounts");
+      }
+      db.prepare(`
+        INSERT INTO update_gift_campaigns (update_id, reward_json, reward_frozen_at, created_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(update_id) DO UPDATE SET reward_json=excluded.reward_json, reward_frozen_at=excluded.reward_frozen_at
+        WHERE update_gift_campaigns.reward_json IS NULL
+      `).run(gift.update_id, rewardJson, now, now);
+    } else if (campaign?.reward_json) {
+      throw new Error("The update already has a frozen gift; restore its configuration before scheduling");
+    }
+    db.prepare(`
+      INSERT INTO scheduled_game_updates
+        (schedule_id, guild_id, update_id, scheduled_at, payload_json, rollout_summary, status, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+    `).run(
+      scheduleId,
+      guildId,
+      String(update.id),
+      dueAt,
+      JSON.stringify({ title: String(update.title), body: String(update.body), ...(gift ? { gift } : {}) }),
+      update.rollout_summary === true ? 1 : 0,
+      String(createdBy ?? ""),
+      now,
+      now
+    );
+  }).immediate();
   return { scheduleId, scheduledAt: dueAt };
 }
 
@@ -296,6 +334,7 @@ export function completeScheduledGameUpdateDelivery(db, {
       row.attempt_canary
     );
     if (result.changes !== 1) return false;
+    if (!canary) recordConfirmedGiftDelivery(db, { scheduleId, messageId, now });
     if (row.rollout_summary && !canary) {
       db.prepare(`
         INSERT INTO game_update_release_state (guild_id, first_update_sent_at, first_update_id)

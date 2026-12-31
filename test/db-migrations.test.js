@@ -1,10 +1,81 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { createRequire } from "node:module";
 import { ensureRuntimeSchemaColumns } from "../src/db/migrations.js";
 
 const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
+
+test("existing databases acquire durable social ledgers without losing players", () => {
+  const db = new Database(":memory:");
+  const schema = fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8");
+  db.exec(schema);
+  db.exec("DROP TABLE blessing_actions; DROP TABLE tip_actions");
+  db.prepare(`INSERT INTO players (server_id, user_id, schema_version, state_rev, created_at, last_active_at, data_json)
+    VALUES ('global', 'legacy', 1, 0, 1, 1, '{}')`).run();
+  db.exec(schema);
+  db.exec(schema);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM blessing_actions").get().count, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM tip_actions").get().count, 0);
+  assert.equal(db.prepare("SELECT data_json FROM players WHERE user_id='legacy'").get().data_json, "{}");
+  db.close();
+});
+
+test("existing databases acquire the quest producer ledger without losing players", () => {
+  const db = new Database(":memory:");
+  const schema = fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8");
+  db.exec(schema);
+  db.exec("DROP TABLE quest_producer_actions");
+  db.prepare(`INSERT INTO players (server_id, user_id, schema_version, state_rev, created_at, last_active_at, data_json)
+    VALUES ('global', 'legacy', 1, 0, 1, 1, '{}')`).run();
+  db.exec(schema);
+  db.exec(schema);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM quest_producer_actions").get().count, 0);
+  assert.equal(db.prepare("SELECT data_json FROM players WHERE user_id='legacy'").get().data_json, "{}");
+  db.close();
+});
+
+test("existing replay ledgers acquire created_at indexes without losing rows", () => {
+  const db = new Database(":memory:");
+  const schema = fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8");
+  const ledgerIndexes = () => db.prepare(`SELECT name FROM sqlite_master
+    WHERE type='index' AND name LIKE 'idx_%_actions_created_at' ORDER BY name`).all().map((row) => row.name);
+  db.exec(schema);
+  db.exec(`DROP INDEX idx_quest_producer_actions_created_at;
+    DROP INDEX idx_blessing_actions_created_at;
+    DROP INDEX idx_tip_actions_created_at`);
+  assert.deepEqual(ledgerIndexes(), []);
+  db.prepare(`INSERT INTO quest_producer_actions
+    (server_id, user_id, interaction_id, action, step, result_json, created_at)
+    VALUES ('guild', 'legacy', 'interaction', 'cook', '', '{}', 1)`).run();
+  db.exec(schema);
+  db.exec(schema);
+  assert.deepEqual(ledgerIndexes(), [
+    "idx_blessing_actions_created_at",
+    "idx_quest_producer_actions_created_at",
+    "idx_tip_actions_created_at"
+  ]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM quest_producer_actions").get().count, 1);
+  db.close();
+});
+
+test("existing update-gift campaigns acquire snapshot metadata and guards", () => {
+  const db = new Database(":memory:");
+  const schema = fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8");
+  db.exec(`CREATE TABLE update_gift_campaigns (
+    update_id TEXT PRIMARY KEY, reward_json TEXT, reward_frozen_at INTEGER,
+    snapshot_status TEXT NOT NULL DEFAULT 'pending', snapshot_started_at INTEGER,
+    snapshot_completed_at INTEGER, production_delivered_at INTEGER, created_at INTEGER NOT NULL
+  )`);
+  db.prepare("INSERT INTO update_gift_campaigns (update_id,created_at) VALUES ('release',1)").run();
+  db.exec(schema);
+  ensureRuntimeSchemaColumns(db);
+  ensureRuntimeSchemaColumns(db);
+  assert.equal(db.prepare("SELECT snapshot_mode FROM update_gift_campaigns WHERE update_id='release'").get().snapshot_mode, null);
+  assert.throws(() => db.prepare("INSERT INTO update_gift_eligibility VALUES ('release','guild','user')").run(), /not capturing/);
+  db.close();
+});
 
 test("runtime schema migration adds giveaway delivery fields idempotently", () => {
   const db = new Database(":memory:");
@@ -16,6 +87,7 @@ test("runtime schema migration adds giveaway delivery fields idempotently", () =
     )
   `);
   db.exec("CREATE TABLE scheduled_game_updates (schedule_id TEXT PRIMARY KEY)");
+  db.exec("CREATE TABLE update_gift_campaigns (update_id TEXT PRIMARY KEY, production_delivered_at INTEGER)");
   db.exec("CREATE TABLE scheduled_message_delivery (job_id TEXT PRIMARY KEY)");
   db.exec("CREATE TABLE game_update_season_state (guild_id TEXT PRIMARY KEY)");
   ensureRuntimeSchemaColumns(db);
@@ -32,6 +104,9 @@ test("runtime schema migration adds giveaway delivery fields idempotently", () =
   assert.equal(updateColumns.some((column) => column.name === "attempt_canary"), true);
   const hasColumn = (table, name) => db.prepare(`PRAGMA table_info(${table})`).all().some((column) => column.name === name);
   assert.equal(hasColumn("scheduled_message_delivery", "attempt_channel_id"), true);
+  assert.equal(hasColumn("update_gift_campaigns", "production_schedule_id"), true);
+  assert.equal(hasColumn("update_gift_campaigns", "production_message_id"), true);
+  assert.equal(hasColumn("update_gift_campaigns", "snapshot_mode"), true);
   assert.equal(hasColumn("game_update_season_state", "attempt_channel_id"), true);
   assert.equal(hasColumn("game_update_season_state", "attempt_canary"), true);
   const repostColumn = db.prepare("PRAGMA table_info(game_update_season_state)")

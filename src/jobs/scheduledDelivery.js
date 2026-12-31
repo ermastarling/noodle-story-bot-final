@@ -1,3 +1,5 @@
+import { recordConfirmedGiftDelivery } from "../game/updateGiftCampaign.js";
+
 const DISCORD_SNOWFLAKE = /^\d{17,20}$/;
 const DELIVERY_STALE_AFTER_MS = 10 * 60 * 1000;
 
@@ -152,6 +154,7 @@ export function reconcileScheduledDelivery(db, {
         row.attempt_canary
       );
       if (result.changes !== 1) return { ok: false, reason: "not_unknown" };
+      if (publicRelease) recordConfirmedGiftDelivery(db, { scheduleId: id, messageId: resolvedMessageId, now });
       if (publicRelease && row.rollout_summary) {
         db.prepare(`
           INSERT INTO game_update_release_state (guild_id, first_update_sent_at, first_update_id)

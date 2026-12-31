@@ -39,3 +39,15 @@ export async function withLock(db, key, owner, ttlMs, fn) {
     recordLockRelease(performance.now() - releaseStart);
   }
 }
+
+export async function withLockRetry(db, key, owner, ttlMs, fn) {
+  const delays = [25, 75, 150];
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await withLock(db, key, owner, ttlMs, fn);
+    } catch (error) {
+      if (error?.code !== "ERR_LOCK_BUSY" || attempt >= delays.length) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
+  }
+}
