@@ -10,15 +10,19 @@ import {
   MESSAGE_FLAG_IS_COMPONENTS_V2,
   replyOrEditInteraction
 } from "../src/ui/componentsV2.js";
-import { buildHelpPageV2Payload, buildMultiBuyPickerPayload } from "../src/commands/noodle.js";
-import { buildMainAndNoticesFromEmbedsForTest } from "../src/commands/noodle.js";
-import { normalizePayloadForReply as normalizeSocialPayloadForReply } from "../src/commands/noodleSocial.js";
-import { sendEphemeralFollowUp } from "../src/commands/noodleSocial.js";
-import { normalizePayloadForReply as normalizeDecorPayloadForReply } from "../src/commands/noodleDecor.js";
-import { normalizePayloadForReply as normalizeQuestsPayloadForReply } from "../src/commands/noodleQuests.js";
-import { normalizePayloadForReply as normalizeStaffPayloadForReply } from "../src/commands/noodleStaff.js";
-import { normalizePayloadForReply as normalizeUpgradesPayloadForReply } from "../src/commands/noodleUpgrades.js";
-import { commands } from "../src/commands/index.js";
+
+// Keep the test off the on-disk game database.
+process.env.NOODLE_SKIP_DB = "1";
+
+const { buildHelpPageV2Payload, buildMultiBuyPickerPayload } = await import("../src/commands/noodle.js");
+const { buildMainAndNoticesFromEmbedsForTest } = await import("../src/commands/noodle.js");
+const { normalizePayloadForReply: normalizeSocialPayloadForReply } = await import("../src/commands/noodleSocial.js");
+const { sendEphemeralFollowUp } = await import("../src/commands/noodleSocial.js");
+const { normalizePayloadForReply: normalizeDecorPayloadForReply } = await import("../src/commands/noodleDecor.js");
+const { normalizePayloadForReply: normalizeQuestsPayloadForReply } = await import("../src/commands/noodleQuests.js");
+const { normalizePayloadForReply: normalizeStaffPayloadForReply } = await import("../src/commands/noodleStaff.js");
+const { normalizePayloadForReply: normalizeUpgradesPayloadForReply } = await import("../src/commands/noodleUpgrades.js");
+const { commands } = await import("../src/commands/index.js");
 
 test("Slash-command inventory frees a noodle slot for achievements and retains quest claim aliases", () => {
   const serialized = commands.map((command) => command.data.toJSON());

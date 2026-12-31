@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { REST } from "@discordjs/rest";
 import {
@@ -12,7 +12,11 @@ import {
   FORAGE_ITEM_IDS,
   RARE_FORAGE_ITEM_IDS
 } from "../game/forage.js";
-import { addIngredientsToInventory, removeIngredientsFromInventory, checkIngredientCapacity } from "../game/inventory.js";
+import {
+  addIngredientsToInventory, removeIngredientsFromInventory, checkIngredientCapacity,
+  normalizeIngredientType as resolveIngredientType, getIngredientCountsByType as countIngredientTypes,
+  getIngredientCapacitiesByType
+} from "../game/inventory.js";
 import {
   advanceTutorial,
   ensureTutorial as _ensureTutorial,
@@ -46,12 +50,15 @@ import {
   loadDecorSetsContent,
   loadEventsContent,
   loadNewsContent,
-  loadGameUpdatesContent
+  loadGameUpdatesContent,
+  loadUpdateGiftsContent,
+  loadSpecialsContent
 } from "../content/index.js";
 import { buildSettingsMap } from "../settings/resolve.js";
 import {
   openDb,
   getPlayer,
+  invalidatePlayerCache,
   upsertPlayer,
   deletePlayerProfiles,
   getServer,
@@ -62,12 +69,39 @@ import {
   repairGlobalPlayerProfileFromLegacy
 } from "../db/index.js";
 import { withLock } from "../infra/locks.js";
+import { sendPrivateInteractionPayload, sendSlashInteractionPayload } from "../infra/slashInteractionResponse.js";
+import { markPublicResponseResolved } from "../infra/interactionErrorResponse.js";
+import { mutatePlayerWithLock } from "../infra/playerMutation.js";
 import { emitTelemetry } from "../infra/telemetry.js";
 import { makeIdempotencyKey, getIdempotentResult, putIdempotentResult } from "../infra/idempotency.js";
 import { newPlayerProfile, trackLastKitchen } from "../game/player.js";
 import { newServerState } from "../game/server.js";
-import { computeActiveSeason } from "../game/seasons.js";
+import { isRecipeCookAvailableForCurrentSeasonEvent, resolveEffectiveSeason, resolveSeasonOccurrence } from "../game/seasons.js";
 import { rollMarket, rollPlayerMarketStock, sellPrice, MARKET_ITEM_IDS } from "../game/market.js";
+import {
+  allocateSpecialBowls,
+  getLiveSpecial,
+  getSpecialRecipeIds,
+  getSpecialStock,
+  getUpcomingSpecials,
+  loadSpecialsSchedule,
+  markSpecialBowls,
+  mergeSpecialBowls,
+  recordSpecialPurchase,
+  takeSpecialBowl,
+  useSpecialIngredient
+} from "../game/specials.js";
+import {
+  awardSpecialPoints,
+  claimSpecialRewards,
+  finalizeDueSpecials,
+  getLatestEndedSpecial,
+  getParticipationReward,
+  getSpecialLeaderboard,
+  getSpecialStanding,
+  listClaimableSpecialRewards,
+  takeEndedSpecialResults
+} from "../game/specialsLedger.js";
 import {
   ensureDailyOrdersForPlayer,
   computeOrderCount,
@@ -93,6 +127,8 @@ import {
 import {
   buildGameUpdatePayload,
   findGameUpdate,
+  findUpdateGift,
+  formatUpdateGiftPreview,
   parseScheduledAt,
   resolveGameUpdateSettings,
   scheduleGameUpdate
@@ -101,6 +137,7 @@ import { reconcileScheduledDelivery } from "../jobs/scheduledDelivery.js";
 import { computeServeRewards, applySxpLevelUp } from "../game/serve.js";
 import {
   STARTER_PROFILE,
+  FALLBACK_RECIPE_ID,
   CLUES_TO_UNLOCK_RECIPE,
   INGREDIENT_CAPACITY_BASE,
   BOWL_STORAGE_CAPACITY_BASE,
@@ -149,16 +186,19 @@ import {
   claimTakeoutEarnings,
   openTakeoutShift,
   startTakeoutShiftWithCoverage,
-  processTakeoutCatchup
+  catchUpTakeoutBeforeQuestCredit,
+  processTakeoutCatchupAroundQuestRotation
 } from "../game/takeout.js";
 import {
   applyResilienceMechanics,
   getAvailableRecipes,
+  getLearnedRecipes,
   clearTemporaryRecipes,
   getPityDiscount,
   consumeFailStreakRelief,
   checkRepFloorBonus as _checkRepFloorBonus,
-  updateFailStreak
+  updateFailStreak,
+  RESCUE_DEFERRED_COPY
 } from "../game/resilience.js";
 import { applyTimeCatchup } from "../game/timeCatchup.js";
 import { applySeasonRolloverReward } from "../game/seasonRollover.js";
@@ -170,10 +210,12 @@ import {
   unlockRecipeForPlayer
 } from "../game/discovery.js";
 import { makeStreamRng } from "../util/rng.js";
-import { applyQuestProgress, ensureQuests, claimCompletedQuests, getQuestSummary } from "../game/quests.js";
+import { applyQuestProgress, buildQuestOptions, ensureQuests, claimCompletedQuests, getQuestSummary } from "../game/quests.js";
+import { getQuestClaimCandidates } from "../game/questCompensation.js";
 import { claimDailyReward, hasDailyRewardAvailable } from "../game/daily.js";
 import { triggerDailyRewardReminderTest } from "../jobs/dailyRewardReminders.js";
 import { getVoteRewardStatus, claimVoteRewards, getVotePlatformStatusLines, getDisplayVotePlatformPages } from "../game/voteRewards.js";
+import { checkUpdateGiftItemCapacity, claimUpdateGift, formatUpdateGiftRewardSummary, getClaimableUpdateGift } from "../game/updateGiftClaim.js";
 import { ensureBadgeState, getBadgeById, getOwnedBadges, unlockBadges, grantTemporaryBadge, grantEventBadgesForKnownRecipes } from "../game/badges.js";
 import {
   applyCollectionProgressOnServe,
@@ -270,7 +312,7 @@ import {
   applyFishingDrops,
   FISHING_RECIPE_IDS,
   unlockFishingRecipesFromDrops,
-  FISHING_BASE_COOLDOWN_MS,
+  getFishingCooldownMs,
   FISHING_UNLOCK_LEVEL,
   RARE_FISHING_ITEM_IDS,
   FISHING_ITEM_IDS,
@@ -309,9 +351,21 @@ import {
 } from "../ui/componentsV2.js";
 import { resolvePreferredGuildId } from "../util/guildConfig.js";
 import { isV2OwnerMismatch, parseV2CustomId } from "../ui/sceneRoutingV2.js";
-import { getSceneState, putSceneState } from "../ui/sceneStateV2.js";
+import { MAX_COOK_MINIGAME_TURNS, getSceneState, putSceneState } from "../ui/sceneStateV2.js";
 import { buildOrdersBoardV2Message } from "../ui/ordersBoardV2.js";
 import { buildDailyMenuV2Message } from "../ui/dailyMenuV2.js";
+import {
+  buildSpecialClaimCards,
+  buildSpecialClaimMessage,
+  buildSpecialEndedCard,
+  buildSpecialMilestoneCards,
+  buildSpecialsLeaderboardPage,
+  buildSpecialsPage,
+  buildSpecialsSchedulePage,
+  formatSpecialItemName,
+  formatSpecialItemPickerName,
+  formatSpecialRewardSummary
+} from "../ui/specialsView.js";
 import { buildAchievementsV2Message } from "../ui/achievementsV2.js";
 import { buildProfileBadgesV2Message, getProfileBadgePage } from "../ui/profileBadgesV2.js";
 import {
@@ -359,6 +413,7 @@ const {
   TextInputComponent,
   Constants
 } = discordPkg;
+const MESSAGE_FLAG_EPHEMERAL = MessageFlags?.Ephemeral ?? (1 << 6);
 
 // Temporary cache for multibuy selections to avoid custom ID length limits
 const multibuyCacheV2 = new Map();
@@ -599,12 +654,15 @@ function normalizeSeasonTag(value) {
 }
 
 function syncServerSeasonFromSettings(serverState, settings) {
-  const computedSeason = normalizeSeasonTag(computeActiveSeason(settings));
   const activeEvent = getActiveEvent(eventsContent, serverState);
-  const eventSeason = normalizeSeasonTag(activeEvent?.season);
-  const effectiveSeason = eventSeason || computedSeason;
+  const effectiveSeason = resolveEffectiveSeason(settings, activeEvent);
   serverState.season = effectiveSeason;
   return effectiveSeason;
+}
+
+function seasonOccurrenceResolver(serverState, settings) {
+  const activeEvent = getActiveEvent(eventsContent, serverState);
+  return (ts) => resolveSeasonOccurrence(settings, activeEvent, ts);
 }
 
 function applyUnlockNoticeEmbeds(payload = {}, player, user, { consumeSeatingNotice = false, consumeSubscriptionNotice = false } = {}) {
@@ -863,6 +921,14 @@ function enqueuePersistentV2NoticeCards(player, notices = []) {
   return true;
 }
 
+// Saves the points for served event bowls and queues milestone cards. Runs inside the serve transaction.
+function creditSpecialServes(player, { live, serverId, userId, points, now }) {
+  const score = awardSpecialPoints(db, { live, serverId, userId, points, now });
+  if (!score) return;
+  const rewardSummary = formatSpecialRewardSummary([getParticipationReward(live)], content);
+  enqueuePersistentV2NoticeCards(player, buildSpecialMilestoneCards({ live, ...score, rewardSummary }));
+}
+
 function resolvePersistentV2NoticeCards(player, menuKey) {
   const notifications = ensurePersistentV2NoticeState(player);
   if (!notifications) return { notices: [], changed: false };
@@ -938,7 +1004,7 @@ function applyPersistentNoticeCards(payload = {}, notices = []) {
     }
 
     const { components, flags, ...rest } = updated;
-    const ephemeralFromFlags = (Number(flags) & MessageFlags.Ephemeral) !== 0;
+    const ephemeralFromFlags = (Number(flags) & MESSAGE_FLAG_EPHEMERAL) !== 0;
     updated = {
       ...rest,
       mainComponents: extractedMain,
@@ -972,12 +1038,6 @@ const TextInputStyle = {
   Paragraph: Constants?.TextInputStyles?.PARAGRAPH ?? 2
 };
 
-const PROTEIN_ITEM_IDS = new Set([
-  "topping_roasted_pork",
-  "topping_grilled_chicken",
-  "topping_braised_tofu",
-  "topping_brisket"
-]);
 const SELLABLE_ITEM_IDS = new Set([...MARKET_ITEM_IDS, ...FISHING_ITEM_IDS]);
 
 const LEGACY_RECIPE_ID_ALIASES = {
@@ -1024,6 +1084,7 @@ const specializationsContent = loadSpecializationsContent();
 const decorContent = loadDecorContent();
 const decorSetsContent = loadDecorSetsContent();
 const eventsContent = loadEventsContent();
+const specialsSchedule = loadSpecialsSchedule(loadSpecialsContent, { bundle: baseContent, marketItemIds: MARKET_ITEM_IDS, badges: badgesContent });
 const newsContent = loadNewsContent();
 const content = withEventRecipes(baseContent, eventsContent);
 const eventRecipeSeasonIndex = buildEventRecipeSeasonMap(eventsContent);
@@ -1980,6 +2041,27 @@ function formatAutoHarvestNote(autoHarvestResult, content) {
   return [harvestLine, seedLine].filter(Boolean).join("\n");
 }
 
+function catchUpTakeout(player, { userId, serverId, server, now = nowTs() }) {
+  catchUpTakeoutBeforeQuestCredit(player, {
+    userId, serverId, server, now, content, questsContent, eventsContent,
+    settings: buildSettingsMap(settingsCatalog, server.settings)
+  });
+}
+
+function autoHarvestWithQuestProgress(player, userId, effects, now, questOptions) {
+  const result = autoHarvestReadyPlots(player, content, effects, {
+    now,
+    capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, player, effects)
+  });
+  if (result.completedPlots > 0) {
+    applyQuestProgress(player, questsContent, userId, {
+      type: "garden_harvest",
+      amount: result.completedPlots
+    }, now, questOptions);
+  }
+  return result;
+}
+
 function chunkTextByLength(text, maxLen = 900) {
   if (!text) return [];
   const lines = String(text).split("\n");
@@ -2449,7 +2531,7 @@ new ButtonBuilder().setCustomId(`noodle:action:quests_claim:${userId}`).setLabel
 }
 
 function hasClaimableQuests(player) {
-return Object.values(player?.quests?.active ?? {}).some((quest) => quest?.completed_at && !quest?.claimed_at);
+return getQuestClaimCandidates(player).some((quest) => quest?.completed_at && !quest?.claimed_at);
 }
 
 function noodleQuestsMenuRow(userId, { showClaim, showDaily, showQuests } = {}) {
@@ -2510,6 +2592,77 @@ function noodleAboutNewsNavRow(userId, { active = "news" } = {}) {
   );
 }
 
+// Details of the running seasonal event, shown on `/noodle season`. Specials have their own page.
+function buildSeasonalEventSection(server, player) {
+  if (!server.active_event_id) return "";
+  const knownRecipeIds = new Set(getAvailableRecipes(player));
+  const activeEvent = getActiveEvent(eventsContent, server);
+  const activeEventName = activeEvent?.name ?? server.active_event_id;
+  const activeEventTagline = activeEvent?.tagline ? `_${activeEvent.tagline}_` : null;
+  const activeEventDetails = activeEvent?.description ?? null;
+  const eventWindow = activeEvent ? getEventWindow(activeEvent) : { start: null, end: null };
+  const startStamp = Number.isFinite(eventWindow.start) ? `<t:${Math.floor(eventWindow.start / 1000)}:f>` : null;
+  const endStamp = Number.isFinite(eventWindow.end) ? `<t:${Math.floor(eventWindow.end / 1000)}:f>` : null;
+  const activeEventWindow = startStamp && endStamp
+    ? `${startStamp} - ${endStamp}`
+    : startStamp
+      ? `${startStamp} - ?`
+      : endStamp
+        ? `? - ${endStamp}`
+        : null;
+  const activeEventLines = [
+    `Event active: **${activeEventName}**`,
+    activeEventTagline,
+    activeEventWindow,
+    activeEventDetails,
+    "Rewards apply to any order served during the event & unlocking an event scroll grants a badge!"
+  ].filter(Boolean);
+
+  const rewardEffects = activeEvent?.effects?.rewards ?? {};
+  const rewardEntries = [];
+  const rewardMultiplierLabels = [
+    { key: "coins_mult", label: "Coins" },
+    { key: "sxp_mult", label: "SXP" },
+    { key: "rep_mult", label: "REP" }
+  ];
+  for (const { key, label } of rewardMultiplierLabels) {
+    const mult = Number(rewardEffects[key]);
+    if (!Number.isFinite(mult) || mult === 1) continue;
+    const pct = Math.round((mult - 1) * 100);
+    const sign = pct >= 0 ? "+" : "";
+    rewardEntries.push(`${label}: ${sign}${pct}%`);
+  }
+  const rewardBonusLabels = [
+    { key: "coins_bonus", label: "Coins" },
+    { key: "sxp_bonus", label: "SXP" },
+    { key: "rep_bonus", label: "REP" }
+  ];
+  for (const { key, label } of rewardBonusLabels) {
+    const bonus = Number(rewardEffects[key]);
+    if (!Number.isFinite(bonus) || bonus === 0) continue;
+    const sign = bonus >= 0 ? "+" : "";
+    rewardEntries.push(`${label}: ${sign}${bonus}`);
+  }
+  const rewardsSection = rewardEntries.length
+    ? `**Rewards**\n${rewardEntries.map((entry) => `• ${entry}`).join("\n")}`
+    : "**Rewards**\n_No event rewards listed._";
+
+  const eventRecipes = activeEvent?.event_recipes ?? [];
+  const recipesSection = eventRecipes.length
+    ? `**Special Event Recipes**\n${eventRecipes
+        .map((recipe) => {
+          const tier = recipe?.tier ? ` (${recipe.tier})` : "";
+          const recipeId = recipe?.recipe_id ?? recipe?.id ?? null;
+          const collected = recipeId && knownRecipeIds.has(recipeId);
+          const collectedIcon = collected ? `${getIcon("status_complete")} ` : "";
+          return `• ${collectedIcon}**${recipe?.name ?? recipeId ?? "Unknown"}**${tier}`;
+        })
+        .join("\n")}`
+    : "**Special Event Recipes**\n_No special event recipes listed._";
+
+  return `${activeEventLines.join("\n")}\n\n${rewardsSection}\n\n${recipesSection}`;
+}
+
 function noodleAboutNewsBackRow(userId) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -2538,6 +2691,15 @@ function noodleNewsPageRow(userId, page = 0, totalPages = 1) {
       .setLabel("Next")
       .setEmoji(getButtonEmoji("next"))
       .setStyle(ButtonStyle.Secondary)
+  );
+}
+
+function noodleUpdateGiftClaimRow(userId, updateId) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`noodle:action:update_gift_claim:${userId}:${updateId}`)
+      .setLabel("Claim Gift")
+      .setStyle(ButtonStyle.Success)
   );
 }
 
@@ -2866,50 +3028,23 @@ function formatPrepChefPurchasedItems(purchasedItems) {
 }
 
 function normalizeIngredientType(itemId) {
-  const raw = String(content.items?.[itemId]?.category ?? "").toLowerCase();
-  const tags = Array.isArray(content.items?.[itemId]?.tags) ? content.items[itemId].tags.map((t) => String(t).toLowerCase()) : [];
-  if (raw === "broth") return "broth";
-  if (raw === "noodles" || raw === "noodle") return "noodles";
-  if (raw === "spice" || raw === "aromatic") return "spice";
-  if (tags.includes("fish") || tags.includes("seafood") || tags.includes("protein") || tags.includes("meat") || PROTEIN_ITEM_IDS.has(itemId)) return "protein";
-  if (raw === "topping") return "topping";
-  return "topping";
+  return resolveIngredientType(itemId, content.items);
 }
 
 function getIngredientCountsByType(player) {
-  const counts = { broth: 0, noodles: 0, spice: 0, topping: 0, protein: 0 };
-  for (const [id, qtyRaw] of Object.entries(player?.inv_ingredients ?? {})) {
-    const qty = Math.max(0, Number(qtyRaw) || 0);
-    if (!qty) continue;
-    const type = normalizeIngredientType(id);
-    counts[type] = (counts[type] ?? 0) + qty;
-  }
-  return counts;
+  return countIngredientTypes(player, content.items);
 }
 
 function getIngredientCountForType(player, type) {
   return getIngredientCountsByType(player)[type] ?? 0;
 }
 
-function getIngredientCapacityPerType(_player, effects, type = null) {
-  const bonus = Math.floor(effects?.ingredient_capacity || 0);
-  const proteinBonus = (type === "protein") ? Math.floor(effects?.protein_capacity_bonus || 0) : 0;
-  return Math.max(0, INGREDIENT_CAPACITY_BASE + bonus + proteinBonus);
-}
-
-function getIngredientCapacitiesByType(player, effects) {
-  return {
-    broth: getIngredientCapacityPerType(player, effects, "broth"),
-    noodles: getIngredientCapacityPerType(player, effects, "noodles"),
-    spice: getIngredientCapacityPerType(player, effects, "spice"),
-    topping: getIngredientCapacityPerType(player, effects, "topping"),
-    protein: getIngredientCapacityPerType(player, effects, "protein")
-  };
-}
-
 function runPrepChefAutoBuy({
   p,
   s,
+  userId,
+  now,
+  questOptions,
   acceptedOrdersNow = [],
   acceptedNow = 0,
   triggerOnOrdersBoard = false,
@@ -3082,7 +3217,10 @@ function runPrepChefAutoBuy({
         p.market_stock[id] = (p.market_stock[id] ?? 0) - qty;
       }
     }
+    recordSpecialPurchase(p, getLiveSpecial(specialsSchedule, now), purchasedByItem);
     p.coins = coinsRemaining;
+    const purchasedQuantity = Object.values(purchasedByItem).reduce((sum, qty) => sum + qty, 0);
+    applyQuestProgress(p, questsContent, userId, { type: "buy", amount: purchasedQuantity }, now, questOptions);
     messages.push(`${getIcon("chef")} Prep Chef auto-bought: ${purchasedItems} (Total **${totalAutoCost}c**).`);
     return { messages, purchased: true };
   }
@@ -3216,6 +3354,7 @@ function addBowlsWithQuality(player, recipeId, tier, quality, qty) {
     existing.qty += qty;
     existing.quality = q;
   }
+  return player.inv_bowls[bowlKey];
 }
 
 function applyGuaranteedExcellent(qualityCounts, guaranteed, successTotal) {
@@ -3743,26 +3882,6 @@ function filterRecipeIdsByActiveSeasonEvent(recipeIds, server) {
   });
 }
 
-function isRecipeCookAvailableForCurrentSeasonEvent(recipe, server) {
-  if (!recipe || typeof recipe !== "object") return false;
-  const activeSeason = normalizeSeasonTag(server?.season ?? null);
-  const activeEventId = String(server?.active_event_id ?? "").trim() || null;
-  const recipeSeason = normalizeSeasonTag(recipe?.season ?? null);
-
-  if (recipe.is_event_recipe) {
-    const recipeEventId = String(recipe?.event_id ?? "").trim() || null;
-    const eventMatches = Boolean(activeEventId && recipeEventId && recipeEventId === activeEventId);
-    const seasonMatches = Boolean(activeSeason && recipeSeason && recipeSeason === activeSeason);
-    return eventMatches || seasonMatches;
-  }
-
-  if (recipe.tier === "seasonal") {
-    return Boolean(activeSeason && recipeSeason && recipeSeason === activeSeason);
-  }
-
-  return true;
-}
-
 function migrateLegacyRecipeIds(player) {
   if (!player || typeof player !== "object") return false;
   let changed = false;
@@ -3820,6 +3939,7 @@ function migrateLegacyRecipeIds(player) {
       };
     } else {
       existing.qty = Math.max(0, Number(existing.qty || 0)) + qty;
+      mergeSpecialBowls(existing, bowl);
       const existingCookedAt = Number(existing.cooked_at || 0);
       const nextCookedAt = Number(bowl.cooked_at || 0);
       if (nextCookedAt > existingCookedAt) {
@@ -3858,9 +3978,21 @@ function ensurePlayer(serverId, userId) {
     upsertPlayer(db, serverId, userId, p, null, p.schema_version);
     p = getPlayer(db, serverId, userId);
   }
+  return normalizePlayer(p);
+}
+
+async function claimAchievementWithLock(serverId, userId, achievementId) {
+  return mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
+    const result = claimAchievementReward(normalizePlayer(player), achievementId, achievementsContent);
+    return { result, save: result.ok || isNew };
+  });
+}
+
+function normalizePlayer(p) {
   // Backfill missing starter recipes for legacy/partial profiles
-  if (!Array.isArray(p.known_recipes) || p.known_recipes.length === 0) {
-    p.known_recipes = [...(STARTER_PROFILE.known_recipes || [])];
+  // (some have only the rescue recipe, which does not count as learned).
+  if (getLearnedRecipes(p).length === 0) {
+    p.known_recipes = [...(Array.isArray(p.known_recipes) ? p.known_recipes : []), ...(STARTER_PROFILE.known_recipes || [])];
   }
   migrateLegacyRecipeIds(p);
   if (!p.profile) {
@@ -4635,7 +4767,7 @@ function convertLegacyEmbedPayloadToComponentsV2(payload = {}) {
     const effectiveMainComponents = explicitMainComponents.length > 0
       ? explicitMainComponents
       : extractedMainComponents;
-    const isEphemeral = payload.ephemeral === true || ((Number(payload.flags) & MessageFlags.Ephemeral) !== 0);
+    const isEphemeral = payload.ephemeral === true || ((Number(payload.flags) & MESSAGE_FLAG_EPHEMERAL) !== 0);
     const ownerId = payload.ownerId || detectOwnerIdFromComponents(effectiveMainComponents) || detectOwnerIdFromComponents(normalizedRows);
 
     const v2Payload = buildComponentsV2PayloadWithNoticeCards({
@@ -4703,6 +4835,8 @@ const LEGACY_TO_V2_SUBS = new Set([
   "regulars",
   "season",
   "event",
+  "event_schedule",
+  "event_leaderboard",
   "status",
   "dashboard",
   "giveaway_winner",
@@ -4752,7 +4886,7 @@ function shouldAutoConvertCommerceComponentPayload(interaction, payload = {}) {
   const customId = String(interaction?.customId ?? "").trim();
   const isConvertibleComponent =
     /^noodle:(multibuy|sell):/.test(customId)
-    || /^noodle:nav:(orders|buy|sell|pantry|cook|serve|cancel|help|recipes|regulars|season|event|profile|profile_edit|specialize|decor|about|news|takeout|takeout_menu|daily_menu|takeout_open|takeout_claim|takeout_needs|forage|fishing|garden|compost|kitchen):/.test(customId)
+    || /^noodle:nav:(orders|buy|sell|pantry|cook|serve|cancel|help|recipes|regulars|season|event|event_schedule|event_leaderboard|profile|profile_edit|specialize|decor|about|news|takeout|takeout_menu|daily_menu|takeout_open|takeout_claim|takeout_needs|forage|fishing|garden|compost|kitchen):/.test(customId)
     || /^noodle:action:(store):/.test(customId)
     || /^noodle:profile:(edit_shop_name|edit_tagline|specialize_select|specialize_confirm|specialize_cancel):/.test(customId)
     || /^noodle:profile:specialize_pick:/.test(customId)
@@ -4853,8 +4987,14 @@ async function tryRecoverUnavailableInteractionResponse(interaction, payload, er
     }
   }
 
+  const sourceFlags = interaction?.message?.flags?.bitfield ?? interaction?.message?.flags;
+  const sourceIsKnownPublic = sourceFlags != null
+    && Number.isFinite(Number(sourceFlags))
+    && (Number(sourceFlags) & MESSAGE_FLAG_EPHEMERAL) === 0;
+  const payloadIsPrivate = payload?.ephemeral === true
+    || (Number(payload?.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0;
   const fallbackChannelId = interaction?.channelId ?? interaction?.channel?.id ?? null;
-  if (fallbackChannelId) {
+  if (fallbackChannelId && sourceIsKnownPublic && interaction.ephemeral !== true && !payloadIsPrivate) {
     try {
       const result = await rawChannelSendMessage(interaction?.client, fallbackChannelId, payload, {
         botToken: process.env.DISCORD_TOKEN || ""
@@ -4874,7 +5014,7 @@ async function tryRecoverUnavailableInteractionResponse(interaction, payload, er
     errorCode: error?.code ?? null,
     errorMessage: error?.message ?? String(error)
   });
-  return { handled: true, result: null };
+  throw error;
 }
 
 function isV2EmbedConflictError(error) {
@@ -4890,19 +5030,22 @@ async function rawWebhookEditOriginal(interaction, payload) {
     throw new Error("Raw webhook edit unavailable: missing client api/applicationId/token");
   }
   ensureInteractionClientToken(interaction, "rawWebhookEditOriginal");
+  let result;
   try {
-    return await interaction.client.api
+    result = await interaction.client.api
       .webhooks(applicationId, token)
       .messages("@original")
-      .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral }) });
+      .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
   } catch (error) {
     if (!isWebhookTokenUnavailableError(error)) throw error;
     if (!ensureInteractionClientToken(interaction, "rawWebhookEditOriginal:retry")) throw error;
-    return interaction.client.api
+    result = await interaction.client.api
       .webhooks(applicationId, token)
       .messages("@original")
-      .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral }) });
+      .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
   }
+  markPublicResponseResolved(interaction);
+  return result;
 }
 
 async function rawWebhookFollowUp(interaction, payload) {
@@ -4915,13 +5058,13 @@ async function rawWebhookFollowUp(interaction, payload) {
   try {
     return await interaction.client.api
       .webhooks(applicationId, token)
-      .post({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral }) });
+      .post({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
   } catch (error) {
     if (!isWebhookTokenUnavailableError(error)) throw error;
     if (!ensureInteractionClientToken(interaction, "rawWebhookFollowUp:retry")) throw error;
     return interaction.client.api
       .webhooks(applicationId, token)
-      .post({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral }) });
+      .post({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
   }
 }
 
@@ -4929,7 +5072,7 @@ async function rawChannelEditMessage(interaction, channelId, messageId, payload)
   if (!interaction?.client?.api || !channelId || !messageId) {
     throw new Error("Raw channel message edit unavailable: missing client api/channelId/messageId");
   }
-  const data = normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral });
+  const data = normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL });
   ensureInteractionClientToken(interaction, "rawChannelEditMessage");
 
   try {
@@ -4974,31 +5117,19 @@ if (rest.embeds) {
 }
 rest = normalizePayloadContent(rest);
 rest = normalizeComponentsV2Payload(rest);
+const shouldBeEphemeral = ephemeral === true || (Number(rest.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0;
 if (isComponentsV2Payload(rest) && Array.isArray(rest.embeds) && rest.embeds.length > 0) {
   const { embeds, ...restWithoutEmbeds } = rest;
   rest = restWithoutEmbeds;
 }
 
 // Force ephemeral responses for modal submits when requested
-if (interaction.isModalSubmit?.() && ephemeral === true) {
-  if (interaction.deferred || interaction.replied) {
-    try {
-      return await interaction.followUp({ ...rest, ephemeral: true });
-    } catch (e) {
-      console.log(`⚠️ Modal followUp failed:`, e?.message);
-      return;
-    }
-  }
-  try {
-    return await interaction.reply({ ...rest, ephemeral: true });
-  } catch (e) {
-    console.log(`⚠️ Modal reply failed:`, e?.message);
-    return;
-  }
+if (interaction.isModalSubmit?.() && shouldBeEphemeral) {
+  return sendPrivateInteractionPayload(interaction, rest);
 }
 
 // If targetMessageId is provided and not ephemeral, edit that message instead
-if (targetMessageId && !ephemeral) {
+if (targetMessageId && !shouldBeEphemeral) {
   try {
     let target = null;
 
@@ -5041,23 +5172,26 @@ if (targetMessageId && !ephemeral) {
         const { embeds, ...restWithoutEmbeds } = editPayload;
         editPayload = restWithoutEmbeds;
       }
-      // Dismiss the modal response only for modal submits
-      if (interaction.isModalSubmit?.() && (interaction.deferred || interaction.replied)) {
-        try {
-          await interaction.deleteReply();
-        } catch (_e) {
-          // Ignore if already deleted
-        }
-      }
-      if (isComponentsV2Payload(editPayload)) {
-        return await rawChannelEditMessage(
+      const result = isComponentsV2Payload(editPayload)
+        ? await rawChannelEditMessage(
           interaction,
           target.channelId ?? targetChannelId ?? interaction.channelId,
           target.id,
           editPayload
-        );
+        )
+        : await target.edit(editPayload);
+      if (interaction.isModalSubmit?.() && interaction.ephemeral === true && (interaction.deferred || interaction.replied)) {
+        try {
+          await interaction.deleteReply();
+        } catch (error) {
+          console.error("Failed to dismiss modal response", {
+            ...buildInteractionFailureContext(interaction, targetMessageId),
+            errorCode: error?.code ?? null,
+            errorMessage: error?.message ?? String(error)
+          });
+        }
       }
-      return await target.edit(editPayload);
+      return result;
     }
   } catch (e) {
     console.error("Failed to edit target message", {
@@ -5069,11 +5203,8 @@ if (targetMessageId && !ephemeral) {
   }
 }
 
-// Default: non-ephemeral UNLESS explicitly marked as ephemeral
-// If payload has components (select menus, etc), don't make it ephemeral unless explicitly requested
-const hasComponents = Array.isArray(rest.components) ? rest.components.length > 0 : Boolean(rest.components);
-const shouldBeEphemeral = ephemeral === true && !hasComponents;
-let options = shouldBeEphemeral ? { ...rest, flags: MessageFlags.Ephemeral, ephemeral: true } : { ...rest };
+// An explicit private response remains private even when it contains V2 components.
+let options = shouldBeEphemeral ? { ...rest, flags: Number(rest.flags || 0) | MESSAGE_FLAG_EPHEMERAL, ephemeral: true } : { ...rest };
 if (options.embeds) {
   options.embeds = sanitizeEmbedsForDiscord(options.embeds);
 }
@@ -5086,16 +5217,21 @@ options = normalizeComponentsV2Payload(options);
 if (shouldBeEphemeral) {
   try {
     if (interaction.deferred || interaction.replied) {
-      return interaction.followUp(normalizePayloadContent({ ...rest, ephemeral: true }));
+      return await interaction.followUp(normalizePayloadContent({ ...options, ephemeral: true }));
     }
-    return interaction.reply(normalizePayloadContent({ ...rest, ephemeral: true }));
+    return await interaction.reply(normalizePayloadContent({ ...options, ephemeral: true }));
   } catch (e) {
-    if (e?.code === 10062 || e?.message?.includes("Unknown interaction") || e?.message?.includes("already been acknowledged")) {
-      console.log(`⏭️  Skipping ephemeral reply - interaction invalid or already handled`);
-      return;
+    if (isComponentsV2Payload(options) && isInvalidComponentTypeError(e)) {
+      if (interaction.deferred || interaction.replied) return rawWebhookFollowUp(interaction, options);
+      await interaction.deferReply({ ephemeral: true });
+      return rawWebhookEditOriginal(interaction, options);
     }
-    console.log(`⚠️ Ephemeral reply failed:`, e?.message);
-    return;
+    console.error("Component ephemeral reply failed", {
+      ...buildInteractionFailureContext(interaction),
+      errorCode: e?.code ?? null,
+      errorMessage: e?.message ?? String(e)
+    });
+    throw e;
   }
 }
 
@@ -5125,7 +5261,7 @@ if (interaction.isModalSubmit?.()) {
           errorCode: e?.code ?? null,
           errorMessage: e?.message ?? String(e)
         });
-        return;
+        return interaction.editReply(modalPayload);
       }
 
       // If edit fails, try followUp as last resort
@@ -5138,10 +5274,11 @@ if (interaction.isModalSubmit?.()) {
             return await rawWebhookFollowUp(interaction, followUpPayload);
           } catch (rawFollowUpError) {
             console.log(`⚠️ Modal raw webhook followUp fallback failed:`, rawFollowUpError?.message);
+            throw rawFollowUpError;
           }
         }
         console.log(`⚠️ Modal followUp also failed:`, e2?.message);
-        return;
+        throw e2;
       }
     }
   }
@@ -5150,7 +5287,7 @@ if (interaction.isModalSubmit?.()) {
     return await interaction.reply(options);
   } catch (e) {
     console.log(`⚠️ Modal reply failed:`, e?.message);
-    return;
+    throw e;
   }
 }
 
@@ -5219,7 +5356,7 @@ if (interaction.deferred || interaction.replied) {
         errorCode: rawEditError?.code ?? null,
         errorMessage: rawEditError?.message ?? String(rawEditError)
       });
-      return;
+      return interaction.editReply(finalOptions);
     }
   }
 
@@ -5252,7 +5389,7 @@ if (interaction.deferred || interaction.replied) {
         errorCode: e2?.code ?? null,
         errorMessage: e2?.message ?? String(e2)
       });
-      return;
+      throw e2;
     }
   }
 }
@@ -5266,7 +5403,7 @@ try {
     errorCode: e?.code ?? null,
     errorMessage: e?.message ?? String(e)
   });
-  return;
+  throw e;
 }
 }
 
@@ -5372,6 +5509,7 @@ export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, 
   const combinedEffects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
 
   const allowed = getUnlockedIngredientIds(p, content);
+  const liveSpecial = getLiveSpecial(specialsSchedule, nowTs());
 
   const allOpts = (MARKET_ITEM_IDS ?? [])
     .map((id) => {
@@ -5386,7 +5524,7 @@ export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, 
       if (!unlimitedMarketStock && Number(stock) <= 0) return null;
 
       const ownedQty = p.inv_ingredients?.[id] ?? 0;
-      const labelRaw = `${it.name} — ${price}c (stock ${stock}, you have ${ownedQty})`;
+      const labelRaw = `${formatSpecialItemPickerName(it.name, id, liveSpecial)} — ${price}c (stock ${stock}, you have ${ownedQty})`;
       const label = labelRaw.length > 100 ? labelRaw.slice(0, 97) + "…" : labelRaw;
 
       return { label, value: id };
@@ -5460,7 +5598,7 @@ export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, 
   const maxShoppingLines = 8;
   const shoppingLines = shoppingShortages
     .slice(0, maxShoppingLines)
-    .map((s) => `• ${displayItemName(s.id, content)} — need **${s.short}**`);
+    .map((s) => `• ${formatSpecialItemName(displayItemName(s.id), s.id, liveSpecial)} — need **${s.short}**`);
   const shoppingSummary = shoppingShortages.length > maxShoppingLines
     ? `\n…and **${shoppingShortages.length - maxShoppingLines}** more`
     : "";
@@ -5572,7 +5710,11 @@ function buildSellQuantityRow(userId, selectedIds, page, selectionToken = null) 
     new ButtonBuilder()
       .setCustomId(`noodle:nav:sell:${userId}:${safePage}`)
       .setLabel("Clear")
-      .setStyle(ButtonStyle.Danger)
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setCustomId(`noodle:nav:profile:${userId}`)
+      .setLabel("Cancel")
+      .setStyle(ButtonStyle.Secondary)
   );
 }
 
@@ -5625,7 +5767,7 @@ function buildSellPickerPayload({ userId, p, s, ownerUser: _ownerUser, page = 0 
   if (!ownedItems.length) {
     return buildSellMenuPayload({
       title: `${getIcon("coins")} Sell Items`,
-      description: `${getIcon("coins")} You don't have any sellable items right now.`,
+      description: "You don't have any items to sell right now.",
       userId,
       ephemeral: true
     });
@@ -5646,7 +5788,7 @@ function buildSellPickerPayload({ userId, p, s, ownerUser: _ownerUser, page = 0 
   if (!opts.length) {
     return buildSellMenuPayload({
       title: `${getIcon("coins")} Sell Items`,
-      description: `${getIcon("coins")} You don't have any sellable items right now.`,
+      description: "You don't have any items to sell right now.",
       userId,
       ephemeral: true
     });
@@ -6160,6 +6302,12 @@ function buildAcceptPickerScenePayload({ serverId, userId, p, s, selectedShortId
   });
 }
 
+// Recipes a player may put on their order board or Takeout menu. The rescue recipe is never one of them.
+function getMenuRecipeIds(player, server) {
+  return filterRecipeIdsByActiveSeasonEvent(getValidAvailableRecipeIds(player), server)
+    .filter((recipeId) => recipeId !== FALLBACK_RECIPE_ID);
+}
+
 function resolveTutorialCookRecipeId(player) {
   const acceptedRecipeIds = Object.values(player?.orders?.accepted ?? {})
     .map((entry) => String(entry?.order?.recipe_id || "").trim())
@@ -6549,6 +6697,7 @@ function buildCookMinigameScenePayload({
   misses = 0,
   targetActions = [],
   runToken = null,
+  runId = null,
   turnMs = 10000,
   graceMs = 0,
   turnStartedAt = null,
@@ -6562,7 +6711,7 @@ function buildCookMinigameScenePayload({
 } = {}) {
   const safeRecipeId = String(recipeId || "").trim();
   const safeQuantity = Math.max(1, Math.min(99, Math.floor(Number(quantity) || 1)));
-  const safeTotalTurns = Math.max(1, Math.min(20, Math.floor(Number(totalTurns) || 8)));
+  const safeTotalTurns = Math.max(1, Math.min(MAX_COOK_MINIGAME_TURNS, Math.floor(Number(totalTurns) || 8)));
   const safeRunToken = String(runToken || "").trim() || createCookRunToken({
     userId,
     recipeId: safeRecipeId,
@@ -6609,6 +6758,7 @@ function buildCookMinigameScenePayload({
       misses: safeMisses,
       targetActions: targets,
       runToken: safeRunToken,
+      runId: String(runId || "").trim() || randomUUID(),
       turnMs: safeTurnMs,
       graceMs: safeGraceMs,
       turnStartedAt: safeTurnStartedAt,
@@ -7048,6 +7198,7 @@ function buildForageMenuPayload({
   kitchenJustUnlocked,
   fishingUnlocked,
   fishingJustUnlocked,
+  questOptions,
   page = 0,
   selectedItemId = null
 }) {
@@ -7062,9 +7213,7 @@ function buildForageMenuPayload({
     ? `${getIcon("forage")} You're ready to forage. Choose how you'd like to forage below.`
     : `${getIcon("cooldown")} You can forage again <t:${forageNextTs}:R>.`;
   if (combinedEffects.garden_autoharvest) {
-    autoHarvestReadyPlots(player, content, combinedEffects, {
-      capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, player, combinedEffects)
-    });
+    autoHarvestWithQuestProgress(player, userId, combinedEffects, now, questOptions);
   }
 
   const { actionRow, pickerRow, pageRow, forageCount, safePage, totalPages } = buildForagePickerRows({
@@ -7201,10 +7350,7 @@ function buildFishingMenuPayload({
   const gardenUnlocked = isGardenUnlocked(player);
   const now = nowTs();
   const combinedEffects = calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects);
-  const fishingBaseCooldownMs = applyCooldownReduction(FISHING_BASE_COOLDOWN_MS, combinedEffects);
-  const fishingCooldownMs = Math.floor(
-    fishingBaseCooldownMs * (1 - Math.min(0.8, Math.max(0, combinedEffects.fishing_cooldown_reduction || 0)))
-  );
+  const fishingCooldownMs = getFishingCooldownMs(combinedEffects);
   const fishingCooldown = canFish(player, now, fishingCooldownMs);
   const fishingNextTs = Math.floor((fishingCooldown.ok ? (now + fishingCooldownMs) : fishingCooldown.nextAt) / 1000);
   const fishingReadyLine = fishingCooldown.ok
@@ -7367,7 +7513,7 @@ const serverId = interaction.guildId;
 if (!serverId) {
 return interaction.reply({
 content: "This game runs inside a server (not DMs).",
-flags: MessageFlags.Ephemeral,
+flags: MESSAGE_FLAG_EPHEMERAL,
 ephemeral: true
 });
 }
@@ -7468,34 +7614,44 @@ const withSeasonNotice = (payload = {}) => {
   return updated;
 };
 
-const commit = async (payload) => {
+const commit = async (payload, { skipProfilePreparation = false } = {}) => {
   const isDevResponse = String(group || "").trim() === "dev";
   const unlockApplied = payload?.__unlockNoticeApplied;
-  if (!isDevResponse && !unlockApplied) {
+  if (!isDevResponse && !unlockApplied && !skipProfilePreparation) {
     payload = applyUnlockNoticeEmbeds(payload, unlockNoticePlayer, interaction.member ?? interaction.user, {
       consumeSeatingNotice: false,
       consumeSubscriptionNotice: false
     });
   }
-  if (!isDevResponse) {
+  if (!isDevResponse && !skipProfilePreparation) {
     payload = withSeasonNotice(payload);
   }
 
-  if (!isDevResponse) {
-    const persistentNoticePlayer = ensurePlayer(serverId, userId);
-    const persistentNoticeState = resolvePersistentV2NoticeCards(persistentNoticePlayer, `noodle:${sub}`);
-    if (persistentNoticeState.notices.length > 0) {
-      payload = applyPersistentNoticeCards(payload, persistentNoticeState.notices);
+  if (!isDevResponse && !skipProfilePreparation) {
+    let persistentNoticeState;
+    try {
+      persistentNoticeState = db
+        ? await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
+          normalizePlayer(player);
+          const ended = takeEndedSpecialResults(db, player, { serverId, userId });
+          enqueuePersistentV2NoticeCards(player, ended.map((entry) => buildSpecialEndedCard(entry, content)));
+          const result = resolvePersistentV2NoticeCards(player, `noodle:${sub}`);
+          return { result, save: result.changed || ended.length > 0 || isNew };
+        })
+        : resolvePersistentV2NoticeCards(ensurePlayer(serverId, userId), `noodle:${sub}`);
+    } catch (error) {
+      if (error?.code !== "ERR_LOCK_BUSY") throw error;
+      console.warn("Persistent notice delivery deferred: player profile is busy.", { serverId, userId });
     }
-    if (persistentNoticeState.changed && db) {
-      upsertPlayer(db, serverId, userId, persistentNoticePlayer, null, persistentNoticePlayer.schema_version);
+    if (persistentNoticeState?.notices.length > 0) {
+      payload = applyPersistentNoticeCards(payload, persistentNoticeState.notices);
     }
   }
 
   const rolloutEnabledForUser = isComponentsV2Enabled({
     guildId: serverId,
     userId,
-    player: ensurePlayer(serverId, userId)
+    player: skipProfilePreparation ? null : ensurePlayer(serverId, userId)
   });
   const sourceMessageFlags = Number(interaction?.message?.flags?.bitfield ?? interaction?.message?.flags ?? 0);
   const sourceMessageIsV2 = (sourceMessageFlags & MESSAGE_FLAG_IS_COMPONENTS_V2) !== 0;
@@ -7516,47 +7672,26 @@ if (overrides?.silentResponse === true) {
 }
 // Slash: use editReply since we deferred at the start
 if (interaction.isChatInputCommand?.()) {
-const { ephemeral, ...rest } = payload ?? {};
-const base = { ...rest };
+const base = { ...(payload ?? {}) };
 if (base.embeds) {
   base.embeds = sanitizeEmbedsForDiscord(base.embeds);
 }
 if (base.embeds) {
   base.embeds = applyGreenButtonFooter(base.embeds, base.components);
 }
-// Ephemeral replies: if already deferred ephemerally, keep the normal editReply flow.
-// Fallback to delete+followUp only when initial defer/reply was non-ephemeral.
-if (ephemeral && (interaction.deferred || interaction.replied)) {
-  if (interaction.ephemeral === true) {
-    return interaction.editReply(base);
-  }
-  try {
-    await interaction.deleteReply();
-  } catch (_e) {
-    // Ignore errors if already deleted
-  }
-  return interaction.followUp({ ...base, flags: MessageFlags.Ephemeral, ephemeral: true });
+if (base.components) {
+  base.components = normalizeComponents(base.components, base.flags);
 }
-const options = ephemeral ? { ...base, flags: MessageFlags.Ephemeral, ephemeral: true } : { ...base };
-if (options.components) {
-  options.components = normalizeComponents(options.components, options.flags);
+if (!interaction.deferred && !interaction.replied) {
+  const isPrivate = base.ephemeral === true || (Number(base.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0;
+  return interaction.reply(isPrivate ? { ...base, ephemeral: true } : base);
 }
-// If deferred, use editReply. Otherwise use reply (shouldn't happen but safety)
-if (interaction.deferred || interaction.replied) {
-  if (isComponentsV2Payload(options)) {
-    try {
-      return await rawWebhookEditOriginal(interaction, options);
-    } catch {
-      // Fall through to discord.js editReply fallback.
-    }
-  }
-  return interaction.editReply(options);
-}
-return interaction.reply(options);
+return sendSlashInteractionPayload(interaction, base);
 }
 
 // If a modal submit supplied a target message id, edit that message directly
-if (overrides?.messageId && !payload?.ephemeral) {
+if (overrides?.messageId && payload?.ephemeral !== true
+  && (Number(payload?.flags || 0) & MESSAGE_FLAG_EPHEMERAL) === 0) {
   try {
     let target = null;
     if (interaction.channel?.messages?.fetch) {
@@ -7601,11 +7736,15 @@ if (overrides?.messageId && !payload?.ephemeral) {
       const result = isComponentsV2Payload(editPayload)
         ? await rawChannelEditMessage(interaction, target.channelId ?? interaction.channelId, target.id, editPayload)
         : await target.edit(editPayload);
-      if (interaction.isModalSubmit?.() && (interaction.deferred || interaction.replied)) {
+      if (interaction.isModalSubmit?.() && interaction.ephemeral === true && (interaction.deferred || interaction.replied)) {
         try {
           await interaction.deleteReply();
-        } catch (_e) {
-          // ignore
+        } catch (error) {
+          console.error("Failed to dismiss modal response", {
+            ...buildInteractionFailureContext(interaction, overrides.messageId),
+            errorCode: error?.code ?? null,
+            errorMessage: error?.message ?? String(error)
+          });
         }
       }
       return result;
@@ -7785,8 +7924,7 @@ if (inDevPath && sub === "reset_tutorial") {
       ephemeral: true
     });
   }
-  return await withLock(db, `lock:user:${target.id}`, owner, 8000, async () => {
-    const storageServerId = getPlayerStorageServerId(serverId);
+  const resetPayload = await mutatePlayerWithLock(db, { serverId, userId: target.id, createIfMissing: true }, (current) => {
     const rows = db.prepare("SELECT server_id, data_json, schema_version FROM players WHERE user_id=?").all(target.id);
 
     let resetCount = 0;
@@ -7805,22 +7943,22 @@ if (inDevPath && sub === "reset_tutorial") {
     }
 
     // Ensure a canonical/global profile exists and is reset as well.
-    const p = ensurePlayer(serverId, target.id);
+    const p = normalizePlayer(current);
     resetTutorialState(p);
-    upsertPlayer(db, storageServerId, target.id, p, null, p.schema_version);
 
     const step = getCurrentTutorialStep(p);
     const tut = formatTutorialMessage(step);
     const mention = `<@${target.id}>`;
 
-    return commit({
+    return { result: {
       content: " ",
       ...buildDevMessageV2Payload({
           message: `${getIcon("status_complete")} Complete reset for ${mention} (${target.id}) (${Math.max(resetCount, 1)} profile row${Math.max(resetCount, 1) === 1 ? "" : "s"}).${tut ? `\n\n${tut}` : ""}`
         }),
       ephemeral: true
-    });
+    } };
   });
+  return commit(resetPayload);
 }
 
 if (inDevPath && sub === "admin_stat") {
@@ -7842,8 +7980,8 @@ if (inDevPath && sub === "admin_stat") {
     });
   }
 
-  return await withLock(db, `lock:user:${targetUserId}`, owner, 8000, async () => {
-    const p = ensurePlayer(_targetServerId, targetUserId);
+  const adminPayload = await mutatePlayerWithLock(db, { serverId: _targetServerId, userId: targetUserId, createIfMissing: true }, (current) => {
+    const p = normalizePlayer(current);
     let message;
 
     if (field === "bowls_served") {
@@ -7857,16 +7995,16 @@ if (inDevPath && sub === "admin_stat") {
       p.rep = value;
       message = `${getIcon("status_complete")} Set REP for <@${targetUserId}> to **${value}**.`;
     } else {
-      return commit({
+      return { save: false, result: {
         ...buildDevAdminNoticePayload({ message: `Unknown stat field: ${field}.`, isError: true })
-      });
+      } };
     }
 
-    upsertPlayer(db, _targetServerId, targetUserId, p, null, p.schema_version);
-    return commit({
+    return { result: {
       ...buildDevAdminNoticePayload({ message })
-    });
+    } };
   });
+  return commit(adminPayload);
 }
 
 if (inDevPath && sub === "admin_spec") {
@@ -7887,23 +8025,23 @@ if (inDevPath && sub === "admin_spec") {
     });
   }
 
-  return await withLock(db, `lock:user:${targetUserId}`, owner, 8000, async () => {
-    const p = ensurePlayer(_targetServerId, targetUserId);
+  const adminPayload = await mutatePlayerWithLock(db, { serverId: _targetServerId, userId: targetUserId, createIfMissing: true }, (current) => {
+    const p = normalizePlayer(current);
     const spec = getSpecializationById(specializationsContent, specId) ?? { spec_id: specId, name: specId };
     const result = unlockSpecialization(p, specId);
     if (result.added) {
       enqueuePersistentV2NoticeCards(p, [buildSpecializationUnlockNoticeCard(spec, { hidden: Boolean(spec?.hidden_until_unlocked) })]);
     }
-    upsertPlayer(db, _targetServerId, targetUserId, p, null, p.schema_version);
 
     const message = result.added
       ? `${getIcon("status_complete")} Unlocked specialization **${specId}** for <@${targetUserId}>.`
       : `${getIcon("status_complete")} Specialization **${specId}** was already unlocked for <@${targetUserId}>.`;
 
-    return commit({
+    return { result: {
       ...buildDevAdminNoticePayload({ message })
-    });
+    } };
   });
+  return commit(adminPayload);
 }
 
 if (inDevPath && sub === "admin_recipe") {
@@ -7925,28 +8063,28 @@ if (inDevPath && sub === "admin_recipe") {
     });
   }
 
-  return await withLock(db, `lock:user:${targetUserId}`, owner, 8000, async () => {
-    const p = ensurePlayer(_targetServerId, targetUserId);
+  const adminPayload = await mutatePlayerWithLock(db, { serverId: _targetServerId, userId: targetUserId, createIfMissing: true }, (current) => {
+    const p = normalizePlayer(current);
     const result = unlockRecipeForPlayer(p, content, recipeId);
     if (!result.ok) {
-      return commit({
+      return { save: false, result: {
         ...buildDevAdminNoticePayload({
           message: `Could not unlock recipe **${recipeId}**: ${result.reason ?? "Unknown error."}`,
           isError: true
         })
-      });
+      } };
     }
 
-    upsertPlayer(db, _targetServerId, targetUserId, p, null, p.schema_version);
     const recipeName = result.recipe?.name || displayRecipeName(result.recipeId);
     const message = result.added
       ? `${getIcon("status_complete")} Unlocked recipe **${recipeName}** (${result.recipeId}) for <@${targetUserId}>.`
       : `${getIcon("status_complete")} Recipe **${recipeName}** (${result.recipeId}) was already unlocked for <@${targetUserId}>.`;
 
-    return commit({
+    return { result: {
       ...buildDevAdminNoticePayload({ message })
-    });
+    } };
   });
+  return commit(adminPayload);
 }
 
 if (inDevPath && sub === "admin_season_event") {
@@ -7966,13 +8104,14 @@ if (inDevPath && sub === "admin_season_event") {
     });
   }
 
-  return await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
+  const eventPayload = await mutatePlayerWithLock(db, { serverId: _targetServerId, userId, createIfMissing: true }, (current) => {
+    let save = false;
     const normalizeSeasonTag = (value) => {
       const normalized = String(value ?? "").trim().toLowerCase();
       return normalized || null;
     };
 
-    const serverState = ensureServer(_targetServerId);
+    const serverState = getServer(db, _targetServerId, { fresh: true }) ?? newServerState(_targetServerId);
     const previousEventId = serverState.active_event_id ?? null;
     const previousSeason = serverState.season ?? null;
     serverState.active_event_id = event.event_id;
@@ -7992,7 +8131,7 @@ if (inDevPath && sub === "admin_season_event") {
     );
 
     if (event.season && seasonActuallyChanged) {
-      const adminPlayer = ensurePlayer(_targetServerId, userId);
+      const adminPlayer = normalizePlayer(current);
       rolloverNotice = applySeasonRolloverReward(adminPlayer, serverState.season, {
         eventRecipeSeasonIndex,
         recipes: content?.recipes
@@ -8009,7 +8148,7 @@ if (inDevPath && sub === "admin_season_event") {
         }]);
       }
 
-      upsertPlayer(db, _targetServerId, userId, adminPlayer, null, adminPlayer.schema_version);
+      save = true;
     }
 
     serverState.audit_log.push({
@@ -8027,10 +8166,11 @@ if (inDevPath && sub === "admin_season_event") {
 
     const message = `${getIcon("status_complete")} Activated event **${event.event_id}** on ${_targetServerId}. Current season: **${seasonLabel}**.`;
 
-    return commit({
+    return { save, result: {
       ...buildDevAdminNoticePayload({ message })
-    });
+    } };
   });
+  return commit(eventPayload);
 }
 
 if (inDevPath && (sub === "admin_game_update_preview" || sub === "admin_game_update_schedule")) {
@@ -8047,10 +8187,28 @@ if (inDevPath && (sub === "admin_game_update_preview" || sub === "admin_game_upd
     });
   }
 
+  let gift;
+  try {
+    gift = findUpdateGift(loadUpdateGiftsContent(), update.id, content);
+  } catch (error) {
+    return commit({
+      content: " ",
+      ...buildDevMessageV2Payload({ message: `Invalid update gift configuration: ${error.message}`, isError: true }),
+      ephemeral: true
+    });
+  }
+
   if (sub === "admin_game_update_preview") {
     const previewPayload = buildGameUpdatePayload(update);
+    const { components: announcementComponents, ...previewOptions } = previewPayload;
+    const giftPayload = buildComponentsV2PayloadWithNoticeCards({
+      mainComponents: [{ type: 10, content: formatUpdateGiftPreview(gift) }],
+      ownerId: userId,
+      ephemeral: true
+    });
     return commit({
-      ...previewPayload,
+      ...previewOptions,
+      components: [...announcementComponents, ...giftPayload.components],
       ephemeral: true
     });
   }
@@ -8082,6 +8240,7 @@ if (inDevPath && (sub === "admin_game_update_preview" || sub === "admin_game_upd
     const result = scheduleGameUpdate(db, {
       guildId: route.guildId,
       update,
+      gift,
       scheduledAt,
       createdBy: userId
     });
@@ -8122,11 +8281,12 @@ if (inDevPath && sub === "wipe_user") {
   }
 
   const lockKey = `lock:user:${targetUserId}`;
-  return await withLock(db, lockKey, owner, 8000, async () => {
+  const wipeOwner = `${owner}:${randomUUID()}`;
+  return await withLock(db, lockKey, wipeOwner, 8000, async () => {
     // Without an explicit server_id, remove the global row and every legacy per-server row so a wiped profile cannot be re-imported.
     const deleted = explicitServerId
-      ? deletePlayerProfiles(db, targetUserId, { serverId: explicitServerId })
-      : deletePlayerProfiles(db, targetUserId, { allServers: true });
+      ? deletePlayerProfiles(db, targetUserId, { serverId: explicitServerId, lockOwner: wipeOwner })
+      : deletePlayerProfiles(db, targetUserId, { allServers: true, lockOwner: wipeOwner });
     const mention = `<@${targetUserId}>`;
     if (deleted === 0) {
       return commit({
@@ -8168,8 +8328,9 @@ if (inDevPath && sub === "repair_profile") {
   }
 
   const lockKey = `lock:user:${targetUserId}`;
-  return await withLock(db, lockKey, owner, 8000, async () => {
-    const result = repairGlobalPlayerProfileFromLegacy(db, targetUserId, { force });
+  const repairOwner = `${owner}:${randomUUID()}`;
+  return await withLock(db, lockKey, repairOwner, 8000, async () => {
+    const result = repairGlobalPlayerProfileFromLegacy(db, targetUserId, { force, lockOwner: repairOwner });
     const mention = `<@${targetUserId}>`;
 
     if (!result.ok) {
@@ -8471,10 +8632,8 @@ if (inDevPath && sub === "giveaway_winner") {
     });
   }
 
-  const lockKey = `lock:user:${targetUserId}`;
-  return await withLock(db, lockKey, owner, 8000, async () => {
-    const existingPlayer = getPlayer(db, _targetServerId, targetUserId);
-    const targetPlayer = existingPlayer || newPlayerProfile(targetUserId);
+  const adminPayload = await mutatePlayerWithLock(db, { serverId: _targetServerId, userId: targetUserId, createIfMissing: true }, (current) => {
+    const targetPlayer = current;
     const now = nowTs();
     const rewardSummaryLines = [];
     let publicWinnerLine = "";
@@ -8486,11 +8645,11 @@ if (inDevPath && sub === "giveaway_winner") {
       } else if (perkSelection === SUBSCRIPTION_PERKS.HOUSE_247 || perkSelection === SUBSCRIPTION_PERKS.TAKEOUT_COUNTER) {
         selectedPerkIds = [perkSelection];
       } else {
-        return commit({
+        return { save: false, result: {
           content: " ",
           ...buildDevMessageV2Payload({ message: "For perk rewards, choose house_247, takeout_counter, or both.", isError: true }),
           ephemeral: true
-        });
+        } };
       }
 
       const periodEndAt = now + (durationDays * 24 * 60 * 60 * 1000);
@@ -8527,35 +8686,35 @@ if (inDevPath && sub === "giveaway_winner") {
       const perkRewardIcon = selectedPerkIds.length === 1
         ? (selectedPerkIds[0] === SUBSCRIPTION_PERKS.HOUSE_247 ? getIcon("perk_house_247", getIcon("sparkle")) : getIcon("perk_takeout_counter", getIcon("orders")))
         : `${getIcon("perk_house_247", getIcon("sparkle"))} ${getIcon("perk_takeout_counter", getIcon("orders"))}`;
-      publicWinnerLine = `${perkRewardIcon} Reward sent to <@${targetUserId}>!`;
+      publicWinnerLine = `${perkRewardIcon} <@${targetUserId}> won the giveaway!`;
     } else if (rewardType === "coin_pack") {
       const pack = getStoreCoinPack(coinPackId);
       if (!pack) {
-        return commit({
+        return { save: false, result: {
           content: " ",
           ...buildDevMessageV2Payload({ message: "For coin pack rewards, choose a valid coin_pack option.", isError: true }),
           ephemeral: true
-        });
+        } };
       }
 
       const grantResult = grantStoreCoinPack({ player: targetPlayer, coinPackId });
       if (!grantResult?.ok) {
-        return commit({
+        return { save: false, result: {
           content: " ",
           ...buildDevMessageV2Payload({ message: `Failed to grant coin pack: ${grantResult?.reason || "unknown error"}.`, isError: true }),
           ephemeral: true
-        });
+        } };
       }
 
       rewardSummaryLines.push(`• Granted coin pack: ${pack.priceLabel} (${pack.coins.toLocaleString()}c).`);
-      publicWinnerLine = `${getIcon("coins")} Reward sent to <@${targetUserId}>!`;
+      publicWinnerLine = `${getIcon("coins")} <@${targetUserId}> won the giveaway!`;
     } else {
       if (coinAmount <= 0) {
-        return commit({
+        return { save: false, result: {
           content: " ",
           ...buildDevMessageV2Payload({ message: "For coin rewards, provide a coins value greater than 0.", isError: true }),
           ephemeral: true
-        });
+        } };
       }
 
       targetPlayer.coins = (Number(targetPlayer.coins) || 0) + coinAmount;
@@ -8565,10 +8724,9 @@ if (inDevPath && sub === "giveaway_winner") {
       targetPlayer.lifetime.coins_earned = (Number(targetPlayer.lifetime.coins_earned) || 0) + coinAmount;
 
       rewardSummaryLines.push(`• Coins credited: **${coinAmount.toLocaleString()}c**.`);
-      publicWinnerLine = `${getIcon("coins")} Reward sent to <@${targetUserId}>!`;
+      publicWinnerLine = `${getIcon("coins")} <@${targetUserId}> won the giveaway!`;
     }
 
-    upsertPlayer(db, _targetServerId, targetUserId, targetPlayer, null, targetPlayer.schema_version);
 
     const detailedSummary = rewardSummaryLines.join("\n");
     const messageLines = [
@@ -8576,15 +8734,16 @@ if (inDevPath && sub === "giveaway_winner") {
       detailedSummary ? `\n${detailedSummary}` : null
     ].filter(Boolean);
 
-    return commit({
+    return { result: {
       content: " ",
       ...buildDevMessageV2Payload({
         title: `${getIcon("status_complete")} Giveaway`,
         message: messageLines.join("\n")
       }),
       ephemeral: false
-    });
+    } };
   });
+  return commit(adminPayload);
 }
 
 if (inDevPath && sub === "admin_delivery_reconcile") {
@@ -8913,29 +9072,44 @@ if (inDevPath && sub === "dashboard") {
   });
 }
 
-const needsPlayer = group !== "dev" && !["help", "season", "event"].includes(sub);
-const player = needsPlayer ? ensurePlayer(serverId, userId) : null;
-
-if (player) {
-  const touched = trackLastKitchen(player, serverId, interaction.channelId);
-  if (touched && db) {
-    upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-  }
-}
-
-const tutorialPlayer = inDevPath ? null : (player ?? ensurePlayer(serverId, userId));
+const needsPlayer = group !== "dev" && !["help", "season", "event", "event_schedule", "event_leaderboard"].includes(sub);
 const isSlashLikeInvocation = !(
   interaction.isButton?.()
   || interaction.isSelectMenu?.()
   || interaction.isModalSubmit?.()
   || interaction.isAutocomplete?.()
 );
-if (shouldForceTutorialCommand({
-  player: tutorialPlayer,
-  sub,
-  isChatInput: isSlashLikeInvocation,
-  inDevPath
-})) {
+let tutorialPlayer = null;
+let forceTutorial = false;
+if (needsPlayer || !inDevPath) {
+  const prepare = (candidate, { isNew }) => {
+    const prepared = db ? normalizePlayer(candidate) : candidate;
+    const touched = needsPlayer && trackLastKitchen(prepared, serverId, interaction.channelId);
+    const tutorial = inDevPath ? null : prepared;
+    const forced = shouldForceTutorialCommand({
+      player: tutorial, sub, isChatInput: isSlashLikeInvocation, inDevPath
+    });
+    const seasonBefore = JSON.stringify(prepared.seasons ?? null);
+    const rollover = needsPlayer && !forced
+      ? applySeasonRolloverReward(prepared, server.season, {
+        eventRecipeSeasonIndex,
+        recipes: content?.recipes
+      })
+      : null;
+    const seasonChanged = JSON.stringify(prepared.seasons ?? null) !== seasonBefore;
+    return {
+      result: { tutorial, forced, rollover },
+      save: isNew || touched || seasonChanged || Boolean(rollover?.cleared)
+    };
+  };
+  const prepared = db
+    ? await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, prepare)
+    : prepare(newPlayerProfile(userId), { isNew: true }).result;
+  tutorialPlayer = prepared.tutorial;
+  forceTutorial = prepared.forced;
+  seasonRolloverNotice = prepared.rollover;
+}
+if (forceTutorial) {
   const step = getCurrentTutorialStep(tutorialPlayer);
   const tutorialEmbed = buildMenuEmbed({
     title: `${getIcon("orders")} Tutorial`,
@@ -8954,22 +9128,12 @@ if (shouldForceTutorialCommand({
   });
 }
 
-seasonRolloverNotice = player
-  ? applySeasonRolloverReward(player, server.season, {
-      eventRecipeSeasonIndex,
-      recipes: content?.recipes
-    })
-  : null;
-if (seasonRolloverNotice?.cleared && db) {
-  upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-}
-
 /* ---------------- START ---------------- */
 if (sub === "start") {
   if (!db) {
     return commit({ content: "Database unavailable in this environment.", ephemeral: true });
   }
-  return await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
+  const startPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
     const p = ensurePlayer(serverId, userId);
     const step = getCurrentTutorialStep(p);
     const tut = formatTutorialMessage(step);
@@ -8984,14 +9148,15 @@ if (sub === "start") {
 
     const questsAvailable = hasDailyRewardAvailable(p, nowTs()) || hasClaimableQuests(p);
 
-    return commit({
+    return {
       content: " ",
       mainComponents: legacyEmbedsToV2TextComponentsForLegacy([tutorialEmbed]), notices: [],
       components: tutorialDone
         ? [noodleMainMenuRow(userId), noodleSecondaryMenuRow(userId, { questsAvailable })]
         : [noodleTutorialMenuRow(userId)]
-    });
+    };
   });
+  return commit(startPayload);
 }
 
 /* ---------------- HELP ---------------- */
@@ -9018,7 +9183,8 @@ if (sub === "profile") {
   const viewingSelf = u.id === userId;
   const questsAvailable = hasDailyRewardAvailable(selfPlayer, nowTs()) || hasClaimableQuests(selfPlayer);
   const specializationsAvailable = getSpecializationAlert(selfPlayer);
-  const newsAvailable = viewingSelf && hasUnreadNewsUpdate(selfPlayer, newsContent);
+  const newsAvailable = viewingSelf && (hasUnreadNewsUpdate(selfPlayer, newsContent)
+    || Boolean(db && getClaimableUpdateGift(db, { serverId, userId })));
   const showTakeoutProfileButton = viewingSelf && hasActivePerk(selfPlayer, SUBSCRIPTION_PERKS.TAKEOUT_COUNTER, nowTs());
   const party = getUserActiveParty(db, u.id);
   const activeSharedOrder = (viewingSelf && party?.party_id && db)
@@ -9137,9 +9303,11 @@ if (sub === "about") {
 
 /* ---------------- NEWS ---------------- */
 if (sub === "news") {
-  const viewerPlayer = ensurePlayer(serverId, userId);
-  if (db && markNewsAsSeen(viewerPlayer, newsContent)) {
-    upsertPlayer(db, serverId, userId, viewerPlayer, null, viewerPlayer.schema_version);
+  if (db) {
+    await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => ({
+      result: null,
+      save: markNewsAsSeen(player, newsContent) || isNew
+    }));
   }
 
   const classificationLabel = (classification) => {
@@ -9247,9 +9415,19 @@ if (sub === "news") {
     "*Try to discover one or all of this season's event recipes before the season ends so you can earn the event badge!*"
   ].join("\n");
 
+  const claimableGift = db ? getClaimableUpdateGift(db, { serverId, userId }) : null;
   const updatesChunks = splitTextToV2Chunks(updatesText);
   const mainComponents = [
     { type: 10, content: `## ${getIcon("new")} News` },
+    ...(claimableGift ? [{
+      type: 10,
+      content: [
+        "## Update Gift Available",
+        "A thank you gift from the developer for the latest update is ready to claim!",
+        "",
+        `**Your gift:** ${formatUpdateGiftRewardSummary(claimableGift.reward, content)}`
+      ].join("\n")
+    }] : []),
     { type: 10, content: `${getIcon("idea")} ${introText}` },
     { type: 10, content: `### ${getIcon("new")} Updates (${safePage + 1}/${totalPages})` },
     ...(updatesChunks.length ? updatesChunks.map((chunk) => ({ type: 10, content: chunk })) : [{ type: 10, content: "No player-facing updates yet." }]),
@@ -9261,6 +9439,7 @@ if (sub === "news") {
 
   const pageRow = noodleNewsPageRow(userId, safePage, totalPages);
   const components = [
+    ...(claimableGift ? [noodleUpdateGiftClaimRow(userId, claimableGift.updateId)] : []),
     noodleAboutNewsNavRow(userId, { active: "news" }),
     ...(pageRow ? [pageRow] : []),
     noodleAboutNewsBackRow(userId)
@@ -9395,9 +9574,9 @@ if (sub === "pantry") {
     return commit({ content: "Database unavailable in this environment.", ephemeral: true });
   }
 
-  const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
-    const p = ensurePlayer(serverId, userId);
-    const s = ensureServer(serverId);
+  const lockedPayload = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (current) => {
+    const p = normalizePlayer(current);
+    const s = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
     unlockNoticePlayer = p;
     const rawPage = opt.getInteger("page") ?? overrides?.integers?.page ?? 0;
     const pantryStartMs = performance.now();
@@ -9477,6 +9656,7 @@ if (sub === "pantry") {
       return value;
     };
 
+    const liveSpecial = getLiveSpecial(specialsSchedule, now);
     const categoryLinesByType = new Map();
     const getCategoryLines = (category) => {
       if (categoryLinesByType.has(category)) return categoryLinesByType.get(category);
@@ -9487,7 +9667,7 @@ if (sub === "pantry") {
           const name = getItemNameCached(id);
           const starQty = category === "broth" ? Math.min(qty, getStarBrothCount(p, id)) : 0;
           const starPart = starQty > 0 ? ` ${getIcon("star", "⭐")} (${starQty})` : "";
-          return `• ${name}: **${qty}**${starPart}`;
+          return `• ${formatSpecialItemName(name, id, liveSpecial)}: **${qty}**${starPart}`;
         });
       const have = countsByType[category] ?? 0;
       const cap = perTypeCap[category] ?? perTypeCap.topping ?? 0;
@@ -9575,10 +9755,7 @@ if (sub === "pantry") {
     }
 
     const persistStartMs = performance.now();
-    if (db) {
-      upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-      upsertServer(db, serverId, s, null);
-    }
+    upsertServer(db, serverId, s, null);
     phaseMs.persistMs = performance.now() - persistStartMs;
 
     const viewingIngredients = safePage < ingredientPages;
@@ -9648,7 +9825,7 @@ if (sub === "pantry") {
       totalMs: performance.now() - pantryStartMs
     });
 
-    return {
+    const payload = {
       content: " ",
       mainComponents: legacyEmbedsToV2TextComponentsForLegacy([pantryEmbed]), notices: [],
       components: [
@@ -9667,6 +9844,7 @@ if (sub === "pantry") {
         noodleMainMenuRowNoPantry(userId)
       ]
     };
+    return { result: payload };
   });
 
   return commit(lockedPayload);
@@ -9678,9 +9856,22 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
     return commit({ content: "Database unavailable in this environment.", ephemeral: true });
   }
 
-  const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
-    const p = ensurePlayer(serverId, userId);
-    const s = ensureServer(serverId);
+  const kitchenOwner = `${owner}:${randomUUID()}`;
+  const isKitchenAction = sub === "kitchen_start" || sub === "kitchen_collect";
+  if (isKitchenAction && !interaction.id) throw new Error("Kitchen interaction ID is required.");
+  const lockedPayload = await withLock(db, `lock:user:${userId}`, kitchenOwner, 8000, () => {
+    const transaction = db.transaction(() => {
+    const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+      .get(`lock:user:${userId}`, kitchenOwner, nowTs());
+    if (!held) throw new Error("Kitchen profile lock expired before persistence.");
+    if (isKitchenAction) {
+      const prior = db.prepare(`SELECT result_json FROM quest_producer_actions
+        WHERE server_id=? AND user_id=? AND interaction_id=? AND action=? AND step=''`)
+        .get(serverId, userId, interaction.id, sub);
+      if (prior) return JSON.parse(prior.result_json);
+    }
+    const p = normalizePlayer(getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId));
+    const s = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
     unlockNoticePlayer = p;
     const now = nowTs();
     const page = opt.getInteger("page") ?? 0;
@@ -9723,9 +9914,13 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
       p.notifications.pending_pantry_messages = [];
     }
     const finalize = (payload) => {
-      if (db) {
-        upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-        upsertServer(db, serverId, s, null);
+      upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+      upsertServer(db, serverId, s, null);
+      if (isKitchenAction) {
+        db.prepare(`INSERT INTO quest_producer_actions
+          (server_id,user_id,interaction_id,action,step,result_json,created_at)
+          VALUES (?,?,?,?,'',?,?)`)
+          .run(serverId, userId, interaction.id, sub, JSON.stringify(payload), nowTs());
       }
       return { ...payload };
     };
@@ -9876,7 +10071,9 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
         if (!p.lifetime) p.lifetime = {};
         p.lifetime.broths_collected = (p.lifetime.broths_collected || 0) + totalBroths;
         recordKitchenBrothServings(p, totalBroths);
-        applyQuestProgress(p, questsContent, userId, { type: "broth_collect", amount: totalBroths }, now);
+        catchUpTakeout(p, { userId, serverId, server: s, now });
+        applyQuestProgress(p, questsContent, userId, { type: "broth_collect", amount: totalBroths }, now,
+          buildQuestOptions(s.season, s.active_event_id));
       }
 
       const remainingToRemove = { ...accepted };
@@ -9909,6 +10106,12 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
 
     const view = kitchenView();
     return finalize(view);
+    });
+    try {
+      return transaction.immediate();
+    } finally {
+      invalidatePlayerCache(serverId, userId);
+    }
   });
 
   return commit(lockedPayload);
@@ -9925,7 +10128,7 @@ if (sub === "daily_menu") {
     const settings = buildSettingsMap(settingsCatalog, s.settings);
     syncServerSeasonFromSettings(s, settings);
     ensureDailyOrdersForPlayer(p, settings, content, s.season, serverId, userId, s.active_event_id ?? null);
-    const availableRecipeIds = filterRecipeIdsByActiveSeasonEvent(getValidAvailableRecipeIds(p), s);
+    const availableRecipeIds = getMenuRecipeIds(p, s);
     const pageValue = Number(overrides?.integers?.page ?? opt.getInteger("page") ?? 0);
     const page = Number.isFinite(pageValue) ? Math.max(0, pageValue) : 0;
     const rawRecipes = String(opt.getString("recipes") || "").trim();
@@ -10063,9 +10266,22 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
     return commit({ content: " ", mainComponents: legacyEmbedsToV2TextComponentsForLegacy([unavailableEmbed]), notices: [], ephemeral: true });
   }
 
-  const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
-    const p = ensurePlayer(serverId, userId);
-    const s = ensureServer(serverId);
+  const takeoutOwner = `${owner}:${randomUUID()}`;
+  const lockedPayload = await withLock(db, `lock:user:${userId}`, takeoutOwner, 8000, () => {
+    const transaction = db.transaction(() => {
+    const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+      .get(`lock:user:${userId}`, takeoutOwner, nowTs());
+    if (!held) throw new Error("Takeout profile lock expired before persistence.");
+    const takeoutServeStep = sub === "takeout_serve" ? String(opt.getString("recipe") || "").trim() : "";
+    if (takeoutServeStep) {
+      if (!interaction.id) throw new Error("Takeout serve interaction ID is required.");
+      const prior = db.prepare(`SELECT result_json FROM quest_producer_actions
+        WHERE server_id=? AND user_id=? AND interaction_id=? AND action='takeout_serve' AND step=?`)
+        .get(serverId, userId, interaction.id, takeoutServeStep);
+      if (prior) return JSON.parse(prior.result_json);
+    }
+    const p = normalizePlayer(getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId));
+    const s = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
     unlockNoticePlayer = p;
     const now = nowTs();
     const takeout = ensureTakeoutState(p);
@@ -10075,15 +10291,26 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
       if (db) {
         upsertPlayer(db, serverId, userId, p, null, p.schema_version);
       }
+      if (takeoutServeStep) {
+        db.prepare(`INSERT INTO quest_producer_actions
+          (server_id,user_id,interaction_id,action,step,result_json,created_at)
+          VALUES (?,?,?,'takeout_serve',?,?,?)`)
+          .run(serverId, userId, interaction.id, takeoutServeStep, JSON.stringify(payload), nowTs());
+      }
       return payload;
     };
 
-    const takeoutCatchup = processTakeoutCatchup(p, {
+    const seasonSettings = buildSettingsMap(settingsCatalog, s.settings);
+    syncServerSeasonFromSettings(s, seasonSettings);
+    // Shift earnings are priced from the market, so it must be today's before catch-up and quotes.
+    rollMarket({ serverId, content, serverState: s, eventEffects: getActiveEventEffects(eventsContent, s) });
+    const takeoutCatchup = processTakeoutCatchupAroundQuestRotation(p, {
       now,
       recipes: content.recipes ?? {},
       marketPrices: s.market_prices ?? {},
-      items: content.items ?? {}
-    });
+      items: content.items ?? {},
+      seasonOccurrenceAt: seasonOccurrenceResolver(s, seasonSettings)
+    }, () => ensureQuests(p, questsContent, userId, now, buildQuestOptions(s.season, s.active_event_id)));
     if ((takeoutCatchup?.processedHours ?? 0) > 0) {
       emitTelemetry("takeout_shift_catchup", {
         userId,
@@ -10114,7 +10341,7 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
       });
     }
 
-    const availableRecipeIds = filterRecipeIdsByActiveSeasonEvent(getValidAvailableRecipeIds(p), s);
+    const availableRecipeIds = getMenuRecipeIds(p, s);
     const shiftActiveForMenu = isTakeoutShiftActive(p, now);
     if (!shiftActiveForMenu) {
       const availableRecipeSet = new Set(availableRecipeIds);
@@ -10695,6 +10922,8 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
       let totalRep = 0;
       let totalSxp = 0;
       let servedCount = 0;
+      const liveSpecial = getLiveSpecial(specialsSchedule, now);
+      let specialPoints = 0;
       let seasonalServedCount = 0;
       let seasonalServedCoins = 0;
       let leveledUp = false;
@@ -10732,6 +10961,7 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
 
         consumeFailStreakRelief(p);
 
+        if (takeSpecialBowl(bowl, liveSpecial)) specialPoints += 1;
         bowl.qty -= 1;
         if (bowl.qty <= 0) delete p.inv_bowls[bowlEntry?.key ?? selectedRecipeId];
 
@@ -10793,6 +11023,8 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
       if (servedCount <= 0) {
         return finalize(renderStatus(`${getIcon("basket")} You need a ready bowl of **${displayRecipeName(selectedRecipeId)}** first.`, { ephemeral: true }));
       }
+
+      creditSpecialServes(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
 
       const serveResults = [
         `Served **${servedCount}× ${displayRecipeName(selectedRecipeId)}** from ${getTakeoutCounterLabel()}.`,
@@ -10879,6 +11111,12 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
     }
 
     return finalize(renderStatus());
+    });
+    try {
+      return transaction.immediate();
+    } finally {
+      invalidatePlayerCache(serverId, userId);
+    }
   });
 
   return commit(lockedPayload);
@@ -11152,6 +11390,7 @@ if (sub === "season") {
     ? flavorLines[Math.floor(Math.random() * flavorLines.length)]
     : null;
 
+  const seasonalEventSection = buildSeasonalEventSection(server, p);
   const seasonEmbed = buildMenuEmbed({
     title: `${getIcon("season")} Season`,
     description: [
@@ -11162,7 +11401,8 @@ if (sub === "season") {
       seasonCard.chefNote,
       "",
       "**Seasonal Recipes**",
-      seasonalLine
+      seasonalLine,
+      ...(seasonalEventSection ? ["", seasonalEventSection] : [])
     ].join("\n"),
     user: interaction.member ?? interaction.user
   });
@@ -11223,90 +11463,47 @@ if (sub === "status") {
   });
 }
 
-/* ---------------- EVENT ---------------- */
-if (sub === "event") {
-  const player = ensurePlayer(serverId, userId);
-  const knownRecipeIds = new Set(getAvailableRecipes(player));
-  const backRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`noodle:nav:profile:${userId}`).setLabel("Back").setEmoji(getButtonEmoji("back")).setStyle(ButtonStyle.Secondary)
-  );
-
-  const activeEvent = getActiveEvent(eventsContent, server);
-  const activeEventName = activeEvent?.name ?? server.active_event_id;
-  const activeEventTagline = activeEvent?.tagline ? `_${activeEvent.tagline}_` : null;
-  const activeEventDetails = activeEvent?.description ?? null;
-  const eventWindow = activeEvent ? getEventWindow(activeEvent) : { start: null, end: null };
-  const startStamp = Number.isFinite(eventWindow.start) ? `<t:${Math.floor(eventWindow.start / 1000)}:f>` : null;
-  const endStamp = Number.isFinite(eventWindow.end) ? `<t:${Math.floor(eventWindow.end / 1000)}:f>` : null;
-  const activeEventWindow = startStamp && endStamp
-    ? `${startStamp} - ${endStamp}`
-    : startStamp
-      ? `${startStamp} - ?`
-      : endStamp
-        ? `? - ${endStamp}`
-        : null;
-  const activeEventLines = [
-    `Event active: **${activeEventName}**`,
-    activeEventTagline,
-    activeEventWindow,
-    activeEventDetails,
-    "Rewards apply to any order served during the event & unlocking an event scroll grants a badge!"
-  ].filter(Boolean);
-
-  const rewardEffects = activeEvent?.effects?.rewards ?? {};
-  const rewardEntries = [];
-  const rewardMultiplierLabels = [
-    { key: "coins_mult", label: "Coins" },
-    { key: "sxp_mult", label: "SXP" },
-    { key: "rep_mult", label: "REP" }
-  ];
-  for (const { key, label } of rewardMultiplierLabels) {
-    const mult = Number(rewardEffects[key]);
-    if (!Number.isFinite(mult) || mult === 1) continue;
-    const pct = Math.round((mult - 1) * 100);
-    const sign = pct >= 0 ? "+" : "";
-    rewardEntries.push(`${label}: ${sign}${pct}%`);
+/* ---------------- EVENT (SPECIALS) ---------------- */
+if (sub === "event" || sub === "event_schedule" || sub === "event_leaderboard") {
+  if (!db) return commit({ content: "Database unavailable in this environment.", ephemeral: true });
+  const now = nowTs();
+  const live = getLiveSpecial(specialsSchedule, now);
+  const upcoming = getUpcomingSpecials(specialsSchedule, now);
+  if (sub === "event_schedule") {
+    return commit({ content: " ", mainComponents: buildSpecialsSchedulePage({ userId, upcoming }), notices: [] });
   }
-  const rewardBonusLabels = [
-    { key: "coins_bonus", label: "Coins" },
-    { key: "sxp_bonus", label: "SXP" },
-    { key: "rep_bonus", label: "REP" }
-  ];
-  for (const { key, label } of rewardBonusLabels) {
-    const bonus = Number(rewardEffects[key]);
-    if (!Number.isFinite(bonus) || bonus === 0) continue;
-    const sign = bonus >= 0 ? "+" : "";
-    rewardEntries.push(`${label}: ${sign}${bonus}`);
+  finalizeDueSpecials(db, now);
+  const ranked = live ? { instanceId: live.instanceId, name: live.special.name } : getLatestEndedSpecial(db, now);
+  const standing = ranked ? getSpecialStanding(db, { instanceId: ranked.instanceId, serverId, userId }) : null;
+  if (sub === "event_leaderboard" && ranked) {
+    const leaderboard = getSpecialLeaderboard(db, { instanceId: ranked.instanceId, page: opt.getInteger("page") ?? 0 });
+    return commit({
+      content: " ",
+      mainComponents: buildSpecialsLeaderboardPage({ userId, eventName: ranked.name, leaderboard, standing }),
+      notices: []
+    });
   }
-  const rewardsSection = rewardEntries.length
-    ? `**Rewards**\n${rewardEntries.map((entry) => `• ${entry}`).join("\n")}`
-    : "**Rewards**\n_No event rewards listed._";
-
-  const eventRecipes = activeEvent?.event_recipes ?? [];
-  const recipesSection = eventRecipes.length
-    ? `**Special Event Recipes**\n${eventRecipes
-        .map((recipe) => {
-          const tier = recipe?.tier ? ` (${recipe.tier})` : "";
-          const recipeId = recipe?.recipe_id ?? recipe?.id ?? null;
-          const collected = recipeId && knownRecipeIds.has(recipeId);
-          const collectedIcon = collected ? `${getIcon("status_complete")} ` : "";
-          return `• ${collectedIcon}**${recipe?.name ?? recipeId ?? "Unknown"}**${tier}`;
-        })
-        .join("\n")}`
-    : "**Special Event Recipes**\n_No special event recipes listed._";
-
-  const eventEmbed = buildMenuEmbed({
-    title: `${getIcon("event")} Event`,
-    description: server.active_event_id
-      ? `${activeEventLines.join("\n")}\n\n${rewardsSection}\n\n${recipesSection}`
-      : "No event is active right now.\n\n_More event details coming soon._",
-    user: interaction.member ?? interaction.user
-  });
-
+  const player = normalizePlayer(getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId));
+  const server = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
+  const scoringRecipeIds = live ? getSpecialRecipeIds(live.eligibleItemIds, getMenuRecipeIds(player, server), content) : [];
+  const backRow = noodleAboutNewsBackRow(userId);
   return commit({
     content: " ",
-    mainComponents: legacyEmbedsToV2TextComponentsForLegacy([eventEmbed]), notices: [],
-    components: [noodleAboutNewsNavRow(userId, { active: "event" }), backRow]
+    mainComponents: [
+      ...buildSpecialsPage({
+        userId,
+        live,
+        next: upcoming[0] ?? null,
+        standing,
+        claimableCount: listClaimableSpecialRewards(db, { serverId, userId }).length,
+        showLeaderboard: Boolean(ranked),
+        recipeNames: scoringRecipeIds.map((recipeId) => content.recipes[recipeId].name),
+        stock: live ? getSpecialStock(player, live) : null,
+        bundle: content
+      }),
+      ...normalizeComponents([noodleAboutNewsNavRow(userId, { active: "event" }), backRow], 0)
+    ],
+    notices: []
   });
 }
 
@@ -11324,18 +11521,41 @@ if (cached) {
 if (!db) {
   return commit({ content: "Database unavailable in this environment.", ephemeral: true });
 }
-const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
-  let p = ensurePlayer(serverId, userId);
-  let s = ensureServer(serverId);
+const producerActions = new Set(["forage_menu", "forage", "fishing", "garden", "compost", "plant", "harvest", "orders", "accept", "buy", "serve", "cook"]);
+const progressionSubcommands = new Set([
+  "quests", "quests_vote", "quests_vote_claim", "quests_daily", "quests_claim",
+  "forage", "fishing", "garden", "compost", "plant", "harvest",
+  "buy", "sell", "cook", "orders", "accept", "cancel", "serve"
+]);
+const cookRunId = sub === "cook" && overrides?.silentResponse === true
+  ? String(overrides?.cookRunId ?? "").trim()
+  : "";
+const producerAction = cookRunId ? "cook_minigame_step" : sub;
+const producerInteractionId = cookRunId ? `cook-run:${cookRunId}` : interaction.id;
+const producerStep = sub === "accept"
+  ? String(opt.getString("order_id") ?? "").trim().toUpperCase()
+  : cookRunId ? String(opt.getString("recipe") ?? "").trim() : "";
+const transactionalProducer = producerActions.has(sub)
+  && (sub !== "accept" || producerStep.length > 0)
+  && (sub !== "cook" || (Boolean(opt.getString("recipe")) && (overrides?.silentResponse !== true || Boolean(cookRunId))));
+const cookEffectArrays = cookRunId
+  ? [overrides.cookBonusOutcomesOut, overrides.savedIngredientLinesOut, overrides.cookProducedOut]
+  : [];
+const cookEffectLengths = cookEffectArrays.map((array) => Array.isArray(array) ? array.length : 0);
+const actionOwner = `${owner}:${randomUUID()}`;
+const tutorialForageRedirect = Symbol("tutorial-forage-redirect");
+let rescueDeferredNotice = false;
+const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 8000, () => {
+  const runAction = () => {
+  let p = normalizePlayer(getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId));
+  let s = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
   unlockNoticePlayer = p;
 
   const now = nowTs();
   const set = buildSettingsMap(settingsCatalog, s.settings);
   syncServerSeasonFromSettings(s, set);
   const activeEventId = s.active_event_id ?? null;
-  const storyAnchor = activeEventId ? `story:${activeEventId}` : "story:default";
-  const seasonAnchor = s.season ?? "seasonal:default";
-  const questOptions = { storyKey: storyAnchor, seasonKey: seasonAnchor };
+  const questOptions = buildQuestOptions(s.season, activeEventId);
   let combinedEffects = null;
   let activeEventEffects = null;
   let timeCatchup = { applied: false, messages: [], spoilage: { messages: [] }, cooldownStatus: { expired: [], hasExpired: false } };
@@ -11356,20 +11576,22 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     const lastActiveAt = db ? (getLastActiveAt(db, serverId, userId) || now) : now;
     activeEventEffects = getActiveEventEffects(eventsContent, s);
 
-    processTakeoutCatchup(p, {
+    // Shift earnings are priced from the market, so it must be today's before catch-up.
+    rollMarket({ serverId, content, serverState: s, eventEffects: activeEventEffects });
+    if (!s.market_prices) s.market_prices = {};
+
+    processTakeoutCatchupAroundQuestRotation(p, {
       now,
       recipes: content.recipes ?? {},
       marketPrices: s.market_prices ?? {},
-      items: content.items ?? {}
-    });
+      items: content.items ?? {},
+      seasonOccurrenceAt: seasonOccurrenceResolver(s, set)
+    }, () => ensureQuests(p, questsContent, userId, now, questOptions));
 
     // Apply time catch-up (spoilage, inactivity messages, cooldown checks)
     timeCatchup = applyTimeCatchup(p, s, set, content, lastActiveAt, now, effects);
 
     sweepExpiredAcceptedOrders(p, s, content, now);
-
-    rollMarket({ serverId, content, serverState: s, eventEffects: activeEventEffects });
-    if (!s.market_prices) s.market_prices = {};
 
     const baseOrders = Math.max(1, Number(set.ORDERS_BASE_COUNT ?? 100));
     const totalOrders = computeOrderCount(set, effects);
@@ -11409,7 +11631,29 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     }
 
     // Apply resilience mechanics (B1-B9)
-    resilience = applyResilienceMechanics(p, s, content);
+    resilience = applyResilienceMechanics(p, s, content, {
+      takeoutShiftActive: isTakeoutShiftActive(p, now),
+      takeoutCounterActive: hasActivePerk(p, SUBSCRIPTION_PERKS.TAKEOUT_COUNTER, now) && isTakeoutShiftActive(p, now),
+      dailyRewards,
+      achievements: achievementsContent,
+      effects,
+      gardenCapacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, effects),
+      getAvailableBoardOrders: () => {
+        const { totalCount, availableCount } = getOrdersMeta(p);
+        if (availableCount <= 0 || getOrderAcceptCap(p, now) <= 0) return [];
+        // Avoid an expensive scan of a very large board without claiming it has no recovery.
+        if (!Number.isSafeInteger(totalCount) || totalCount > 2000) return null;
+        return generateOrderPageForPlayer({
+          playerState: p, settings: set, content, activeSeason: s.season,
+          serverId, userId, activeEventId, pageSize: totalCount
+        }).orders;
+      },
+      voteRewardClaimable: Number.isFinite(p.vote_rewards?.pending_claims)
+        && p.vote_rewards.pending_claims > 0
+        && (getPlayerStorageServerId(serverId) === "__global__"
+          || (getLatestServerIdForUser(db, userId) || serverId) === serverId),
+      now
+    });
 
     // If resilience granted temporary recipes, regenerate order board to include them
     if (resilience.applied && p.resilience?.temp_recipes?.length > 0) {
@@ -11421,31 +11665,12 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     progressionPrepared = true;
   };
 
-  const progressionSubcommands = new Set([
-    "quests",
-    "quests_vote",
-    "quests_vote_claim",
-    "quests_daily",
-    "quests_claim",
-    "forage",
-    "fishing",
-    "garden",
-    "compost",
-    "plant",
-    "harvest",
-    "buy",
-    "sell",
-    "cook",
-    "orders",
-    "accept",
-    "cancel",
-    "serve"
-  ]);
   if (progressionSubcommands.has(sub)) {
     prepareProgressionState();
   }
+  const cookInitialBowlCount = cookRunId ? getBowlCount(p) : 0;
 
-  const commitState = async (replyObj) => {
+  const commitState = (replyObj) => {
 
     evaluatePlayerAchievements(p, achievementsContent);
     const replyWithUnlock = applyUnlockNoticeEmbeds(replyObj ?? {}, unlockNoticePlayer, interaction.member ?? interaction.user, {
@@ -11481,6 +11706,14 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
         p.notifications.pending_pantry_messages = [];
       }
       p.notifications.pending_pantry_messages.push(...spoilageMessages);
+    }
+
+    // Deferred rescue has no action to offer until the board refreshes: tell the player once per board day.
+    if (resilience?.rescueDeferred && overrides?.silentResponse !== true
+      && p.resilience?.deferred_notice_day !== p.orders_day) {
+      if (!p.resilience) p.resilience = {};
+      p.resilience.deferred_notice_day = p.orders_day;
+      rescueDeferredNotice = true;
     }
 
     if (db) {
@@ -11533,16 +11766,43 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     }
 
     const legacyBridgeSourceEmbeds = finalEmbeds ?? replyWithUnlock.embeds;
-    const legacyBridgePayload = Array.isArray(legacyBridgeSourceEmbeds) && legacyBridgeSourceEmbeds.length > 0
-      ? buildMainAndNoticesFromEmbeds(legacyBridgeSourceEmbeds)
-      : {};
+    let legacyBridgePayload = {};
+    if (Array.isArray(legacyBridgeSourceEmbeds) && legacyBridgeSourceEmbeds.length > 0) {
+      if (isComponentsV2Payload(replyWithUnlock)) {
+        const notices = [
+          ...(Array.isArray(replyWithUnlock.notices) ? replyWithUnlock.notices : []),
+          ...buildMainAndNoticesFromEmbeds([null, ...legacyBridgeSourceEmbeds]).notices
+        ];
+        legacyBridgePayload = {
+          components: [
+            ...(replyWithUnlock.components ?? []),
+            ...notices.flatMap((notice) => buildComponentsV2NoticeCardPayload({
+              ...notice, ownerId: userId, includeGreenButtonTip: false, disableSceneBanner: true
+            }).components ?? [])
+          ],
+          notices: []
+        };
+      } else if (Array.isArray(replyWithUnlock.mainComponents)) {
+        legacyBridgePayload = {
+          mainComponents: replyWithUnlock.mainComponents,
+          notices: [
+            ...(replyWithUnlock.notices ?? []),
+            ...buildMainAndNoticesFromEmbeds([null, ...legacyBridgeSourceEmbeds]).notices
+          ]
+        };
+      } else {
+        legacyBridgePayload = buildMainAndNoticesFromEmbeds(legacyBridgeSourceEmbeds);
+      }
+    }
     const noticeApplied = withSeasonNotice({ ...replyWithUnlock, content: finalContent, ...legacyBridgePayload });
 
+    const isPrivateReply = noticeApplied.ephemeral === true
+      || (Number(noticeApplied.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0;
     let out = {
       ...noticeApplied,
       content: noticeApplied.content,
-      ephemeral: noticeApplied.ephemeral ?? false,
-      components: noticeApplied.ephemeral
+      ephemeral: isPrivateReply,
+      components: isPrivateReply
         ? (noticeApplied.components ?? [])
         : (noticeApplied.components ?? [noodleMainMenuRow(userId)])
     };
@@ -11573,6 +11833,25 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
 
     if (db) {
       putIdempotentResult(db, { key: idemKey, userId, action, ttlSeconds: 900, result: out });
+    }
+    // Every attempt of a cook run shares the `cook-run:{runId}` key, so only a committed step is
+    // recorded. A rejection (private error reply, nothing cooked) must stay retryable for the run.
+    const rejectedCookStep = Boolean(cookRunId) && isPrivateReply;
+    if (transactionalProducer && !rejectedCookStep) {
+      if (cookRunId && Array.isArray(overrides.cookProducedOut)) {
+        overrides.cookProducedOut.push(Math.max(0, getBowlCount(p) - cookInitialBowlCount));
+      }
+      const recordedResult = cookRunId
+        ? {
+          kind: "cook_minigame_step_v1",
+          payload: out,
+          effects: cookEffectArrays.map((array, index) => Array.isArray(array) ? array.slice(cookEffectLengths[index]) : [])
+        }
+        : out;
+      db.prepare(`INSERT INTO quest_producer_actions
+        (server_id, user_id, interaction_id, action, step, result_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(serverId, userId, producerInteractionId, producerAction, producerStep, JSON.stringify(recordedResult), nowTs());
     }
     return out;
   };
@@ -11709,7 +11988,9 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     // Load player from latest server to check vote rewards, not current guild
     const latestServerId = db ? getLatestServerIdForUser(db, userId) : null;
     const voteServerId = latestServerId || serverId;
-    const latestPlayer = voteServerId ? ensurePlayer(voteServerId, userId) : p;
+    const latestPlayer = getPlayerStorageServerId(voteServerId) === getPlayerStorageServerId(serverId)
+      ? p
+      : normalizePlayer(getPlayer(db, voteServerId, userId, { fresh: true }) ?? newPlayerProfile(userId));
     const status = getVoteRewardStatus(latestPlayer);
     const reward = status.reward;
     const rewardLine = [`${getIcon("coins")} **${reward.coins}c**`, `${getIcon("sxp")} **${reward.sxp} SXP**`, `${getIcon("rep")} **${reward.rep} REP**`].join(" · ");
@@ -11803,7 +12084,9 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     // Load player from latest server to claim vote rewards, not current guild
     const latestServerId = db ? getLatestServerIdForUser(db, userId) : null;
     const voteServerId = latestServerId || serverId;
-    const latestPlayer = voteServerId ? ensurePlayer(voteServerId, userId) : p;
+    const latestPlayer = getPlayerStorageServerId(voteServerId) === getPlayerStorageServerId(serverId)
+      ? p
+      : normalizePlayer(getPlayer(db, voteServerId, userId, { fresh: true }) ?? newPlayerProfile(userId));
     const result = claimVoteRewards(latestPlayer, now);
     if (!result.ok) {
       const embed = buildMenuEmbed({
@@ -11835,8 +12118,9 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     });
 
     // Save the updated player profile to the latest server
-    if (db && voteServerId) {
+    if (db && voteServerId && latestPlayer !== p) {
       upsertPlayer(db, voteServerId, userId, latestPlayer, null, latestPlayer.schema_version);
+      invalidatePlayerCache(voteServerId, userId);
     }
 
     return commitState({
@@ -12059,8 +12343,6 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
 
   /* ---------------- DECOR ---------------- */
   if (sub === "decor" || sub === "decor_sets_spec") {
-    const p = ensurePlayer(serverId, userId);
-    const s = ensureServer(serverId);
     ensureDecorState(p);
     grantUnlockedDecor(p, decorContent, s);
 
@@ -12117,7 +12399,6 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
 
   /* ---------------- COLLECTIONS ---------------- */
   if (sub === "collections") {
-    const p = ensurePlayer(serverId, userId);
     ensureCollectionsState(p);
 
     const collectionsList = collectionsContent?.collections ?? [];
@@ -12185,8 +12466,9 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
   /* ---------------- FORAGE MENU ---------------- */
   if (sub === "forage_menu") {
     if (isTutorialStepFromRouting(p, "intro_forage")) {
-      return runNoodle(interaction, { sub: "forage", navSource: "forage_random" });
+      return tutorialForageRedirect;
     }
+    catchUpTakeout(p, { userId, serverId, server: s, now });
 
     const forageMenuStartMs = performance.now();
     const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
@@ -12202,6 +12484,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
       kitchenJustUnlocked,
       fishingUnlocked,
       fishingJustUnlocked,
+      questOptions,
       page: pickerPage,
       selectedItemId
     });
@@ -12225,9 +12508,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     const isExplicitRandomForage = navSource === "forage_random" || isTutorialStepFromRouting(p, "intro_forage");
     ensureGardenState(p);
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestReadyPlots(p, content, combinedEffects, {
-        capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, combinedEffects)
-      });
+      autoHarvestWithQuestProgress(p, userId, combinedEffects, now, questOptions);
     }
     const _gardenState = getGardenActionState(p, combinedEffects);
     const foragePickerRows = buildForagePickerRows({ userId, player: p, randomPrimary: false, page: pickerPage });
@@ -12269,6 +12550,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
         kitchenJustUnlocked,
         fishingUnlocked,
         fishingJustUnlocked,
+        questOptions,
         page: pickerPage,
         selectedItemId: null
       }));
@@ -12665,10 +12947,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
       });
     }
 
-    const baseCooldownMs = applyCooldownReduction(FISHING_BASE_COOLDOWN_MS, combinedEffects);
-    const fishingCooldownMs = Math.floor(
-      baseCooldownMs * (1 - Math.min(0.8, Math.max(0, combinedEffects.fishing_cooldown_reduction || 0)))
-    );
+    const fishingCooldownMs = getFishingCooldownMs(combinedEffects);
     const chk = canFish(p, now, fishingCooldownMs);
     if (!chk.ok) {
       const nextAtTs = Math.floor(chk.nextAt / 1000);
@@ -12834,9 +13113,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
     let autoHarvestResult = null;
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestResult = autoHarvestReadyPlots(p, content, combinedEffects, {
-        capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, combinedEffects)
-      });
+      autoHarvestResult = autoHarvestWithQuestProgress(p, userId, combinedEffects, now, questOptions);
     }
 
     if (!gardenUnlocked) {
@@ -12886,9 +13163,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     const gardenUnlocked = isGardenUnlocked(p);
     const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestReadyPlots(p, content, combinedEffects, {
-        capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, combinedEffects)
-      });
+      autoHarvestWithQuestProgress(p, userId, combinedEffects, now, questOptions);
     }
     const _gardenState = getGardenActionState(p, combinedEffects);
     const navRows = [
@@ -13024,9 +13299,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
     let autoHarvestResult = null;
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestResult = autoHarvestReadyPlots(p, content, combinedEffects, {
-        capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, combinedEffects)
-      });
+      autoHarvestResult = autoHarvestWithQuestProgress(p, userId, combinedEffects, now, questOptions);
     }
     const _gardenState = getGardenActionState(p, combinedEffects);
     const navRows = [
@@ -13098,9 +13371,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     const gardenUnlocked = isGardenUnlocked(p);
     let autoHarvestResult = null;
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestResult = autoHarvestReadyPlots(p, content, combinedEffects, {
-        capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, combinedEffects)
-      });
+      autoHarvestResult = autoHarvestWithQuestProgress(p, userId, combinedEffects, now, questOptions);
     }
     const _gardenState = getGardenActionState(p, combinedEffects);
     const navRows = [
@@ -13156,9 +13427,9 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
 ${lines.join("\n")}`;
     }
 
-    const harvestedPlots = harvestResult.harvestedPlots ?? 0;
-    if (harvestedPlots > 0) {
-      applyQuestProgress(p, questsContent, userId, { type: "garden_harvest", amount: harvestedPlots }, now);
+    const { completedPlots } = harvestResult;
+    if (completedPlots > 0) {
+      applyQuestProgress(p, questsContent, userId, { type: "garden_harvest", amount: completedPlots }, now);
     }
 
     const baseDesc = view.embed?.data?.description ?? view.embed?.description ?? "";
@@ -13193,7 +13464,7 @@ ${lines.join("\n")}`;
         showSellButton
       });
 
-      return payload;
+      return commitState(payload);
     }
 
     // Single buy
@@ -13254,11 +13525,12 @@ ${lines.join("\n")}`;
     if (!inventoryResult.success) {
       const friendly = displayItemName(itemId);
       return commitState({ 
-        content: `${getIcon("warning")} **Pantry Full!** Cannot store ${qty}× **${friendly}**.\nUpgrade your Pantry to increase capacity.`,
+        content: `${getIcon("warning")} **Pantry Full!** Cannot store ${qtyToBuy}× **${friendly}**.\nUpgrade your Pantry to increase capacity.`,
         ephemeral: true
       });
     }
 
+    recordSpecialPurchase(p, getLiveSpecial(specialsSchedule, now), inventoryResult.added);
     p.coins -= cost;
     p.lifetime ??= {};
     p.lifetime.market_transactions = (Number(p.lifetime.market_transactions) || 0) + 1;
@@ -13306,7 +13578,7 @@ ${lines.join("\n")}`;
         page
       });
 
-      return payload;
+      return commitState(payload);
     }
 
     if (!SELLABLE_ITEM_IDS.has(itemId)) {
@@ -13331,8 +13603,6 @@ ${lines.join("\n")}`;
     p.coins += gain;
     p.lifetime.coins_earned += gain;
     p.lifetime.market_transactions = (Number(p.lifetime.market_transactions) || 0) + 1;
-
-    applyQuestProgress(p, questsContent, userId, { type: "earn_coins", amount: gain }, now);
 
     const sellEmbed = buildMenuEmbed({
       title: `${getIcon("coins")} Sale Complete`,
@@ -13367,7 +13637,7 @@ ${lines.join("\n")}`;
         page: Number.isFinite(Number(page)) ? Number(page) : 0
       });
 
-      return payload;
+      return commitState(payload);
     }
 
     const r = content.recipes[recipeId];
@@ -13448,6 +13718,8 @@ ${lines.join("\n")}`;
     const cookRng = makeStreamRng({ mode: "secure", streamName: "cook", serverId, userId });
     const savedLines = [];
     const consumedByItem = {};
+    const liveSpecial = getLiveSpecial(specialsSchedule, now);
+    let specialPortions = 0;
     for (const ing of ingredientsToUse) {
       const need = ing.need;
       let saved = 0;
@@ -13464,6 +13736,9 @@ ${lines.join("\n")}`;
         consumeRemaining -= starUsed;
       }
 
+      specialPortions = Math.max(specialPortions, useSpecialIngredient(p, liveSpecial, {
+        itemId: ing.item_id, perBowl: ing.qty, need, consume
+      }));
       p.inv_ingredients[ing.item_id] -= consume;
       if (consumeRemaining > 0) {
         consumedByItem[ing.item_id] = (consumedByItem[ing.item_id] ?? 0) + consumeRemaining;
@@ -13517,8 +13792,10 @@ ${lines.join("\n")}`;
       .filter(([q]) => q !== "salvage")
       .reduce((sum, [, c]) => sum + (c ?? 0), 0);
     applyGuaranteedExcellent(qualityCounts, guaranteedExcellent, successTotal);
+    const specialBowls = allocateSpecialBowls(qualityCounts, { portions: specialPortions, quantity: qtyToCook });
     for (const [quality, count] of Object.entries(qualityCounts)) {
-      addBowlsWithQuality(p, recipeId, r.tier, quality, count);
+      const stack = addBowlsWithQuality(p, recipeId, r.tier, quality, count);
+      markSpecialBowls(stack, liveSpecial, specialBowls[quality]);
     }
 
     if (!p.lifetime) p.lifetime = {};
@@ -13533,7 +13810,7 @@ ${lines.join("\n")}`;
     advanceTutorial(p, "cook");
     p.lifetime.recipes_cooked = (p.lifetime.recipes_cooked || 0) + 1;
 
-    applyQuestProgress(p, questsContent, userId, { type: "cook", amount: batchOutput, recipeTier: r.tier }, now);
+    applyQuestProgress(p, questsContent, userId, { type: "cook", amount: totalCooked, recipeTier: r.tier }, now);
     applyCollectionProgressOnCook(p, collectionsContent, content, { recipeId, bowlsCooked: batchOutput });
 
     const lostLine = ingredientsToUse
@@ -13634,6 +13911,9 @@ ${lines.join("\n")}`;
     const prepChefOrdersResult = runPrepChefAutoBuy({
       p,
       s,
+      userId,
+      now,
+      questOptions,
       acceptedOrdersNow: acceptedEntries.map(([, a]) => a?.order).filter(Boolean),
       acceptedNow: 0,
       triggerOnOrdersBoard: true,
@@ -13955,7 +14235,7 @@ ${lines.join("\n")}`;
         ownerUser: interaction.member ?? interaction.user
       });
 
-      return payload;
+      return commitState(payload);
     }
     const tokens = rawInput
       .split(/[\s,]+/)
@@ -14059,6 +14339,9 @@ ${lines.join("\n")}`;
     const prepChefAcceptResult = runPrepChefAutoBuy({
       p,
       s,
+      userId,
+      now,
+      questOptions,
       acceptedOrdersNow,
       acceptedNow,
       triggerOnOrdersBoard: false,
@@ -14173,7 +14456,7 @@ ${lines.join("\n")}`;
 
     if (!tokens.length) {
       if (isComponentsV2Enabled({ guildId: serverId, userId, player: p })) {
-        return buildCancelPickerScenePayload({ userId, p });
+        return commitState(buildCancelPickerScenePayload({ userId, p }));
       }
 
       const payload = buildCancelServePickerPayload({
@@ -14185,7 +14468,7 @@ ${lines.join("\n")}`;
         page: Number(opt.getInteger("page") ?? 0) || 0
       });
 
-      return payload;
+      return commitState(payload);
     }
 
     // Ensure orders is a valid object (handle case where it might be an array or null)
@@ -14268,7 +14551,7 @@ ${lines.join("\n")}`;
         page: Number(opt.getInteger("page") ?? 0) || 0
       });
 
-      return payload;
+      return commitState(payload);
     }
 
     const acceptedMap = p.orders?.accepted ?? {};
@@ -14294,6 +14577,8 @@ ${lines.join("\n")}`;
     let totalRep = 0;
     let totalSxp = 0;
     let servedCount = 0;
+    const liveSpecial = getLiveSpecial(specialsSchedule, now);
+    let specialPoints = 0;
     const servedByNpc = {};
     let seasonalServedCount = 0;
     let seasonalServedCoins = 0;
@@ -14406,6 +14691,7 @@ ${lines.join("\n")}`;
       // Consume fail-streak relief after successful serve (B4)
       consumeFailStreakRelief(p);
 
+      if (takeSpecialBowl(bowl, liveSpecial)) specialPoints += 1;
       bowl.qty -= 1;
       if (bowl.qty <= 0) delete p.inv_bowls[selectedEntry?.key ?? order.recipe_id];
 
@@ -14593,6 +14879,8 @@ ${lines.join("\n")}`;
       });
     }
 
+    creditSpecialServes(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
+
     if (servedCount > 0 && isOrderBoardExhausted(p)) {
       p.orders_depleted_day = dayKeyUTC();
     }
@@ -14721,12 +15009,59 @@ ${lines.join("\n")}`;
   }
 
   return commitState({ content: "That subcommand exists but isn’t implemented yet.", ephemeral: true });
+  };
+  if (transactionalProducer && !interaction.id) throw new Error("Quest producer interaction ID is required.");
+  const transaction = db.transaction(() => {
+    const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+      .get(`lock:user:${userId}`, actionOwner, nowTs());
+    if (!held) throw new Error("Profile lock expired before persistence.");
+    if (transactionalProducer) {
+      const prior = db.prepare(`SELECT result_json FROM quest_producer_actions
+        WHERE server_id=? AND user_id=? AND interaction_id=? AND action=? AND step=?`)
+        .get(serverId, userId, producerInteractionId, producerAction, producerStep);
+      if (prior) {
+        const result = JSON.parse(prior.result_json);
+        if (!cookRunId) return result;
+        if (result?.kind !== "cook_minigame_step_v1" || !Array.isArray(result.effects)
+          || result.effects.length !== cookEffectArrays.length || !result.effects.every(Array.isArray)) {
+          throw new Error("Stored cook step result is invalid.");
+        }
+        for (let index = 0; index < cookEffectArrays.length; index += 1) {
+          if (Array.isArray(cookEffectArrays[index])) cookEffectArrays[index].push(...result.effects[index]);
+        }
+        return result.payload;
+      }
+    }
+    return runAction();
+  });
+  try {
+    return transaction.immediate();
+  } catch (error) {
+    for (let index = 0; index < cookEffectArrays.length; index += 1) {
+      if (Array.isArray(cookEffectArrays[index])) cookEffectArrays[index].length = cookEffectLengths[index];
+    }
+    throw error;
+  } finally {
+    invalidatePlayerCache(serverId, userId);
+  }
 });
-return commit(lockedPayload);
+if (lockedPayload === tutorialForageRedirect) {
+  return runNoodle(interaction, { sub: "forage", navSource: "forage_random" });
+}
+if (!rescueDeferredNotice) return commit(lockedPayload);
+// Follow the main reply with the private notice; a failed notice never fails the action.
+return commit(lockedPayload).then(async (response) => {
+  try {
+    await sendPrivateInteractionPayload(interaction, { content: RESCUE_DEFERRED_COPY });
+  } catch (error) {
+    console.error("Failed to send deferred rescue notice:", error?.message ?? error);
+  }
+  return response;
+});
 
 } catch (e) {
-console.error("NOODLE CMD ERROR:", e?.stack ?? e);
-return commit({ content: cozyError(e), ephemeral: true });
+if (e?.code !== "ERR_LOCK_BUSY") console.error("NOODLE CMD ERROR:", e?.stack ?? e);
+return commit({ content: cozyError(e), ephemeral: true }, { skipProfilePreparation: e?.code === "ERR_LOCK_BUSY" });
 }
 }
 
@@ -15692,11 +16027,12 @@ if (v2Parsed.isV2) {
     const action = String(v2Parsed.actionKey || "").trim();
     const recipeId = String(state.recipeId || "").trim();
     const quantity = Math.max(1, Math.min(99, Math.floor(Number(state.quantity) || 1)));
-    const totalTurns = Math.max(1, Math.min(20, Math.floor(Number(state.totalTurns) || 8)));
+    const totalTurns = Math.max(1, Math.min(MAX_COOK_MINIGAME_TURNS, Math.floor(Number(state.totalTurns) || 8)));
     const turnIndex = Math.max(0, Math.min(totalTurns - 1, Math.floor(Number(state.turnIndex) || 0)));
     const score = Math.max(0, Math.min(totalTurns, Math.floor(Number(state.score) || 0)));
     const misses = Math.max(0, Math.floor(Number(state.misses) || 0));
     const runToken = String(state.runToken || "").trim();
+    const runId = String(state.runId || "").trim();
     const turnMs = Math.max(250, Math.floor(Number(state.turnMs) || 10000));
     const graceMs = Math.max(0, Math.floor(Number(state.graceMs) || 0));
     const turnStartedAt = Math.max(0, Math.floor(Number(state.turnStartedAt) || Date.now()));
@@ -15723,6 +16059,9 @@ if (v2Parsed.isV2) {
         content: "This cook run is missing recipe context. Reopen `/noodle orders`.",
         ephemeral: true
       });
+    }
+    if (!runId) {
+      return componentCommit(interaction, { content: "That menu expired, tap again.", ephemeral: true });
     }
 
     if (action === "bk") {
@@ -15764,6 +16103,7 @@ if (v2Parsed.isV2) {
           misses: nextMisses,
           targetActions,
           runToken,
+          runId,
           turnMs,
           graceMs,
           turnStartedAt: Date.now(),
@@ -15778,28 +16118,49 @@ if (v2Parsed.isV2) {
         return componentCommit(interaction, payload);
       }
 
-      const performance = deriveCookMinigamePerformance({
+      const currentPerformance = deriveCookMinigamePerformance({
         score: nextScore,
         totalTurns,
         quantity
       });
-
-        const beforePlayer = ensurePlayer(serverId, userId);
-        const beforeTotalBowlCount = getBowlCount(beforePlayer);
+      const runOwner = `cook-run:${interaction.id}:${randomUUID()}`;
+      const performance = await withLock(db, `lock:user:${userId}`, runOwner, 8000, () => {
+        return db.transaction(() => {
+          const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+            .get(`lock:user:${userId}`, runOwner, nowTs());
+          if (!held) throw new Error("Cook run lock expired before persistence.");
+          const runKey = `cook-run:${runId}`;
+          const existing = db.prepare(`SELECT result_json FROM quest_producer_actions
+            WHERE server_id=? AND user_id=? AND interaction_id=? AND action='cook_minigame' AND step=''`)
+            .get(serverId, userId, runKey);
+          if (existing) return JSON.parse(existing.result_json);
+          db.prepare(`INSERT INTO quest_producer_actions
+            (server_id,user_id,interaction_id,action,step,result_json,created_at)
+            VALUES (?,?,?,'cook_minigame','',?,?)`)
+            .run(serverId, userId, runKey, JSON.stringify(currentPerformance), nowTs());
+          return currentPerformance;
+        }).immediate();
+      });
 
         const cookBonusOutcomes = [];
         const savedIngredientLines = [];
+        const producedByStep = [];
+        // A rejected step converted to a V2 container only carries the ephemeral flag.
+        const isRejectedCookStep = (result) => result?.ephemeral === true
+          || (Number(result?.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0;
         if (cookAllMode) {
           const successByRecipe = allocateSuccessBowlsAcrossPlan(cookAllPlan, performance.successBowls);
           for (const row of cookAllPlan) {
             const rowQty = Math.max(1, Math.floor(Number(row.quantity) || 1));
             const rowSuccess = Math.max(0, Math.min(rowQty, Math.floor(Number(successByRecipe[row.recipeId]) || 0)));
-            await runNoodle(interaction, {
+            const result = await runNoodle(interaction, {
               sub: "cook",
               overrides: {
                 silentResponse: true,
+                cookRunId: runId,
                 cookBonusOutcomesOut: cookBonusOutcomes,
                 savedIngredientLinesOut: savedIngredientLines,
+                cookProducedOut: producedByStep,
                 strings: {
                   recipe: row.recipeId,
                   v2_quality_bias: performance.qualityBias
@@ -15817,14 +16178,17 @@ if (v2Parsed.isV2) {
                 messageId: interaction.message?.id ?? null
               }
             });
+            if (isRejectedCookStep(result)) return componentCommit(interaction, result);
           }
         } else {
-          await runNoodle(interaction, {
+          const result = await runNoodle(interaction, {
             sub: "cook",
             overrides: {
               silentResponse: true,
+              cookRunId: runId,
               cookBonusOutcomesOut: cookBonusOutcomes,
               savedIngredientLinesOut: savedIngredientLines,
+              cookProducedOut: producedByStep,
               strings: {
                 recipe: recipeId,
                 v2_quality_bias: performance.qualityBias
@@ -15842,10 +16206,11 @@ if (v2Parsed.isV2) {
               messageId: interaction.message?.id ?? null
             }
           });
+          if (isRejectedCookStep(result)) return componentCommit(interaction, result);
         }
 
         const afterPlayer = ensurePlayer(serverId, userId);
-        const produced = Math.max(0, getBowlCount(afterPlayer) - beforeTotalBowlCount);
+        const produced = producedByStep.reduce((sum, count) => sum + count, 0);
 
       const resultState = putSceneState({
         sceneKey: "cook.result",
@@ -16157,22 +16522,28 @@ if (kind === "dm" && action === "reminders_toggle") {
     return componentCommit(interaction, { content: "That button isn’t for you.", ephemeral: true });
   }
 
-  const p = ensurePlayer(_targetServerId, userId);
-  if (!p.notifications) {
-    p.notifications = {
-      pending_pantry_messages: [],
-      dm_reminders_opt_out: false,
-      last_daily_reminder_day: null,
-      last_noodle_channel_id: null,
-      last_noodle_guild_id: null
-    };
+  if (!db) {
+    return componentCommit(interaction, { content: "Database unavailable in this environment.", ephemeral: true });
   }
-  const nextOptOut = !(p.notifications.dm_reminders_opt_out === true);
-  p.notifications.dm_reminders_opt_out = nextOptOut;
-
-  if (db) {
-    upsertPlayer(db, _targetServerId, userId, p, null, p.schema_version);
+  let updated;
+  try {
+    updated = await mutatePlayerWithLock(db, { serverId: _targetServerId, userId, createIfMissing: true }, (player) => {
+      player.notifications ??= {
+        pending_pantry_messages: [],
+        dm_reminders_opt_out: false,
+        last_daily_reminder_day: null,
+        last_noodle_channel_id: null,
+        last_noodle_guild_id: null
+      };
+      const nextOptOut = !(player.notifications.dm_reminders_opt_out === true);
+      player.notifications.dm_reminders_opt_out = nextOptOut;
+      return { result: { player, nextOptOut } };
+    });
+  } catch (error) {
+    if (error?.code !== "ERR_LOCK_BUSY") console.error("Reminder toggle failed:", error);
+    return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
   }
+  const { player: p, nextOptOut } = updated;
 
   const guildName = interaction.client?.guilds?.cache?.get(_targetServerId)?.name ?? "this server";
   const channelId = p.notifications.last_noodle_channel_id ?? null;
@@ -16215,15 +16586,22 @@ if (kind === "dm" && action === "reminders_toggle") {
   });
 }
 
-const componentPlayer = ensurePlayer(serverId, userId);
-const componentTouched = trackLastKitchen(componentPlayer, serverId, interaction.channelId);
-if (componentTouched && db) {
-  upsertPlayer(db, serverId, userId, componentPlayer, null, componentPlayer.schema_version);
-}
-
 // lock UI to owner when ownerId is present
 if (ownerId && ownerId !== userId && (kind === "nav" || kind === "action" || kind === "pick" || kind === "multibuy" || kind === "profile" || kind === "decor")) {
 return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
+}
+
+if (db) {
+  try {
+    await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
+      normalizePlayer(player);
+      const touched = trackLastKitchen(player, serverId, interaction.channelId);
+      return { result: null, save: touched || isNew };
+    });
+  } catch (error) {
+    if (error?.code !== "ERR_LOCK_BUSY") console.error("Component profile preparation failed:", error);
+    return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
+  }
 }
 
 if (interaction.isSelectMenu?.() && kind === "garden" && action === "plant_select") {
@@ -16414,30 +16792,37 @@ if (kind === "profile" && action === "specialize_cancel") {
 
 if (kind === "profile" && action === "specialize_confirm") {
   const specId = parts[4] ?? "";
-  const p = ensurePlayer(serverId, userId);
-  markSpecializationShopLevelSeen(p, specializationsContent);
   const now = nowTs();
-  const specializationsAvailable = getSpecializationAlert(p);
   const spec = getSpecializationById(specializationsContent, specId);
   if (!spec) {
     return componentCommit(interaction, { content: "Specialization not found.", ephemeral: true });
   }
 
-  const check = canSelectSpecialization(p, specializationsContent, specId, now);
-  if (!check.ok) {
-    return componentCommit(interaction, { content: check.reason, ephemeral: true });
+  const select = (player) => {
+    normalizePlayer(player);
+    markSpecializationShopLevelSeen(player, specializationsContent);
+    const specializationsAvailable = getSpecializationAlert(player);
+    const check = canSelectSpecialization(player, specializationsContent, specId, now);
+    if (!check.ok) return { result: { reason: check.reason }, save: false };
+    const result = selectSpecialization(player, specializationsContent, specId, now);
+    if (!result.ok) return { result: { reason: result.reason }, save: false };
+    applyDecorSetForSpecialization(player, specId);
+    return { result: { player, specializationsAvailable, specialization: result.specialization } };
+  };
+  let selected;
+  try {
+    selected = db
+      ? await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, select)
+      : select(newPlayerProfile(userId)).result;
+  } catch (error) {
+    if (error?.code !== "ERR_LOCK_BUSY") console.error("Specialization change failed:", error);
+    return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
   }
-
-  const result = selectSpecialization(p, specializationsContent, specId, now);
-  if (!result.ok) {
-    return componentCommit(interaction, { content: result.reason, ephemeral: true });
+  if (selected.reason) {
+    return componentCommit(interaction, { content: selected.reason, ephemeral: true });
   }
-
-  applyDecorSetForSpecialization(p, specId);
-
-  if (db) {
-    upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-  }
+  const { player: p, specializationsAvailable } = selected;
+  const result = { specialization: selected.specialization };
 
   if (isComponentsV2Enabled({ guildId: serverId, userId, player: p })) {
     return componentCommit(interaction, {
@@ -16763,52 +17148,73 @@ if (interaction.isButton?.() && kind === "garden" && action === "compost_add") {
     return componentCommit(interaction, { content: `${getIcon("help")} Select items to compost first.`, ephemeral: true });
   }
 
-  const p = ensurePlayer(serverId, userId);
-  const garden = ensureGardenState(p);
-  if (!p.inv_ingredients) p.inv_ingredients = {};
-  const combinedEffects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
-  const _gardenState = getGardenActionState(p, combinedEffects);
-
+  let p;
+  let garden;
+  let _gardenState;
   let spoiledUsed = {};
   let freshUsed = {};
   let totalUnitsUsed = 0;
+  let bagsMade = 0;
 
-  for (const { source, itemId } of parsedSelections) {
-    if (source === "spoiled") {
-      const spoiledEntries = Object.entries(garden.spoiled || {}).filter(([, qty]) => qty > 0);
-      const availableUnits = spoiledEntries.reduce((sum, [, qty]) => sum + qty, 0);
-      const unitsToUse = Math.min(amountRequested, availableUnits);
-      if (unitsToUse <= 0) continue;
+  try {
+    await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player) => {
+      p = normalizePlayer(player);
+      garden = ensureGardenState(p);
+      if (!p.inv_ingredients) p.inv_ingredients = {};
+      const combinedEffects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
+      _gardenState = getGardenActionState(p, combinedEffects);
 
-      let remainingUse = unitsToUse;
-      for (const [sid, qty] of spoiledEntries) {
-        if (remainingUse <= 0) break;
-        const take = Math.min(qty, remainingUse);
-        garden.spoiled[sid] = Math.max(0, qty - take);
-        if (garden.spoiled[sid] <= 0) delete garden.spoiled[sid];
-        remainingUse -= take;
+      for (const { source, itemId } of parsedSelections) {
+        if (source === "spoiled") {
+          const spoiledEntries = Object.entries(garden.spoiled || {}).filter(([, qty]) => qty > 0);
+          const availableUnits = spoiledEntries.reduce((sum, [, qty]) => sum + qty, 0);
+          const unitsToUse = Math.min(amountRequested, availableUnits);
+          if (unitsToUse <= 0) continue;
+
+          let remainingUse = unitsToUse;
+          for (const [sid, qty] of spoiledEntries) {
+            if (remainingUse <= 0) break;
+            const take = Math.min(qty, remainingUse);
+            garden.spoiled[sid] = Math.max(0, qty - take);
+            if (garden.spoiled[sid] <= 0) delete garden.spoiled[sid];
+            remainingUse -= take;
+          }
+
+          spoiledUsed[SPOILED_STASH_KEY] = (spoiledUsed[SPOILED_STASH_KEY] || 0) + unitsToUse;
+          totalUnitsUsed += unitsToUse;
+          continue;
+        }
+
+        const pool = p.inv_ingredients;
+        const availableUnits = Math.max(0, pool?.[itemId] || 0);
+        if (availableUnits <= 0) continue;
+
+        const unitsToUse = Math.min(amountRequested, availableUnits);
+        if (unitsToUse <= 0) continue;
+
+        pool[itemId] = Math.max(0, availableUnits - unitsToUse);
+        if (pool[itemId] <= 0) delete pool[itemId];
+
+        freshUsed[itemId] = (freshUsed[itemId] || 0) + unitsToUse;
+        totalUnitsUsed += unitsToUse;
       }
 
-      spoiledUsed[SPOILED_STASH_KEY] = (spoiledUsed[SPOILED_STASH_KEY] || 0) + unitsToUse;
-      totalUnitsUsed += unitsToUse;
-      continue;
-    }
+      bagsMade = Math.floor(totalUnitsUsed / COMPOST_PER_BAG);
+      // Nothing was crafted: discard the tentative deductions instead of persisting them.
+      if (bagsMade <= 0) return { result: null, save: false };
 
-    const pool = p.inv_ingredients;
-    const availableUnits = Math.max(0, pool?.[itemId] || 0);
-    if (availableUnits <= 0) continue;
-
-    const unitsToUse = Math.min(amountRequested, availableUnits);
-    if (unitsToUse <= 0) continue;
-
-    pool[itemId] = Math.max(0, availableUnits - unitsToUse);
-    if (pool[itemId] <= 0) delete pool[itemId];
-
-    freshUsed[itemId] = (freshUsed[itemId] || 0) + unitsToUse;
-    totalUnitsUsed += unitsToUse;
+      garden.compost_bags = (garden.compost_bags || 0) + bagsMade;
+      catchUpTakeout(p, {
+        userId, serverId, server: getServer(db, serverId, { fresh: true }) ?? newServerState(serverId)
+      });
+      applyQuestProgress(p, questsContent, userId, { type: "garden_compost", amount: bagsMade }, nowTs());
+      return { result: null };
+    });
+  } catch (error) {
+    if (error?.code !== "ERR_LOCK_BUSY") console.error("Compost crafting failed:", error);
+    return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
   }
 
-  const bagsMade = Math.floor(totalUnitsUsed / COMPOST_PER_BAG);
   if (bagsMade <= 0) {
     compostSelectionCache.delete(messageId);
     return componentCommit(interaction, { content: `${getIcon("warning")} Not enough of the selected items to craft any compost bags.`, ephemeral: true });
@@ -16819,16 +17225,8 @@ if (interaction.isButton?.() && kind === "garden" && action === "compost_add") {
     ? `${getIcon("help")} Not enough of the selected items for the full amount.`
     : null;
 
-  garden.compost_bags = (garden.compost_bags || 0) + bagsMade;
-  if (bagsMade > 0) {
-    applyQuestProgress(p, questsContent, userId, { type: "garden_compost", amount: bagsMade }, nowTs());
-  }
   cached.ts = Date.now();
   compostSelectionCache.set(messageId, cached);
-
-  if (db) {
-    upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-  }
 
   const formatUsage = (label, usedMap) => {
     const entries = Object.entries(usedMap || {}).filter(([, qty]) => qty > 0);
@@ -16979,6 +17377,71 @@ try {
 
 /* ---------------- LEGACY ACTION BUTTONS ---------------- */
 if (kind === "action") {
+  if (action === "update_gift_claim") {
+    if (ownerId !== userId) {
+      return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
+    }
+    const updateId = String(parts[4] ?? "").trim();
+    let claim = null;
+    try {
+      if (db && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(updateId)) {
+        claim = await claimUpdateGift(db, {
+          updateId,
+          serverId,
+          userId,
+          bundle: content,
+          checkItemCapacity: (player, items) => checkUpdateGiftItemCapacity(player, items, {
+            bundle: content,
+            upgradesContent,
+            staffContent
+          })
+        });
+      }
+    } catch (error) {
+      if (error?.code === "ERR_LOCK_BUSY") {
+        return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
+      }
+      console.error("[update-gift] Claim failed:", error?.stack ?? error);
+    }
+    const claimCopy = {
+      claimed: "Your update gift has been claimed!",
+      already_claimed: "This update gift has already been claimed.",
+      unavailable: "This update gift is not available."
+    };
+    return componentCommit(interaction, {
+      content: claimCopy[claim?.status] ?? "We couldn't claim this update gift right now. Please try again later.",
+      ephemeral: true
+    });
+  }
+  if (action === "special_claim") {
+    if (ownerId !== userId) {
+      return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
+    }
+    let outcome = null;
+    try {
+      if (db) {
+        outcome = await claimSpecialRewards(db, {
+          serverId,
+          userId,
+          bundle: content,
+          badges: badgesContent,
+          getEffects: (player) => calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects),
+          onGranted: (player, granted) => enqueuePersistentV2NoticeCards(player, buildSpecialClaimCards(granted, content))
+        });
+      }
+    } catch (error) {
+      if (error?.code !== "ERR_LOCK_BUSY") console.error("[specials] Claim failed:", error?.stack ?? error);
+    }
+    // Refresh the event page first, so its claim button disappears once nothing is left to claim.
+    if (outcome) {
+      try {
+        await runNoodle(interaction, { sub: "event" });
+      } catch (error) {
+        console.error("[specials] Event page refresh failed:", error?.stack ?? error);
+      }
+    }
+    return componentCommit(interaction, { content: buildSpecialClaimMessage(outcome, content), ephemeral: true });
+  }
   if (action === "achievement_claim") {
     if (ownerId !== userId) {
       return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
@@ -16989,12 +17452,7 @@ if (kind === "action") {
     }
     let claim;
     try {
-      claim = await withLock(db, `lock:user:${userId}`, `achievement:${interaction.id}`, 8000, async () => {
-        const player = ensurePlayer(serverId, userId);
-        const result = claimAchievementReward(player, achievementId, achievementsContent);
-        if (result.ok) player.state_rev = upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-        return result;
-      });
+      claim = await claimAchievementWithLock(serverId, userId, achievementId);
     } catch (error) {
       if (error?.code === "ERR_LOCK_BUSY") {
         return componentCommit(interaction, { content: "Please try claiming that reward again in a moment.", ephemeral: true });
@@ -17038,14 +17496,13 @@ if (kind === "action") {
     }
     let toggle;
     try {
-      toggle = await withLock(db, `lock:user:${userId}`, `profile-badge:${interaction.id}`, 8000, async () => {
-        const player = ensurePlayer(serverId, userId);
+      toggle = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player) => {
+        normalizePlayer(player);
         evaluatePlayerAchievements(player, achievementsContent);
         const { eligibleByCategory } = resolveProfileBadgeCatalog(player);
         ensureDisplayedProfileBadges(player, eligibleByCategory);
         const result = toggleDisplayedProfileBadge(player, category, badgeId, eligibleByCategory);
-        if (result.ok) upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-        return result;
+        return { result, save: result.ok };
       });
     } catch (error) {
       if (error?.code === "ERR_LOCK_BUSY") {
@@ -17412,12 +17869,7 @@ if (cid.startsWith("noodle:achievements:claim:")) {
   }
   let claim;
   try {
-    claim = await withLock(db, `lock:user:${userId}`, `achievement:${interaction.id}`, 8000, async () => {
-      const player = ensurePlayer(serverId, userId);
-      const result = claimAchievementReward(player, achievementId, achievementsContent);
-      if (result.ok) upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-      return result;
-    });
+    claim = await claimAchievementWithLock(serverId, userId, achievementId);
   } catch (error) {
     if (error?.code === "ERR_LOCK_BUSY") {
       return componentCommit(interaction, { content: "Please try claiming that reward again in a moment.", ephemeral: true });
@@ -17451,7 +17903,7 @@ if (cid.startsWith("noodle:takeout:menu_select:") || cid.startsWith("noodle:dail
   const s = ensureServer(serverId);
   const settings = buildSettingsMap(settingsCatalog, s.settings);
   syncServerSeasonFromSettings(s, settings);
-  const availableRecipeIds = filterRecipeIdsByActiveSeasonEvent(getValidAvailableRecipeIds(p), s);
+  const availableRecipeIds = getMenuRecipeIds(p, s);
   const menuLimits = getTakeoutMenuLimits(availableRecipeIds.length);
   const currentDraftSelection = readTakeoutMenuDraftSelection({
     serverId,
@@ -17942,14 +18394,22 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
       }
     }
 
-    const p = ensurePlayer(serverId, userId);
-    const specializationsAvailable = getSpecializationAlert(p);
-    if (!p.profile) p.profile = { shop_name: "My Noodle Shop", tagline: PROFILE_DEFAULT_TAGLINE };
-    p.profile.shop_name = trimmed;
-
-    if (db) {
-      upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+    const rename = (player) => {
+      normalizePlayer(player);
+      if (!player.profile) player.profile = { shop_name: "My Noodle Shop", tagline: PROFILE_DEFAULT_TAGLINE };
+      player.profile.shop_name = trimmed;
+      return { result: player };
+    };
+    let p;
+    try {
+      p = db
+        ? await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, rename)
+        : rename(newPlayerProfile(userId)).result;
+    } catch (error) {
+      if (error?.code !== "ERR_LOCK_BUSY") console.error("Shop name update failed:", error);
+      return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
     }
+    const specializationsAvailable = getSpecializationAlert(p);
 
     const embed = buildMenuEmbed({
       title: `${getIcon("status_complete")} Shop Name Updated`,
@@ -18007,14 +18467,22 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
       }
     }
 
-    const p = ensurePlayer(serverId, userId);
-    const specializationsAvailable = getSpecializationAlert(p);
-    if (!p.profile) p.profile = { shop_name: "My Noodle Shop", tagline: PROFILE_DEFAULT_TAGLINE };
-    p.profile.tagline = trimmed;
-
-    if (db) {
-      upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+    const rename = (player) => {
+      normalizePlayer(player);
+      if (!player.profile) player.profile = { shop_name: "My Noodle Shop", tagline: PROFILE_DEFAULT_TAGLINE };
+      player.profile.tagline = trimmed;
+      return { result: player };
+    };
+    let p;
+    try {
+      p = db
+        ? await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, rename)
+        : rename(newPlayerProfile(userId)).result;
+    } catch (error) {
+      if (error?.code !== "ERR_LOCK_BUSY") console.error("Tagline update failed:", error);
+      return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
     }
+    const specializationsAvailable = getSpecializationAlert(p);
 
     const embed = buildMenuEmbed({
       title: `${getIcon("status_complete")} Tagline Updated`,
@@ -18311,195 +18779,220 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
       const cached = db ? getIdempotentResult(db, idemKey) : null;
       if (cached) return componentCommit(interaction, cached);
 
-      const ownerLock = `discord:${interaction.id}`;
+      if (!interaction.id) throw new Error("Multi-buy interaction ID is required.");
+      const ownerLock = `discord:${interaction.id}:${randomUUID()}`;
 
-      const lockedPayload = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, async () => {
-        let s = ensureServer(serverId);
-        let p2 = ensurePlayer(serverId, userId);
-        if (!p2.market_stock) p2.market_stock = {};
-        const unlimitedMarketStock = hasUnlimitedMarketStock(p2, nowTs());
+      const lockedPayload = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, () => {
+        const transaction = db.transaction(() => {
+          const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+            .get(`lock:user:${userId}`, ownerLock, nowTs());
+          if (!held) throw new Error("Multi-buy profile lock expired before persistence.");
+          const prior = db.prepare(`SELECT result_json FROM quest_producer_actions
+            WHERE server_id=? AND user_id=? AND interaction_id=? AND action=? AND step=''`)
+            .get(serverId, userId, interaction.id, action);
+          if (prior) return JSON.parse(prior.result_json);
+          const s = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
+          const p2 = normalizePlayer(getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId));
+          const currentSettings = buildSettingsMap(settingsCatalog, s.settings);
+          syncServerSeasonFromSettings(s, currentSettings);
+          rollMarket({ serverId, content, serverState: s, eventEffects: getActiveEventEffects(eventsContent, s) });
+          if (!p2.market_stock) p2.market_stock = {};
+          const unlimitedMarketStock = hasUnlimitedMarketStock(p2, nowTs());
 
-        const combinedEffects = calculateCombinedEffects(p2, upgradesContent, staffContent, calculateStaffEffects);
-        const perTypeCap = getIngredientCapacitiesByType(p2, combinedEffects);
-        const countsByType = getIngredientCountsByType(p2);
-        const remainingByType = {
-          broth: Math.max(0, (perTypeCap.broth ?? 0) - (countsByType.broth ?? 0)),
-          noodles: Math.max(0, (perTypeCap.noodles ?? 0) - (countsByType.noodles ?? 0)),
-          spice: Math.max(0, (perTypeCap.spice ?? 0) - (countsByType.spice ?? 0)),
-          topping: Math.max(0, (perTypeCap.topping ?? 0) - (countsByType.topping ?? 0)),
-          protein: Math.max(0, (perTypeCap.protein ?? 0) - (countsByType.protein ?? 0))
-        };
+          const combinedEffects = calculateCombinedEffects(p2, upgradesContent, staffContent, calculateStaffEffects);
+          const perTypeCap = getIngredientCapacitiesByType(p2, combinedEffects);
+          const countsByType = getIngredientCountsByType(p2);
+          const remainingByType = {
+            broth: Math.max(0, (perTypeCap.broth ?? 0) - (countsByType.broth ?? 0)),
+            noodles: Math.max(0, (perTypeCap.noodles ?? 0) - (countsByType.noodles ?? 0)),
+            spice: Math.max(0, (perTypeCap.spice ?? 0) - (countsByType.spice ?? 0)),
+            topping: Math.max(0, (perTypeCap.topping ?? 0) - (countsByType.topping ?? 0)),
+            protein: Math.max(0, (perTypeCap.protein ?? 0) - (countsByType.protein ?? 0))
+          };
 
-        const want = {};
-        if (mode === "buyneed") {
-          const { shoppingShortages } = computeMarketShoppingShortages(p2, s);
-          const shortById = new Map(shoppingShortages.map((row) => [row.id, row.short]));
-          for (const id3 of selectedIds) {
-            const neededShort = Math.max(0, Math.floor(Number(shortById.get(id3) || 0) || 0));
-            want[id3] = neededShort;
-          }
-        } else {
-          for (const id3 of selectedIds) want[id3] = qtyEach;
-        }
-
-        let totalCost = 0;
-        const buyLines = [];
-        let capacityReduced = false;
-
-        for (const [id3, qty3] of Object.entries(want)) {
-          if (!MARKET_ITEM_IDS.includes(id3)) {
-            const friendly = displayItemName(id3);
-            return { content: `${friendly} isn’t a market item.`, ephemeral: true };
-          }
-
-          const it = content.items?.[id3];
-          if (!it) {
-            const friendly = displayItemName(id3);
-            return { content: `Unknown item: ${friendly}.`, ephemeral: true };
+          const want = {};
+          if (mode === "buyneed") {
+            const { shoppingShortages } = computeMarketShoppingShortages(p2, s);
+            const shortById = new Map(shoppingShortages.map((row) => [row.id, row.short]));
+            for (const id3 of selectedIds) {
+              const neededShort = Math.max(0, Math.floor(Number(shortById.get(id3) || 0) || 0));
+              want[id3] = neededShort;
+            }
+          } else {
+            for (const id3 of selectedIds) want[id3] = qtyEach;
           }
 
-          const basePrice = s.market_prices?.[id3] ?? it.base_price;
-          const price = applyMarketDiscount(basePrice, combinedEffects, getPityDiscount(p2, id3));
-          const stock = p2.market_stock?.[id3] ?? 0;
-          const type = normalizeIngredientType(id3);
-          const remaining = remainingByType[type] ?? 0;
-          const capacity = checkIngredientCapacity(p2, id3, 0);
-          const stackRemaining = Math.max(0, (capacity.maxCapacity ?? 0) - (capacity.currentQty ?? 0));
-          const requestedQty = Math.max(0, Math.floor(Number(qty3 || 0) || 0));
-          if (requestedQty <= 0) continue;
+          let totalCost = 0;
+          const buyLines = [];
+          let capacityReduced = false;
 
-          const qtyToBuy = Math.min(requestedQty, remaining, stackRemaining);
+          for (const [id3, qty3] of Object.entries(want)) {
+            if (!MARKET_ITEM_IDS.includes(id3)) {
+              const friendly = displayItemName(id3);
+              return { content: `${friendly} isn’t a market item.`, ephemeral: true };
+            }
 
-          if (qtyToBuy <= 0) {
-            capacityReduced = true;
-            continue;
+            const it = content.items?.[id3];
+            if (!it) {
+              const friendly = displayItemName(id3);
+              return { content: `Unknown item: ${friendly}.`, ephemeral: true };
+            }
+
+            const basePrice = s.market_prices?.[id3] ?? it.base_price;
+            const price = applyMarketDiscount(basePrice, combinedEffects, getPityDiscount(p2, id3));
+            const stock = p2.market_stock?.[id3] ?? 0;
+            const type = normalizeIngredientType(id3);
+            const remaining = remainingByType[type] ?? 0;
+            const capacity = checkIngredientCapacity(p2, id3, 0);
+            const stackRemaining = Math.max(0, (capacity.maxCapacity ?? 0) - (capacity.currentQty ?? 0));
+            const requestedQty = Math.max(0, Math.floor(Number(qty3 || 0) || 0));
+            if (requestedQty <= 0) continue;
+
+            const qtyToBuy = Math.min(requestedQty, remaining, stackRemaining);
+
+            if (qtyToBuy <= 0) {
+              capacityReduced = true;
+              continue;
+            }
+
+            if (!unlimitedMarketStock && stock < qtyToBuy) {
+              const friendly = displayItemName(id3);
+              return {
+                content: `Only ${stock} in stock today for **${friendly}**.`,
+                ephemeral: true
+              };
+            }
+
+            if (qtyToBuy < requestedQty) capacityReduced = true;
+
+            totalCost += price * qtyToBuy;
+            buyLines.push({ id: id3, qty: qtyToBuy, name: it.name, price });
+            remainingByType[type] = remaining - qtyToBuy;
           }
 
-          if (!unlimitedMarketStock && stock < qtyToBuy) {
-            const friendly = displayItemName(id3);
+          if (!buyLines.length) {
             return {
-              content: `Only ${stock} in stock today for **${friendly}**.`,
+              content: mode === "buyneed"
+                ? `${getIcon("help")} No purchasable shopping shortages found for the selected items right now.`
+                : `${getIcon("pantry")} Your pantry is full. Upgrade storage or use ingredients to make room.`,
               ephemeral: true
             };
           }
 
-          if (qtyToBuy < requestedQty) capacityReduced = true;
-
-          totalCost += price * qtyToBuy;
-          buyLines.push({ id: id3, qty: qtyToBuy, name: it.name, price });
-          remainingByType[type] = remaining - qtyToBuy;
-        }
-
-        if (!buyLines.length) {
-          return {
-            content: mode === "buyneed"
-              ? `${getIcon("help")} No purchasable shopping shortages found for the selected items right now.`
-              : `${getIcon("pantry")} Your pantry is full. Upgrade storage or use ingredients to make room.`,
-            ephemeral: true
-          };
-        }
-
-        if ((p2.coins ?? 0) < totalCost) {
-          return { content: `Not enough coins. Total is **${totalCost}c**.`, ephemeral: true };
-        }
-
-        // Check inventory capacity before purchase
-        const purchaseItems = {};
-        for (const x of buyLines) {
-          purchaseItems[x.id] = x.qty;
-        }
-        
-        const inventoryResult = addIngredientsToInventory(p2, purchaseItems, "block");
-        
-        if (!inventoryResult.success) {
-          const blockedItems = Object.entries(inventoryResult.blocked)
-            .map(([id, qty]) => `${qty}× ${displayItemName(id)}`)
-            .join(", ");
-          return { 
-            content: `${getIcon("warning")} **Pantry Full!** Cannot store: ${blockedItems}\nUpgrade your Pantry to increase capacity.`,
-            ephemeral: true
-          };
-        }
-
-        // Apply purchase
-        p2.coins -= totalCost;
-        p2.lifetime ??= {};
-        p2.lifetime.market_transactions = (Number(p2.lifetime.market_transactions) || 0) + 1;
-
-        for (const x of buyLines) {
-          if (!unlimitedMarketStock) {
-            p2.market_stock[x.id] = (p2.market_stock[x.id] ?? 0) - x.qty;
+          if ((p2.coins ?? 0) < totalCost) {
+            return { content: `Not enough coins. Total is **${totalCost}c**.`, ephemeral: true };
           }
-        }
 
-        const totalBought = buyLines.reduce((sum, entry) => sum + entry.qty, 0);
-        if (totalBought > 0) {
-          applyQuestProgress(p2, questsContent, userId, { type: "buy", amount: totalBought }, nowTs());
-        }
-
-        advanceTutorial(p2, "buy");
-
-        // Persist
-        if (db) {
-          upsertPlayer(db, serverId, userId, p2, null, p2.schema_version);
-          upsertServer(db, serverId, s, null);
-        }
-
-        const pretty = buyLines.map((x) => `• **${x.qty}×** ${x.name} (${x.price}c ea)`).join("\n");
-
-        const buyEmbed = buildMenuEmbed({
-          title: `${getIcon("cart")} Purchase Complete`,
-          description: `Bought:\n${pretty}\n\nTotal: **${totalCost}c**.${capacityReduced ? `\n${getIcon("pantry")} Pantry capacity limited this purchase.` : ""}${unlimitedMarketStock ? `\n${getHouse247Label()} active: stock limit bypassed.` : ""}${tutorialSuffix(p2)}`,
-          user: interaction.member ?? interaction.user
-        });
-        buyEmbed.setFooter({
-          text: `Coins: ${p2.coins || 0}c\n${ownerFooterText(interaction.member ?? interaction.user)}`
-        });
-
-        const showTutorialForageRowAfterMultiBuyPurchase = resolveTutorialGateValue({
-          player: p2,
-          gate: "showTutorialForageRowAfterMultiBuyPurchase",
-          fallbackValue: false
-        });
-        const tutorialActive = Boolean(p2.tutorial?.active && getCurrentTutorialStep(p2));
-
-        let components;
-        if (tutorialActive) {
-          const questsAvailable = hasDailyRewardAvailable(p2, nowTs()) || hasClaimableQuests(p2);
-          components = showTutorialForageRowAfterMultiBuyPurchase
-            ? [noodleTutorialForageRow(userId)]
-            : [noodleMainMenuRow(userId), noodleSecondaryMenuRow(userId, { questsAvailable })];
-        } else {
-          const { hasActiveOrders } = computeMarketShoppingShortages(p2, s);
-          const { btnRow } = buildMultiBuyButtonsRow(interaction.user.id, selectedIds, sourceMessageId, {
-            limitToBuy1: false,
-            showBuyNeeded: hasActiveOrders
-          });
-          const sellRow = new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-              .setCustomId(`noodle:nav:sell:${interaction.user.id}`)
-              .setLabel("Sell Items").setEmoji(getButtonEmoji("coins"))
-              .setStyle(ButtonStyle.Secondary),
-            new ButtonBuilder()
-              .setCustomId(`noodle:nav:profile:${interaction.user.id}`)
-              .setLabel("Back")
-              .setStyle(ButtonStyle.Secondary)
-          );
-          components = [btnRow, sellRow];
-        }
-
-        const replyObj = {
-          content: " ",
-          mainComponents: legacyEmbedsToV2TextComponentsForLegacy([buyEmbed]), notices: [],
-          components,
-          targetMessageId: interaction.message?.id ?? sourceMessageId ?? null
-        };
-
-        if (db) {
-          putIdempotentResult(db, { key: idemKey, userId, action, ttlSeconds: 900, result: replyObj });
-        }
+          // Check inventory capacity before purchase
+          const purchaseItems = {};
+          for (const x of buyLines) {
+            purchaseItems[x.id] = x.qty;
+          }
         
-        return replyObj;
+          const inventoryResult = addIngredientsToInventory(p2, purchaseItems, "block");
+        
+          if (!inventoryResult.success) {
+            const blockedItems = Object.entries(inventoryResult.blocked)
+              .map(([id, qty]) => `${qty}× ${displayItemName(id)}`)
+              .join(", ");
+            return {
+              content: `${getIcon("warning")} **Pantry Full!** Cannot store: ${blockedItems}\nUpgrade your Pantry to increase capacity.`,
+              ephemeral: true
+            };
+          }
+
+          // Apply purchase
+          recordSpecialPurchase(p2, getLiveSpecial(specialsSchedule, nowTs()), inventoryResult.added);
+          p2.coins -= totalCost;
+          p2.lifetime ??= {};
+          p2.lifetime.market_transactions = (Number(p2.lifetime.market_transactions) || 0) + 1;
+
+          for (const x of buyLines) {
+            if (!unlimitedMarketStock) {
+              p2.market_stock[x.id] = (p2.market_stock[x.id] ?? 0) - x.qty;
+            }
+          }
+
+          const totalBought = buyLines.reduce((sum, entry) => sum + entry.qty, 0);
+          if (totalBought > 0) {
+            catchUpTakeout(p2, { userId, serverId, server: s });
+            applyQuestProgress(p2, questsContent, userId, { type: "buy", amount: totalBought }, nowTs(),
+              buildQuestOptions(s.season, s.active_event_id));
+          }
+
+          advanceTutorial(p2, "buy");
+
+          // Persist
+          if (db) {
+            upsertPlayer(db, serverId, userId, p2, null, p2.schema_version);
+            upsertServer(db, serverId, s, null);
+          }
+
+          const pretty = buyLines.map((x) => `• **${x.qty}×** ${x.name} (${x.price}c ea)`).join("\n");
+
+          const buyEmbed = buildMenuEmbed({
+            title: `${getIcon("cart")} Purchase Complete`,
+            description: `Bought:\n${pretty}\n\nTotal: **${totalCost}c**.${capacityReduced ? `\n${getIcon("pantry")} Pantry capacity limited this purchase.` : ""}${unlimitedMarketStock ? `\n${getHouse247Label()} active: stock limit bypassed.` : ""}${tutorialSuffix(p2)}`,
+            user: interaction.member ?? interaction.user
+          });
+          buyEmbed.setFooter({
+            text: `Coins: ${p2.coins || 0}c\n${ownerFooterText(interaction.member ?? interaction.user)}`
+          });
+
+          const showTutorialForageRowAfterMultiBuyPurchase = resolveTutorialGateValue({
+            player: p2,
+            gate: "showTutorialForageRowAfterMultiBuyPurchase",
+            fallbackValue: false
+          });
+          const tutorialActive = Boolean(p2.tutorial?.active && getCurrentTutorialStep(p2));
+
+          let components;
+          if (tutorialActive) {
+            const questsAvailable = hasDailyRewardAvailable(p2, nowTs()) || hasClaimableQuests(p2);
+            components = showTutorialForageRowAfterMultiBuyPurchase
+              ? [noodleTutorialForageRow(userId)]
+              : [noodleMainMenuRow(userId), noodleSecondaryMenuRow(userId, { questsAvailable })];
+          } else {
+            const { hasActiveOrders } = computeMarketShoppingShortages(p2, s);
+            const { btnRow } = buildMultiBuyButtonsRow(interaction.user.id, selectedIds, sourceMessageId, {
+              limitToBuy1: false,
+              showBuyNeeded: hasActiveOrders
+            });
+            const sellRow = new ActionRowBuilder().addComponents(
+              new ButtonBuilder()
+                .setCustomId(`noodle:nav:sell:${interaction.user.id}`)
+                .setLabel("Sell Items").setEmoji(getButtonEmoji("coins"))
+                .setStyle(ButtonStyle.Secondary),
+              new ButtonBuilder()
+                .setCustomId(`noodle:nav:profile:${interaction.user.id}`)
+                .setLabel("Back")
+                .setStyle(ButtonStyle.Secondary)
+            );
+            components = [btnRow, sellRow];
+          }
+
+          const replyObj = {
+            content: " ",
+            mainComponents: legacyEmbedsToV2TextComponentsForLegacy([buyEmbed]), notices: [],
+            components,
+            targetMessageId: interaction.message?.id ?? sourceMessageId ?? null
+          };
+
+          if (db) {
+            putIdempotentResult(db, { key: idemKey, userId, action, ttlSeconds: 900, result: replyObj });
+          }
+          db.prepare(`INSERT INTO quest_producer_actions
+            (server_id,user_id,interaction_id,action,step,result_json,created_at)
+            VALUES (?,?,?,?,'',?,?)`)
+            .run(serverId, userId, interaction.id, action, JSON.stringify(replyObj), nowTs());
+        
+          return replyObj;
+        });
+        try {
+          return transaction.immediate();
+        } finally {
+          invalidatePlayerCache(serverId, userId);
+        }
       });
 
       return componentCommit(interaction, lockedPayload);
@@ -18626,13 +19119,14 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
       const cached = db ? getIdempotentResult(db, idemKey) : null;
       if (cached) return componentCommit(interaction, cached);
 
-      const owner2 = `discord:${interaction.id}`;
       if (!db) {
         return componentCommit(interaction, { content: "Database unavailable in this environment.", ephemeral: true });
       }
-      const lockedPayload = await withLock(db, `lock:user:${userId}`, owner2, 8000, async () => {
-        let s = ensureServer(serverId);
-        let p2 = ensurePlayer(serverId, userId);
+      const lockedPayload = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (current) => {
+        const prior = getIdempotentResult(db, idemKey);
+        if (prior) return { result: prior, save: false };
+        const s = ensureServer(serverId);
+        const p2 = normalizePlayer(current);
         const combinedEffects = calculateCombinedEffects(p2, upgradesContent, staffContent, calculateStaffEffects);
 
         const sellLines = [];
@@ -18661,17 +19155,17 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
         }
 
         if (!sellLines.length) {
-          return {
+          // With nothing sellable left at all, the picker's empty state carries the approved notice.
+          const emptyPicker = buildSellPickerPayload({ userId, p: p2, s });
+          if (emptyPicker.ephemeral === true) return { result: emptyPicker, save: false };
+          return { save: false, result: {
             content: `${getIcon("cancel")} You don't have any of those items to sell.`,
             ephemeral: true
-          };
+          } };
         }
 
         p2.lifetime ??= {};
         p2.lifetime.market_transactions = (Number(p2.lifetime.market_transactions) || 0) + 1;
-        if (db) {
-          upsertPlayer(db, serverId, userId, p2, null, p2.schema_version);
-        }
 
         const pretty = sellLines.map((x) => `• **${x.qty}× ** ${x.name} (${x.price}c ea)`).join("\n");
 
@@ -18694,10 +19188,8 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
           targetMessageId: interaction.message?.id ?? null
         };
 
-        if (db) {
-          putIdempotentResult(db, { key: idemKey, userId, action, ttlSeconds: 900, result: replyObj });
-        }
-        return replyObj;
+        putIdempotentResult(db, { key: idemKey, userId, action, ttlSeconds: 900, result: replyObj });
+        return { result: replyObj };
       });
 
       return componentCommit(interaction, lockedPayload);
@@ -18884,5 +19376,6 @@ export {
   runPrepChefAutoBuy as runPrepChefAutoBuyForTest,
   noodleProfileEditRow as noodleProfileEditRowForTest,
   normalizeComponents as normalizeComponentsForTest,
+  componentCommit as componentCommitForTest,
   isDevAdmin
 };

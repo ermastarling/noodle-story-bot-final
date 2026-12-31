@@ -1,11 +1,12 @@
 import cron from "node-cron";
 import discordPkg from "discord.js";
-import { openDb, getPlayer, getLatestServerIdForUser, upsertPlayer } from "../db/index.js";
+import { openDb, getPlayer, getLatestServerIdForUser } from "../db/index.js";
 import { dayKeyUTC, nowTs } from "../util/time.js";
 import { hasDailyRewardAvailable } from "../game/daily.js";
 import { hasUnlimitedMarketStock } from "../game/subscriptions.js";
 import { getIcon } from "../ui/icons.js";
 import { emitTelemetry, runWithTelemetry } from "../infra/telemetry.js";
+import { mutatePlayerWithLock } from "../infra/playerMutation.js";
 import { buildComponentsV2PayloadWithNoticeCards } from "../ui/componentsV2.js";
 import { sendRawDm } from "../util/rawDm.js";
 
@@ -108,7 +109,7 @@ async function trySendReminderForUser(client, userId, {
   }
 
   const resolvedServerId = preferredServerId || getLatestServerIdForUser(db, userId) || "global";
-  const player = getPlayer(db, resolvedServerId, userId);
+  const player = getPlayer(db, resolvedServerId, userId, { fresh: true });
   if (!player) return { ok: false, reason: "player_missing", serverId: resolvedServerId };
 
   normalizeNotifications(player);
@@ -142,9 +143,6 @@ async function trySendReminderForUser(client, userId, {
 
   try {
     await sendRawDm(client, user.id, payload);
-    player.notifications.last_daily_reminder_day = todayKey;
-    upsertPlayer(db, resolvedServerId, userId, player, null, player.schema_version ?? 1);
-    return { ok: true, reason: "sent", serverId: resolvedServerId };
   } catch (error) {
     emitTelemetry("hard_failure_dm_send", {
       route: "jobs:daily_reward_reminder",
@@ -155,6 +153,27 @@ async function trySendReminderForUser(client, userId, {
       errorMessage: String(error?.message ?? error ?? "unknown_error")
     });
     return { ok: false, reason: "send_failed", serverId: resolvedServerId };
+  }
+
+  try {
+    await mutatePlayerWithLock(db, { serverId: resolvedServerId, userId }, (current) => {
+      normalizeNotifications(current);
+      if (!current.notifications.last_daily_reminder_day || current.notifications.last_daily_reminder_day < todayKey) {
+        current.notifications.last_daily_reminder_day = todayKey;
+      }
+      return { result: null };
+    });
+    return { ok: true, reason: "sent", serverId: resolvedServerId };
+  } catch (error) {
+    emitTelemetry("hard_failure_daily_reminder_persist", {
+      route: "jobs:daily_reward_reminder",
+      userId,
+      guildId: lastGuildId || resolvedServerId,
+      errorCode: error?.code ?? null,
+      errorName: error?.name ?? null,
+      errorMessage: String(error?.message ?? error ?? "unknown_error")
+    });
+    return { ok: false, reason: "sent_state_unconfirmed", serverId: resolvedServerId };
   }
 }
 
@@ -230,7 +249,7 @@ async function sendDailyRewardReminders(client, getKnownServerIds) {
         todayKey,
         force: false
       });
-      if (result.reason === "send_failed") sendFailures += 1;
+      if (result.reason === "send_failed" || result.reason === "sent_state_unconfirmed") sendFailures += 1;
     }
     return sendFailures === 0;
   } finally {

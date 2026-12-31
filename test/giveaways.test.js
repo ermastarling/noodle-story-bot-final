@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import { loadGiveawaysContent } from "../src/content/index.js";
+import { getPlayer, upsertPlayer, withPlayerCache } from "../src/db/index.js";
+import { newPlayerProfile } from "../src/game/player.js";
+import { withLock } from "../src/infra/locks.js";
 import {
   chooseWeeklyContestCount,
   chooseWeeklyPrizes,
@@ -20,6 +23,7 @@ import {
   completeValorFulfillmentConfirmation,
   markValorFulfillmentConfirmationUnknown,
   buildGiveawayCanaryPreview,
+  grantInGamePrize,
   resolveWeeklyGiveawaySettings
 } from "../src/jobs/weeklyGiveaways.js";
 
@@ -59,6 +63,59 @@ test("Editable giveaway prizes obey approved value ranges and contest tiers", ()
 
 test("Giveaway content is a tracked, parseable player-facing prize configuration", () => {
   assert.equal(typeof JSON.parse(fs.readFileSync(new URL("../content/giveaways.json", import.meta.url))).version, "number");
+});
+
+test("Giveaway prizes commit once without overwriting newer cached profiles", async () => {
+  const db = new Database(":memory:");
+  db.exec(fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8"));
+  const guildId = "giveaway-coordination-guild";
+  const userId = "giveaway-coordination-user";
+  const giveaway = {
+    giveaway_id: "giveaway-coordination", guild_id: guildId, winner_user_id: userId,
+    prize_json: JSON.stringify({ type: "coins", amount: 5000 })
+  };
+  try {
+    const player = newPlayerProfile(userId);
+    upsertPlayer(db, guildId, userId, player, null, player.schema_version);
+    db.prepare(`INSERT INTO weekly_giveaways
+      (giveaway_id,guild_id,channel_id,week_key,contest_number,prize_json,closes_at,status,award_status,winner_user_id,created_at)
+      VALUES (?,?,'channel','week',1,?,1,'awarding','pending',?,1)`)
+      .run(giveaway.giveaway_id, guildId, giveaway.prize_json, userId);
+    await withPlayerCache(async () => {
+      const stale = getPlayer(db, guildId, userId);
+      const fresh = getPlayer(db, guildId, userId, { fresh: true });
+      fresh.coins += 987;
+      upsertPlayer(db, guildId, userId, fresh, null, fresh.schema_version);
+      await withLock(db, `lock:user:${userId}`, "test-holder", 8000, async () => {
+        await assert.rejects(grantInGamePrize(db, giveaway), { code: "ERR_LOCK_BUSY" });
+      });
+      db.exec(`CREATE TRIGGER fail_giveaway_award BEFORE UPDATE OF award_status ON weekly_giveaways
+        BEGIN SELECT RAISE(ABORT, 'injected award failure'); END`);
+      try {
+        await assert.rejects(grantInGamePrize(db, giveaway), /injected award failure/);
+        assert.equal(getPlayer(db, guildId, userId, { fresh: true }).coins, fresh.coins);
+        assert.notEqual(stale.coins, fresh.coins);
+        assert.equal(db.prepare("SELECT award_status FROM weekly_giveaways WHERE giveaway_id=?").get(giveaway.giveaway_id).award_status, "pending");
+      } finally {
+        db.exec("DROP TRIGGER fail_giveaway_award");
+      }
+      db.exec(`CREATE TRIGGER ignore_giveaway_award BEFORE UPDATE OF award_status ON weekly_giveaways
+        BEGIN SELECT RAISE(IGNORE); END`);
+      try {
+        await assert.rejects(grantInGamePrize(db, giveaway), /status changed/);
+        assert.equal(getPlayer(db, guildId, userId, { fresh: true }).coins, fresh.coins);
+      } finally {
+        db.exec("DROP TRIGGER ignore_giveaway_award");
+      }
+      await Promise.allSettled([grantInGamePrize(db, giveaway), grantInGamePrize(db, giveaway)]);
+      assert.equal(getPlayer(db, guildId, userId).coins, fresh.coins + 5000);
+      assert.equal(db.prepare("SELECT award_status FROM weekly_giveaways WHERE giveaway_id=?").get(giveaway.giveaway_id).award_status, "granted");
+      await grantInGamePrize(db, giveaway);
+      assert.equal(getPlayer(db, guildId, userId, { fresh: true }).coins, fresh.coins + 5000);
+    });
+  } finally {
+    db.close();
+  }
 });
 
 test("Giveaway notices use the giveaway banner and confirm every granted in-game prize", () => {

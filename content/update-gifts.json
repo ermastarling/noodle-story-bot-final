@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "gifts": [
+    {
+      "update_id": "v0-7-1",
+      "reward": {
+        "coins": 5000,
+        "sxp": 1500,
+        "rep": 250,
+        "items": {},
+        "recipes": []
+      }
+    }
+  ]
+}

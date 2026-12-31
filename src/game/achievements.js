@@ -127,6 +127,16 @@ export function hasClaimableAchievementRewards(player, content = null) {
     (!currentIds || currentIds.has(achievementId)) && !claimed.has(achievementId));
 }
 
+export function hasCoinAchievementRecovery(player, content) {
+  const claimed = new Set(Array.isArray(player?.achievements?.claimed_ids) ? player.achievements.claimed_ids : []);
+  const unlocked = player?.achievements?.unlocked ?? {};
+  return (content?.achievements ?? []).some((achievement) => (
+    achievement.reward?.coins > 0
+    && !claimed.has(achievement.achievement_id)
+    && (unlocked[achievement.achievement_id] || (achievement.criteria && matchesCriteria(player, achievement.criteria)))
+  ));
+}
+
 export function getAchievementPage(achievements, requestedPage, pageSize = ACHIEVEMENTS_PER_PAGE) {
   const entries = Array.isArray(achievements) ? achievements : [];
   const safePageSize = Math.max(1, Math.floor(Number(pageSize) || ACHIEVEMENTS_PER_PAGE));
