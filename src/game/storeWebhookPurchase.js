@@ -1,4 +1,4 @@
-import { recordStorePurchaseEvent } from "../db/index.js";
+import { hasStorePurchaseEvent, recordStorePurchaseEvent } from "../db/index.js";
 import { getIdempotentResult, putIdempotentResult } from "../infra/idempotency.js";
 import { mutatePlayerWithLock } from "../infra/playerMutation.js";
 import { grantStoreBundle } from "./storeBundles.js";
@@ -13,7 +13,9 @@ export async function grantWebhookPurchase(db, {
   if (!purchaseId || !eventSource || !externalEventId) throw new Error("Missing store purchase identity.");
 
   return mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player) => {
-    if (idempotencyKey && getIdempotentResult(db, idempotencyKey)) {
+    // The purchase record is permanent; the idempotency entry is optional and expires.
+    if (hasStorePurchaseEvent(db, { source: eventSource, externalEventId })
+      || (idempotencyKey && getIdempotentResult(db, idempotencyKey))) {
       return { result: { duplicate: true }, save: false };
     }
 
@@ -31,7 +33,7 @@ export async function grantWebhookPurchase(db, {
           result: { ok: true, purchaseKind, purchaseId }
         });
       }
-      recordStorePurchaseEvent(db, {
+      const recorded = recordStorePurchaseEvent(db, {
         source: eventSource,
         externalEventId,
         userId,
@@ -40,6 +42,7 @@ export async function grantWebhookPurchase(db, {
         status: "granted",
         purchasedAt: Date.now()
       });
+      if (!recorded) throw new Error("Store purchase could not be recorded.");
     }
     return { result: { duplicate: false, grant, purchaseId, purchaseKind }, save: grant.ok };
   });

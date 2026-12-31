@@ -54,3 +54,35 @@ test("store webhook grants, dedupe and purchase records commit together", async 
     db.close();
   }
 });
+
+test("a store purchase is granted once without an idempotency key or after the key expires", async () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8"));
+    const serverId = "store-webhook-guild";
+    const userId = "store-webhook-retry";
+    const player = newPlayerProfile(userId);
+    upsertPlayer(db, serverId, userId, player, null, player.schema_version);
+    const coins = () => getPlayer(db, serverId, userId, { fresh: true }).coins - player.coins;
+    const purchase = (externalEventId, idempotencyKey) => grantWebhookPurchase(db, {
+      serverId, userId, coinPackId: "coin_pack_099", specId: null,
+      idempotencyKey, idempotencyAction: "stripe_checkout", eventSource: "stripe_checkout", externalEventId
+    });
+
+    assert.equal((await purchase("stripe:raw:fingerprint", null)).duplicate, false);
+    assert.equal((await purchase("stripe:raw:fingerprint", null)).duplicate, true);
+    assert.equal(coins(), 10000);
+
+    assert.equal((await purchase("stripe:session", "stripe_session:session")).duplicate, false);
+    db.prepare("UPDATE idempotency SET expires_at=1").run();
+    assert.equal((await purchase("stripe:session", "stripe_session:session")).duplicate, true);
+    assert.equal(coins(), 20000);
+
+    // Buying the same pack again is a different purchase and is still granted.
+    assert.equal((await purchase("stripe:second-session", "stripe_session:second-session")).duplicate, false);
+    assert.equal(coins(), 30000);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM store_purchase_events").get().count, 3);
+  } finally {
+    db.close();
+  }
+});

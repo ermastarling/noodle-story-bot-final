@@ -709,6 +709,13 @@ export function recordStorePurchaseEvent(
   return Number(res?.changes ?? 0) > 0;
 }
 
+export function hasStorePurchaseEvent(db, { source, externalEventId }) {
+  return Boolean(measureDbRead(() => prepareCached(
+    db,
+    "SELECT 1 FROM store_purchase_events WHERE source=? AND external_event_id=?"
+  ).get(String(source), String(externalEventId))));
+}
+
 export function getAllTimeStorePurchaseCount(db, purchaseId) {
   if (!db || !purchaseId) return 0;
   const row = measureDbRead(() => prepareCached(

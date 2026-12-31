@@ -1552,6 +1552,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Fixed the third #270 review finding: repeated store purchases
+  - Date: 2026-12-31
+  - File(s): `src/game/storeWebhookPurchase.js`, `src/db/index.js`, `test/store-webhook-purchase.test.js`, this plan
+  - Change: A Stripe or Discord purchase checks its permanent record in `store_purchase_events` inside the grant transaction, in addition to the 30-day idempotency entry.
+  - Behavior impact: A repeated webhook for a purchase that was already granted returns `ok` without granting again, however late it arrives and also when it has no session ID. Buying the same pack again has its own ID and is still granted.
+  - Risk and mitigation: Existing rows are safe to rely on, because the previous version wrote them only after the grant was saved.
+  - Verification: On a clean checkout of the branch, 119 test files passed (817/817), with lint, syntax, action pinning and `review:guard`. The new test fails against the previous source. The workspace database checksum was unchanged.
+
 - [x] Fixed the second round of #270 review findings
   - Date: 2026-12-31
   - File(s): `src/commands/noodle.js`, `src/ui/sceneStateV2.js`, `src/ui/cookFlowV2.js`, `src/jobs/dbMaintenance.js`, `docs/ENVIRONMENT.md`, `test/locked-handler-fresh-state.test.js` (new), `test/db-maintenance.test.js`, this plan
