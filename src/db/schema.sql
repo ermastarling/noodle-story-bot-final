@@ -501,3 +501,52 @@ CREATE TABLE IF NOT EXISTS recipe_scrolls (
 
 CREATE INDEX IF NOT EXISTS idx_recipe_clues_recipe ON recipe_clues(recipe_id);
 CREATE INDEX IF NOT EXISTS idx_recipe_scrolls_recipe ON recipe_scrolls(recipe_id);
+
+-- Noodle Story Specials. Scores are saved with the serve that earned them; results are frozen once
+-- after the event closes; a claim row stays incomplete while bundle items are waiting for pantry room.
+
+CREATE TABLE IF NOT EXISTS special_instances (
+  instance_id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL,
+  starts_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL,
+  config_json TEXT NOT NULL,
+  finalized_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS special_scores (
+  instance_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  score INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (instance_id, server_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS special_results (
+  instance_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  score INTEGER NOT NULL,
+  final_rank INTEGER NOT NULL,
+  reward_json TEXT,
+  finalized_at INTEGER NOT NULL,
+  notified_at INTEGER,
+  PRIMARY KEY (instance_id, server_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS special_claims (
+  instance_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  component TEXT NOT NULL,
+  reward_json TEXT NOT NULL,
+  pending_items_json TEXT NOT NULL,
+  claimed_at INTEGER NOT NULL,
+  completed_at INTEGER,
+  PRIMARY KEY (instance_id, server_id, user_id, component)
+);
+
+CREATE INDEX IF NOT EXISTS idx_special_scores_rank ON special_scores(instance_id, score DESC);
+CREATE INDEX IF NOT EXISTS idx_special_scores_user ON special_scores(user_id, server_id);
+CREATE INDEX IF NOT EXISTS idx_special_results_user ON special_results(user_id, server_id);

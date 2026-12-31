@@ -53,6 +53,7 @@ import {
   clearExpiredBlessings
 } from "../game/social.js";
 import { getActiveEvent, withEventRecipes } from "../game/events.js";
+import { takeEndedSpecialResults } from "../game/specialsLedger.js";
 import { resolveEffectiveSeason } from "../game/seasons.js";
 import { buildSettingsMap } from "../settings/resolve.js";
 import { grantEventBadgesForKnownRecipes } from "../game/badges.js";
@@ -68,6 +69,7 @@ import { containsProfanity } from "../util/profanity.js";
 import { normalizeRawContainerPayload } from "../util/rawPayload.js";
 import { theme } from "../ui/theme.js";
 import { getIcon, getButtonEmoji } from "../ui/icons.js";
+import { buildSpecialEndedCard } from "../ui/specialsView.js";
 import {
   buildComponentsV2PayloadWithNoticeCards,
   MESSAGE_FLAG_IS_COMPONENTS_V2
@@ -1367,8 +1369,10 @@ async function prepareSocialPayload(interaction, payload = {}) {
       const noticeState = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
         clearExpiredBlessings(player);
         grantEventBadgesForKnownRecipes(player, content, badgesContent);
+        const ended = takeEndedSpecialResults(db, player, { serverId, userId });
+        for (const entry of ended) queuePersistentV2NoticeCard(player, buildSpecialEndedCard(entry, content));
         const result = resolvePersistentV2NoticeCards(player, resolveSocialMenuKey(interaction));
-        return { result, save: result.changed || isNew };
+        return { result, save: result.changed || ended.length > 0 || isNew };
       });
       if (noticeState.notices.length > 0) {
         sourcePayload = applyPersistentNoticeCards(sourcePayload, noticeState.notices);

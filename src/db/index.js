@@ -6,6 +6,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { nowTs } from "../util/time.js";
 import { ORDER_ACCEPT_CAP_HOUSE_247 } from "../game/subscriptions.js";
+import { capSpecialStock } from "../game/specials.js";
 import { recordDbRead, recordDbWrite } from "../infra/perfMetrics.js";
 import { ensureRuntimeSchemaColumns } from "./migrations.js";
 
@@ -565,6 +566,8 @@ function prunePlayerBeforePersist(player) {
       }
     }
   }
+
+  capSpecialStock(player);
 
   // Drop undefined fields to shrink JSON; keeps nulls intact for semantics.
   const stripUndefined = (obj) => {

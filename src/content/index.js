@@ -109,6 +109,11 @@ export function loadEventsContent() {
   return JSON.parse(fs.readFileSync(p, "utf-8"));
 }
 
+export function loadSpecialsContent() {
+  const p = path.join(__dirname, "..", "..", "content", "specials.json");
+  return JSON.parse(fs.readFileSync(p, "utf-8"));
+}
+
 let newsContentCache = null;
 
 export function loadNewsContent() {

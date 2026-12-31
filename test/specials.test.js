@@ -1,0 +1,263 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { loadBadgesContent, loadContentBundle, loadSpecialsContent } from "../src/content/index.js";
+import { STARTER_PROFILE } from "../src/constants.js";
+import { MARKET_ITEM_IDS } from "../src/game/market.js";
+import { FISHING_ITEM_IDS } from "../src/game/fishing.js";
+import { limitIngredientsToCapacity } from "../src/game/inventory.js";
+import {
+  allocateSpecialBowls,
+  buildSpecialsSchedule,
+  capSpecialStock,
+  getLiveSpecial,
+  getSpecialBowlCount,
+  getSpecialIngredientCount,
+  getSpecialRecipeIds,
+  getUpcomingSpecials,
+  loadSpecialsSchedule,
+  markSpecialBowls,
+  mergeSpecialBowls,
+  recordSpecialPurchase,
+  takeSpecialBowl,
+  useSpecialIngredient
+} from "../src/game/specials.js";
+import {
+  buildSpecialEndedCard,
+  buildSpecialMilestoneCards,
+  buildSpecialsPage,
+  buildSpecialsSchedulePage,
+  formatRank
+} from "../src/ui/specialsView.js";
+import { buildComponentsV2PayloadWithNoticeCards } from "../src/ui/componentsV2.js";
+
+const bundle = loadContentBundle(1);
+const badges = loadBadgesContent();
+const options = { bundle, marketItemIds: MARKET_ITEM_IDS, badges };
+const schedule = buildSpecialsSchedule(loadSpecialsContent(), options);
+const [first, second] = schedule;
+const DAY = 24 * 60 * 60 * 1000;
+
+test("Moonlit runs for its approved UTC weekend and returns after 56 days", () => {
+  assert.equal(first.startsAt, Date.UTC(2027, 0, 2));
+  assert.equal(first.endsAt, Date.UTC(2027, 0, 4));
+  assert.equal(second.startsAt - first.startsAt, 56 * DAY);
+  assert.equal(getLiveSpecial(schedule, first.startsAt - 1, {}), null);
+  assert.equal(getLiveSpecial(schedule, first.startsAt, {}), first);
+  assert.equal(getLiveSpecial(schedule, first.endsAt - 1, {}), first);
+  assert.equal(getLiveSpecial(schedule, first.endsAt, {}), null);
+  assert.deepEqual(getUpcomingSpecials(schedule, first.startsAt, {}), [second]);
+});
+
+test("NOODLE_SPECIALS_ENABLED=0 stops the schedule", () => {
+  const env = { NOODLE_SPECIALS_ENABLED: "0" };
+  assert.equal(getLiveSpecial(schedule, first.startsAt, env), null);
+  assert.deepEqual(getUpcomingSpecials(schedule, 0, env), []);
+});
+
+test("every occurrence features mixed Market items that a new player can score with", () => {
+  for (const { eligibleItemIds } of schedule) {
+    const categories = new Set(eligibleItemIds.map((itemId) => bundle.items[itemId].category));
+    assert.deepEqual([...categories].sort(), ["broth", "noodles", "spice", "topping"]);
+    assert.deepEqual(getSpecialRecipeIds(eligibleItemIds, STARTER_PROFILE.known_recipes, bundle), ["classic_soy_ramen"]);
+    for (const itemId of eligibleItemIds) {
+      const usable = Object.values(bundle.recipes).filter((recipe) => !recipe.season
+        && recipe.ingredients.some((ingredient) => ingredient.item_id === itemId)
+        && !recipe.ingredients.some((ingredient) => FISHING_ITEM_IDS.includes(ingredient.item_id)));
+      assert.ok(usable.length, `${itemId} needs a year-round recipe without fish`);
+    }
+  }
+  assert.deepEqual(first.eligibleItemIds.filter((itemId) => second.eligibleItemIds.includes(itemId)), []);
+  const withItems = (items) => {
+    const content = loadSpecialsContent();
+    content.instances[0].eligible_item_ids = items;
+    return () => buildSpecialsSchedule(content, options);
+  };
+  assert.throws(withItems(["broth_soy", "broth_beef", "broth_chili", "broth_miso", "broth_shio"]), /three categories/);
+  assert.throws(withItems(["broth_beef", "noodles_ramen", "noodles_udon", "topping_brisket", "spice_chili_oil"]), /starter recipe/);
+  assert.throws(withItems(["broth_pumpkin", "noodles_wheat", "noodles_udon", "topping_brisket", "spice_chili_oil"]), /no year-round recipe/);
+});
+
+test("every event badge icon has a badge, and first place in every Special awards its own", () => {
+  const icons = JSON.parse(fs.readFileSync(new URL("../content/icons.json", import.meta.url), "utf8")).icons.badges;
+  for (const icon of Object.keys(icons).filter((key) => key.startsWith("event_"))) {
+    const badge = badges.badges.find((entry) => entry.badge_id === icon);
+    assert.deepEqual([badge?.icon, badge?.condition], [icon, { type: "event_only" }], icon);
+  }
+  for (const { special } of schedule) assert.equal(special.badge.badge_id, `event_${special.event_id}`);
+  const unknown = loadSpecialsContent();
+  unknown.specials[0].badge_id = "event_missing";
+  assert.throws(() => buildSpecialsSchedule(unknown, options), /Missing Special badge/);
+  const withoutBadge = loadSpecialsContent();
+  delete withoutBadge.rewards.ranks[0].badge;
+  assert.throws(() => buildSpecialsSchedule(withoutBadge, options), /must award the event badge/);
+});
+
+test("bundles hold the approved counts of rare Market items", () => {
+  for (const [name, size] of [["small", 2], ["standard", 4]]) {
+    const items = Object.entries(first.special.bundles[name].items);
+    assert.equal(items.length, size);
+    for (const [itemId, quantity] of items) {
+      assert.equal(quantity, 10);
+      assert.ok(MARKET_ITEM_IDS.includes(itemId));
+      assert.equal(bundle.items[itemId].rarity ?? bundle.items[itemId].tier, "rare");
+    }
+  }
+});
+
+test("invalid content leaves Specials off instead of stopping the bot", (t) => {
+  const broken = loadSpecialsContent();
+  broken.instances[0].eligible_item_ids = ["broth_rich_stock"];
+  assert.throws(() => buildSpecialsSchedule(broken, options), /five distinct Market items/);
+  const error = t.mock.method(console, "error", () => {});
+  assert.deepEqual([...loadSpecialsSchedule(() => broken, options)], []);
+  assert.equal(error.mock.callCount(), 1);
+  const uncovered = loadSpecialsContent();
+  uncovered.specials[0].bundles.small.recipes = [];
+  assert.throws(() => buildSpecialsSchedule(uncovered, options), /no recipe for/);
+  const overlapping = loadSpecialsContent();
+  overlapping.instances[1].starts_at = "2027-01-03T00:00:00.000Z";
+  assert.throws(() => buildSpecialsSchedule(overlapping, options), /overlap/);
+});
+
+test("only purchases during the event count, and event stock is cooked first", () => {
+  const player = { inv_ingredients: { broth_rich_stock: 5 }, inv_bowls: {} };
+  recordSpecialPurchase(player, null, { broth_rich_stock: 5 });
+  assert.equal(player.specials, undefined);
+  player.inv_ingredients.broth_rich_stock += 3;
+  recordSpecialPurchase(player, first, { broth_rich_stock: 3, noodles_thick: 4 });
+  assert.equal(getSpecialIngredientCount(player, first, "broth_rich_stock"), 3);
+  assert.equal(getSpecialIngredientCount(player, first, "noodles_thick"), 0);
+  assert.equal(useSpecialIngredient(player, first, { itemId: "broth_rich_stock", perBowl: 1, need: 2, consume: 2 }), 2);
+  player.inv_ingredients.broth_rich_stock -= 2;
+  assert.equal(getSpecialIngredientCount(player, first, "broth_rich_stock"), 1);
+  assert.equal(useSpecialIngredient(player, first, { itemId: "broth_rich_stock", perBowl: 1, need: 4, consume: 4 }), 1);
+});
+
+test("a saved ingredient still counts for the bowl it was used in", () => {
+  const player = { inv_ingredients: { broth_rich_stock: 1 } };
+  recordSpecialPurchase(player, first, { broth_rich_stock: 1 });
+  assert.equal(useSpecialIngredient(player, first, { itemId: "broth_rich_stock", perBowl: 1, need: 1, consume: 0 }), 1);
+  assert.equal(getSpecialIngredientCount(player, first, "broth_rich_stock"), 1);
+});
+
+test("selling or spoiling removes ordinary stock first and never leaves extra event stock", () => {
+  const player = { inv_ingredients: { broth_rich_stock: 8 }, inv_bowls: { a: { qty: 3, special: { instance_id: first.instanceId, qty: 2 } } } };
+  recordSpecialPurchase(player, first, { broth_rich_stock: 3 });
+  player.inv_ingredients.broth_rich_stock = 4;
+  capSpecialStock(player);
+  assert.equal(getSpecialIngredientCount(player, first, "broth_rich_stock"), 3);
+  player.inv_ingredients.broth_rich_stock = 1;
+  player.inv_bowls.a.qty = 1;
+  capSpecialStock(player);
+  player.inv_ingredients.broth_rich_stock = 9;
+  assert.equal(getSpecialIngredientCount(player, first, "broth_rich_stock"), 1);
+  assert.equal(player.inv_bowls.a.special.qty, 1);
+  player.inv_ingredients = {};
+  capSpecialStock(player);
+  assert.equal(player.specials, undefined);
+});
+
+test("event bowls keep their count through stacking, merging and serving", () => {
+  assert.deepEqual(allocateSpecialBowls({ standard: 2, excellent: 1 }, { portions: 3, quantity: 3 }), { excellent: 1, standard: 2 });
+  assert.deepEqual(allocateSpecialBowls({ standard: 3, excellent: 1 }, { portions: 1, quantity: 2 }), { excellent: 1, standard: 1 });
+  assert.deepEqual(allocateSpecialBowls({ standard: 2 }, { portions: 0, quantity: 2 }), {});
+  const bowl = { qty: 3 };
+  markSpecialBowls(bowl, first, 1);
+  bowl.qty += 1;
+  markSpecialBowls(bowl, first, 1);
+  assert.equal(getSpecialBowlCount(bowl, first), 2);
+  assert.equal(getSpecialBowlCount(bowl, second), 0);
+  const served = Array.from({ length: 4 }, () => {
+    const scored = takeSpecialBowl(bowl, first);
+    bowl.qty -= 1;
+    return scored;
+  });
+  assert.deepEqual(served, [true, true, false, false]);
+  const merged = { qty: 5, special: { instance_id: first.instanceId, qty: 1 } };
+  mergeSpecialBowls(merged, { qty: 2, special: { instance_id: first.instanceId, qty: 2 } });
+  assert.equal(merged.special.qty, 3);
+});
+
+test("a grant is split by both the category and the stack limit", () => {
+  const player = { inv_ingredients: { broth_rich_stock: 40, noodles_hand_pulled: 45 }, upgrades: {} };
+  assert.deepEqual(
+    limitIngredientsToCapacity(player, { broth_fire: 6, broth_floral: 10, noodles_hand_pulled: 10 }, bundle.items, { ingredient_capacity: 20 }),
+    { accepted: { broth_fire: 6, broth_floral: 10, noodles_hand_pulled: 5 }, remaining: { noodles_hand_pulled: 5 } }
+  );
+  assert.deepEqual(
+    limitIngredientsToCapacity(player, { broth_fire: 6, broth_floral: 10 }, bundle.items, {}),
+    { accepted: { broth_fire: 6, broth_floral: 4 }, remaining: { broth_floral: 6 } }
+  );
+});
+
+test("milestone cards appear once, when the score passes each milestone", () => {
+  const cards = (before, after) => buildSpecialMilestoneCards({ live: first, before, after, rewardSummary: "750c" });
+  assert.equal(cards(0, 4).length, 0);
+  const [participation] = cards(4, 6);
+  assert.equal(participation.details[0], "**Moonlit Night Market participation milestone reached!** Your reward is ready to claim: 750c\nOpen `/noodle event` to claim it. Your event progress is currently 6/15.");
+  assert.equal(cards(5, 14).length, 0);
+  assert.match(cards(14, 15)[0].details[0], /You have 15 event points\. Keep going! The next milestone is 30\./);
+  assert.equal(cards(29, 31)[0].details[0], "**Moonlit Night Market progress milestone reached!** You have 31 event points.");
+  assert.equal(cards(0, 16).length, 2);
+  assert.equal(cards(31, 40).length, 0);
+});
+
+test("event pages use the event banner and the approved states", () => {
+  const render = (mainComponents) => JSON.stringify(buildComponentsV2PayloadWithNoticeCards({ mainComponents, notices: [], ownerId: "1" }));
+  const live = render(buildSpecialsPage({ userId: "1", live: first, standing: { score: 6, rank: 2 }, claimableCount: 1, showLeaderboard: true, bundle }));
+  assert.match(live, /scene_banner_event_moonlit_night_market\.png/);
+  assert.match(live, /Ends January 4, 2027 at 00:00 UTC\./);
+  assert.match(live, /Points eligible: Wheat Noodles, Ramen Noodles, Rich Stock, Grilled Chicken, Sesame Oil/);
+  assert.match(live, /You don't have any event ingredients yet\./);
+  const claimButton = (payload) => JSON.parse(payload).components.flatMap((container) => container.components)
+    .flatMap((row) => row.components ?? []).find((entry) => /special_claim/.test(entry.custom_id));
+  assert.deepEqual([claimButton(live).label, claimButton(live).style, claimButton(live).disabled], ["Claim Reward", 3, undefined]);
+  const nothingToClaim = render(buildSpecialsPage({ userId: "1", live: first, standing: { score: 4, rank: 2 }, bundle }));
+  assert.deepEqual([claimButton(nothingToClaim).label, claimButton(nothingToClaim).style, claimButton(nothingToClaim).disabled], ["Claim Reward", 2, true]);
+  const idle = render(buildSpecialsPage({ userId: "1", next: first, bundle }));
+  assert.match(idle, /No Story Special is live right now\.\\nNext up: Moonlit Night Market begins January 2, 2027 at 00:00 UTC\./);
+  assert.equal(claimButton(idle).disabled, true);
+  assert.doesNotMatch(idle, /"label":"Leaderboard"/);
+  assert.match(render(buildSpecialsSchedulePage({ userId: "1" })), /No Story Specials are scheduled yet\. Check back soon!/);
+  assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 112].map(formatRank), ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "112th"]);
+  const card = buildSpecialEndedCard({ eventName: "Moonlit Night Market", scoreName: "points", score: 3, rank: 12, rewards: [] }, bundle);
+  assert.deepEqual(card.details, ["**Moonlit Night Market has ended!**", "You finished 12th with 3 points."]);
+  const cards = JSON.stringify(buildComponentsV2PayloadWithNoticeCards({
+    mainComponents: [{ type: 10, content: "Done" }],
+    notices: [card, ...buildSpecialMilestoneCards({ live: first, before: 4, after: 5, rewardSummary: "750c" })],
+    ownerId: "1"
+  }));
+  assert.equal(cards.match(/scene_banner_event_moonlit_night_market\.png/g)?.length, 2);
+  assert.doesNotMatch(cards, /Market\.png/);
+});
+
+test("the fullest event message stays inside Discord's limits", () => {
+  const recipeNames = Object.values(bundle.recipes).map((recipe) => recipe.name).sort((a, b) => b.length - a.length);
+  const rewards = [first.rewards.participation, ...first.rewards.ranks.slice(0, 2)].map((reward) => ({
+    ...reward, badge: first.special.badge, items: first.special.bundles[reward.bundle]?.items
+  }));
+  const page = buildSpecialsPage({
+    userId: "1".repeat(20), live: first, standing: { score: 12345, rank: 12345 }, claimableCount: 9, showLeaderboard: true,
+    recipeNames, stock: { ingredients: Object.fromEntries(first.eligibleItemIds.map((itemId) => [itemId, 999])), bowls: 999 }, bundle
+  });
+  const navigation = [4, 1].map((count) => ({ type: 1, components: Array.from({ length: count }, (_, index) => ({ type: 2, style: 2, label: "News", custom_id: `nav-${count}-${index}` })) }));
+  const payload = buildComponentsV2PayloadWithNoticeCards({
+    mainComponents: [...page, ...navigation],
+    notices: [
+      buildSpecialEndedCard({ eventName: first.special.name, scoreName: "points", score: 12345, rank: 1, rewards }, bundle),
+      ...buildSpecialMilestoneCards({ live: first, before: 0, after: 16, rewardSummary: "x".repeat(200) })
+    ],
+    ownerId: "1".repeat(20)
+  });
+  const all = [];
+  const visit = (component) => { all.push(component); [...(component.components ?? []), component.accessory].filter(Boolean).forEach(visit); };
+  payload.components.forEach(visit);
+  assert.ok(all.length <= 40, `${all.length} components`);
+  const characters = all.reduce((sum, component) => sum + (component.type === 10 ? component.content.length : 0), 0);
+  assert.ok(characters <= 4000, `${characters} characters`);
+  for (const component of all) {
+    if (component.type === 1) assert.ok(component.components.length <= 5);
+    if (component.type === 2) assert.ok(component.label.length <= 80 && component.custom_id.length <= 100);
+  }
+});

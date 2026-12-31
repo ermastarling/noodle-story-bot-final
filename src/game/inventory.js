@@ -64,6 +64,26 @@ export function canFitIngredients(player, drops, items, effects) {
   return true;
 }
 
+// Splits a grant into what fits now and what does not, using the same two limits.
+export function limitIngredientsToCapacity(player, drops, items, effects) {
+  const counts = getIngredientCountsByType(player, items);
+  const capacities = getIngredientCapacitiesByType(player, effects);
+  const stackCapacity = getIngredientStackCapacity(player);
+  const accepted = {};
+  const remaining = {};
+  for (const [itemId, quantity] of Object.entries(drops)) {
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error("Invalid ingredient quantity");
+    const type = normalizeIngredientType(itemId, items);
+    const stock = Math.max(0, Number(player?.inv_ingredients?.[itemId]) || 0);
+    const room = Math.max(0, Math.floor(Math.min(capacities[type] - counts[type], stackCapacity - stock)));
+    const fits = Math.min(quantity, room);
+    if (fits > 0) accepted[itemId] = fits;
+    if (fits < quantity) remaining[itemId] = quantity - fits;
+    counts[type] += fits;
+  }
+  return { accepted, remaining };
+}
+
 // ========== Capacity Constants ==========
 
 /**
