@@ -17385,7 +17385,10 @@ if (kind === "action") {
         });
       }
     } catch (error) {
-      if (error?.code !== "ERR_LOCK_BUSY") console.error("[update-gift] Claim failed:", error?.stack ?? error);
+      if (error?.code === "ERR_LOCK_BUSY") {
+        return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
+      }
+      console.error("[update-gift] Claim failed:", error?.stack ?? error);
     }
     const claimCopy = {
       claimed: "Your update gift has been claimed!",
