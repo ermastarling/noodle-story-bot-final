@@ -68,7 +68,7 @@ The `v0-7-1` post announces Specials, Courier, counting and settings. Schedule i
 5. [x] **Specials ranking:** one global ranking per event. The community goal stays per server, as its approved copy says "Your server".
 6. [x] **Partial harvests:** a plot counts once for harvest quests. Implemented in 1F: it counts on the harvest that empties it.
 7. [~] **Uncovered reward ingredients:** add recipes. The recipes themselves still need to be drafted and approved. Moonlit is not one of the five affected Specials, so this does not block January 2; Forager's Moon needs it by January 9.
-8. [x] **Rescue wording:** players who know `simple_broth` are told to cook and serve it. Implemented in 1F. Players in rescue cooldown who do not know the recipe still see no prompt, and fail-streak relief stays silent, as before.
+8. [x] **Rescue and Simple Broth:** revised by the maintainer on 2026-12-31: players always have Simple Broth during rescue, and it is not available outside rescue. This replaces the 24-hour rescue cooldown and the separate wording for players who already knew the recipe; every rescued player now sees the approved prompt. Implemented in 1F. Fail-streak relief stays silent, as before.
 
 ## 1. Confirmed Decisions
 
@@ -471,7 +471,7 @@ Shop owners with at least five qualifying actions can claim {community_reward_su
 ### Rescue, sell, and settings copy
 
 - Rescue: `Recovery mode is active, recovery mode is here to get your shop back to profitable! {available_action_prompt}`
-  - Prompt when the player already knows `simple_broth` (direction given 2026-12-31, adapted from the approved prompt): `Use /noodle forage to gather 3 scallions, then cook and serve a simple broth to get back on your feet.`
+  - The prompt for players who already knew `simple_broth` was withdrawn on 2026-12-31 (decision 8): the recipe is available only during rescue, so the approved prompt applies to everyone.
   - Delivery:
     - [ ] Notice card
     - [ ] Ephemeral notice
@@ -1310,7 +1310,8 @@ Every result below comes from an isolated copy, never the workspace database.
 - [x] Commit Phase 1 on its own feature branch and open the PR (decision 1): #270. Drop the local safety copies only after it is merged.
 - [x] Every subcommand of the shared action handler now runs in the transaction that rechecks the lease; `collections`, `decor`, `decor_sets_spec`, `specialize` and `fishing_menu` used to skip it. `pantry`, the multi-item sell buttons, `reset_tutorial`, `admin_stat`, `admin_spec`, `admin_recipe`, `admin_season_event` and `giveaway_winner` now use `mutatePlayerWithLock`. `daily_menu` moves in 2I.
 - [x] The twelve `noodleSocial.js` replies show a caught error's message only for known party rules, and the standard text otherwise.
-- [x] Decisions 6 (partial harvests) and 8 (rescue wording) applied.
+- [x] Decisions 6 (partial harvests) and 8 (rescue and Simple Broth) applied.
+- [x] Review findings on #270 fixed (see the Change Log).
 - [x] Accepted for release A, as low-frequency edge cases: the remaining response and rescue-placement items under "Open items".
 
 Exit: `npm run review:all` passes on the committed branch.
@@ -1550,6 +1551,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] Fixed the #270 review findings and made Simple Broth rescue-only
+  - Date: 2026-12-31
+  - File(s): `src/game/` (`quests.js`, `inventory.js`, `updateGiftClaim.js`, `updateGiftCampaign.js`, `resilience.js`, `orders.js`, `discovery.js`), `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `src/constants.js`, `src/db/index.js`, `src/index.js`, 15 test files, this plan
+  - Change: Shared orders, Takeout, broth collection and multi-item buying pass the current season and event before crediting quests. A quest can no longer be completed before its assignment time. Gift items respect the per-item stack limit. Simple Broth is granted in every rescue without a cooldown, and cannot be learned, gifted, put on a menu or used after rescue.
+  - Behavior impact: Progress after a season change goes to the new season's quest. A player who runs out of coins twice in one day is rescued both times. A player with Simple Broth saved as learned can no longer cook it outside rescue; the saved entry is ignored, not deleted, and a profile with no other recipe receives the starter recipe.
+  - Risk and mitigation: An uncooked Simple Broth order that was accepted during rescue cannot be cooked once the player has coins, as before; it can be cancelled.
+  - Verification: On a clean checkout of the branch, 118 test files passed (810/810), with lint, syntax, action pinning and `review:guard`. The new tests fail against the previous source. The workspace database checksum was unchanged.
 
 - [x] Closed out Phase 1 (1F) and recorded the maintainer's decisions
   - Date: 2026-12-31

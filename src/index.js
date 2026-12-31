@@ -123,7 +123,7 @@ console.log(`[startup] Node.js ${process.version}`);
   } = await import("./game/subscriptions.js");
   const { applyWebhookSubscription } = await import("./game/subscriptionWebhook.js");
   const { ensureSpecializationState, getSpecializationById } = await import("./game/specialization.js");
-  const { getAvailableRecipes } = await import("./game/resilience.js");
+  const { FALLBACK_RECIPE_ID, getAvailableRecipes } = await import("./game/resilience.js");
   const {
     registerVoteFromSource,
     VOTE_SOURCES
@@ -1170,7 +1170,7 @@ console.log(`[startup] Node.js ${process.version}`);
       }
 
       // Lightweight backfill only when known recipes are empty.
-      if (!outKnown.length) {
+      if (!outKnown.some((id) => id !== FALLBACK_RECIPE_ID)) {
         for (const starterId of STARTER_PROFILE.known_recipes ?? []) {
           const canonicalStarter = canonicalRecipeId(starterId);
           if (!canonicalStarter || seen.has(canonicalStarter)) continue;
@@ -3964,10 +3964,7 @@ console.log(`[startup] Node.js ${process.version}`);
           if (!serverId) return interaction.respond([]);
 
           const p = getPlayerLiteOrDefault(serverId, userId);
-          // Include temporary recipes from resilience
-          const permanent = p.known_recipes || [];
-          const temporary = p.resilience?.temp_recipes || [];
-          const known = [...new Set([...permanent, ...temporary])];
+          const known = getAvailableRecipes(p);
 
           const results = known
             .map((id) => {

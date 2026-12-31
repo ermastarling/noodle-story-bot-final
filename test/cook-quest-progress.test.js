@@ -35,7 +35,8 @@ test("cook quests count double-crafted bowls without changing failed-batch credi
       const player = newPlayerProfile(userId);
       player.shop_level = 25;
       player.tutorial = { active: false, queue: [], completed: [...TUTORIAL_QUESTS] };
-      player.known_recipes = ["simple_broth"];
+      player.coins = 0;
+      player.resilience.temp_recipes = ["simple_broth"];
       player.inv_ingredients.scallions = 30;
       if (existingBowls) {
         player.inv_bowls.other = { recipe_id: "other", quality: "standard", qty: existingBowls };
@@ -119,7 +120,9 @@ test("cook quests count double-crafted bowls without changing failed-batch credi
     const player = newPlayerProfile(userId);
     player.shop_level = 25;
     player.tutorial = { active: false, queue: [], completed: [...TUTORIAL_QUESTS] };
-    player.known_recipes = ["simple_broth", "ginger_soft_noodles"];
+    player.known_recipes = ["ginger_soft_noodles"];
+    player.coins = 0;
+    player.resilience.temp_recipes = ["simple_broth"];
     player.inv_ingredients = { scallions: 6, broth_ginger: 2, noodles_soft: 2, spice_sesame_oil: 2 };
     ensureQuests(player, questsContent, userId);
     player.quests.active[questId] = {

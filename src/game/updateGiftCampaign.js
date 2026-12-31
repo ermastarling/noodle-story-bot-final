@@ -1,3 +1,5 @@
+import { FALLBACK_RECIPE_ID } from "../constants.js";
+
 export function validateUpdateGiftsContent(content, bundle) {
   if (!content || content.version !== 1 || !Array.isArray(content.gifts)) {
     throw new Error("Update gift content must contain version 1 and a gifts array");
@@ -29,7 +31,8 @@ export function validateUpdateGiftsContent(content, bundle) {
       }
     }
     if (!Array.isArray(reward.recipes) || new Set(reward.recipes).size !== reward.recipes.length
-      || reward.recipes.some((recipeId) => typeof recipeId !== "string" || !Object.hasOwn(bundle?.recipes ?? {}, recipeId))) {
+      || reward.recipes.some((recipeId) => typeof recipeId !== "string" || !Object.hasOwn(bundle?.recipes ?? {}, recipeId)
+        || recipeId === FALLBACK_RECIPE_ID)) {
       throw new Error(`Update gift ${id} has invalid recipes`);
     }
   }

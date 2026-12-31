@@ -15,7 +15,6 @@ import {
   clearTemporaryRecipes,
   FALLBACK_RECIPE_ID,
   FAIL_STREAK_TRIGGER,
-  RECOVERY_COOLDOWN_HOURS,
   RESCUE_ACTIVE_COPY,
   RESCUE_DEFERRED_COPY
 } from "../src/game/resilience.js";
@@ -531,44 +530,22 @@ test("B2: applyFallbackRecipeAccess - grants temporary recipe on first call", ()
   assert.ok(player.resilience.temp_recipes.includes(FALLBACK_RECIPE_ID));
 });
 
-test("B2: a stuck player who already knows simple broth is told to cook and serve it", () => {
+test("B2: simple broth is available only during rescue, even if an old profile has it saved as learned", () => {
   const server = { market_prices: {} };
   const content = { recipes: { [FALLBACK_RECIPE_ID]: { ingredients: [{ item_id: "scallions", qty: 3 }] } } };
-  const boardOrder = { order_id: "o1", recipe_id: FALLBACK_RECIPE_ID, tier: "common" };
-  const expected = `${RESCUE_ACTIVE_COPY} Use /noodle forage to gather 3 scallions, then cook and serve a simple broth to get back on your feet.`;
-  const build = (extra = {}) => ({ coins: 0, known_recipes: [FALLBACK_RECIPE_ID], inv_ingredients: {}, ...extra });
+  const player = { coins: 0, known_recipes: [FALLBACK_RECIPE_ID], inv_ingredients: {} };
+  assert.deepStrictEqual(getAvailableRecipes(player), []);
 
-  const player = build();
-  const onBoard = applyResilienceMechanics(player, server, content, { getAvailableBoardOrders: () => [boardOrder] });
-  assert.strictEqual(onBoard.isDeadlocked, true);
-  assert.strictEqual(onBoard.applied, false);
-  assert.deepStrictEqual(onBoard.messages, [expected]);
-  assert.strictEqual(player.resilience?.last_rescue_at, undefined);
-  assert.strictEqual(player.resilience?.temp_recipes?.length ?? 0, 0);
+  const rescued = applyResilienceMechanics(player, server, content);
+  assert.strictEqual(rescued.applied, true);
+  assert.strictEqual(rescued.messages.length, 1);
+  assert.ok(rescued.messages[0].startsWith(`${RESCUE_ACTIVE_COPY} You can temporarily cook a simple broth.`));
+  assert.deepStrictEqual(getAvailableRecipes(player), [FALLBACK_RECIPE_ID]);
 
-  const accepted = build({ orders: { accepted: { o1: { order: boardOrder } } } });
-  assert.deepStrictEqual(applyResilienceMechanics(accepted, server, content, { getAvailableBoardOrders: () => [] }).messages, [expected]);
-
-  // Never advise a route that cannot work right now.
-  for (const options of [
-    { getAvailableBoardOrders: () => [{ ...boardOrder, recipe_id: "other_recipe" }] },
-    { getAvailableBoardOrders: () => null },
-    { getAvailableBoardOrders: () => [boardOrder], takeoutShiftActive: true }
-  ]) {
-    assert.deepStrictEqual(applyResilienceMechanics(build(), server, content, options).messages, []);
-  }
-
-  const withCoins = build({ coins: 50 });
-  assert.ok(!applyResilienceMechanics(withCoins, server, content, { getAvailableBoardOrders: () => [boardOrder] }).messages.includes(expected));
-});
-
-test("B2: applyFallbackRecipeAccess - doesn't grant if already known", () => {
-  const player = { known_recipes: [FALLBACK_RECIPE_ID], resilience: {} };
-  const content = { recipes: { [FALLBACK_RECIPE_ID]: { name: "Simple Broth" } } };
-  
-  const result = applyFallbackRecipeAccess(player, content);
-  
-  assert.strictEqual(result.granted, false);
+  // Coins end the rescue, even before the saved grant is cleared.
+  player.coins = 1;
+  assert.deepStrictEqual(getAvailableRecipes(player), []);
+  assert.deepStrictEqual(player.known_recipes, [FALLBACK_RECIPE_ID]);
 });
 
 test("B3: Emergency recovery is now forage-based - player must gather scallions to cook simple broth", () => {
@@ -796,40 +773,6 @@ test("B7: applyResilienceMechanics - sets rep floor bonus when rep is at 0", () 
   assert.strictEqual(player.buffs.rep_floor_bonus, true);
 });
 
-test("B9: applyResilienceMechanics - blocks fallback recipe grant during cooldown", () => {
-  const now = Date.now();
-  const player = {
-    coins: 0,
-    known_recipes: ["test_recipe"],
-    inv_ingredients: {},
-    buffs: {},
-    resilience: {
-      last_rescue_at: now - (60 * 60 * 1000)
-    }
-  };
-  const serverState = {
-    market_prices: { broth_soy: 10 }
-  };
-  const content = {
-    recipes: {
-      test_recipe: {
-        ingredients: [{ item_id: "missing_item", qty: 1 }]
-      },
-      [FALLBACK_RECIPE_ID]: {
-        ingredients: [{ item_id: "scallions", qty: 3 }]
-      }
-    },
-    items: {}
-  };
-
-  const result = applyResilienceMechanics(player, serverState, content);
-
-  assert.strictEqual(result.isDeadlocked, true);
-  assert.strictEqual(result.applied, false);
-  assert.strictEqual(result.messages.length, 0);
-  assert.strictEqual(player.resilience?.temp_recipes?.includes(FALLBACK_RECIPE_ID), undefined);
-});
-
 test("B9: applyResilienceMechanics - repeats the recovery prompt while the rescued player is still stuck", () => {
   const player = {
     coins: 0,
@@ -865,16 +808,14 @@ test("B9: applyResilienceMechanics - repeats the recovery prompt while the rescu
   assert.ok(!recovering.messages.some((message) => message.startsWith(RESCUE_ACTIVE_COPY)));
 });
 
-test("B9: applyResilienceMechanics - grants fallback after cooldown and records rescue timestamp", () => {
-  const now = Date.now();
-  const cooldownMs = RECOVERY_COOLDOWN_HOURS * 60 * 60 * 1000;
+test("B9: applyResilienceMechanics - grants fallback right after an earlier rescue and records the new timestamp", () => {
   const player = {
     coins: 0,
     known_recipes: ["test_recipe"],
     inv_ingredients: {},
     buffs: {},
     resilience: {
-      last_rescue_at: now - cooldownMs - (60 * 1000)
+      last_rescue_at: Date.now() - 60_000
     }
   };
   const serverState = {

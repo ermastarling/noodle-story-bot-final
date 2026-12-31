@@ -507,14 +507,16 @@ test("update gifts are validated and frozen with the scheduled update", () => {
   assert.match(formatUpdateGiftPreview(null), /No gift/);
   assert.equal(findUpdateGift(configured, "no-gift", bundle), null);
   const invalidGift = (reward) => ({ version: 1, gifts: [{ update_id: "release", reward }] });
-  const reward = { coins: 5, sxp: 3, rep: 1, items: { scallions: 2 }, recipes: ["simple_broth"] };
+  const reward = { coins: 5, sxp: 3, rep: 1, items: { scallions: 2 }, recipes: ["butter_noodles"] };
   assert.equal(validateUpdateGiftsContent(invalidGift(reward), bundle), true);
   assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, coins: -1 }), bundle), /invalid coins/);
   assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, sxp: 1.5 }), bundle), /invalid sxp/);
   assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, items: { missing: 1 } }), bundle), /invalid item/);
   assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, items: { scallions: 0 } }), bundle), /invalid item/);
   assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, recipes: ["missing"] }), bundle), /invalid recipes/);
-  assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, recipes: ["simple_broth", "simple_broth"] }), bundle), /invalid recipes/);
+  assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, recipes: ["butter_noodles", "butter_noodles"] }), bundle), /invalid recipes/);
+  // The rescue-only recipe can never be given away.
+  assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, recipes: ["simple_broth"] }), bundle), /invalid recipes/);
   assert.throws(() => validateUpdateGiftsContent(invalidGift({ ...reward, premium: true }), bundle), /invalid reward/);
   assert.throws(() => validateUpdateGiftsContent({ version: 1, gifts: [gift, gift] }, bundle), /duplicate ID/);
 

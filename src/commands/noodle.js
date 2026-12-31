@@ -112,6 +112,7 @@ import { reconcileScheduledDelivery } from "../jobs/scheduledDelivery.js";
 import { computeServeRewards, applySxpLevelUp } from "../game/serve.js";
 import {
   STARTER_PROFILE,
+  FALLBACK_RECIPE_ID,
   CLUES_TO_UNLOCK_RECIPE,
   INGREDIENT_CAPACITY_BASE,
   BOWL_STORAGE_CAPACITY_BASE,
@@ -165,6 +166,7 @@ import {
 import {
   applyResilienceMechanics,
   getAvailableRecipes,
+  getLearnedRecipes,
   clearTemporaryRecipes,
   getPityDiscount,
   consumeFailStreakRelief,
@@ -3860,8 +3862,9 @@ async function claimAchievementWithLock(serverId, userId, achievementId) {
 
 function normalizePlayer(p) {
   // Backfill missing starter recipes for legacy/partial profiles
-  if (!Array.isArray(p.known_recipes) || p.known_recipes.length === 0) {
-    p.known_recipes = [...(STARTER_PROFILE.known_recipes || [])];
+  // (some have only the rescue recipe, which does not count as learned).
+  if (getLearnedRecipes(p).length === 0) {
+    p.known_recipes = [...(Array.isArray(p.known_recipes) ? p.known_recipes : []), ...(STARTER_PROFILE.known_recipes || [])];
   }
   migrateLegacyRecipeIds(p);
   if (!p.profile) {
@@ -6166,6 +6169,12 @@ function buildAcceptPickerScenePayload({ serverId, userId, p, s, selectedShortId
     maxSelectable: remainingSlots,
     hasAcceptedOrders: acceptedCount > 0
   });
+}
+
+// Recipes a player may put on their order board or Takeout menu. The rescue recipe is never one of them.
+function getMenuRecipeIds(player, server) {
+  return filterRecipeIdsByActiveSeasonEvent(getValidAvailableRecipeIds(player), server)
+    .filter((recipeId) => recipeId !== FALLBACK_RECIPE_ID);
 }
 
 function resolveTutorialCookRecipeId(player) {
@@ -9983,7 +9992,7 @@ if (sub === "daily_menu") {
     const settings = buildSettingsMap(settingsCatalog, s.settings);
     syncServerSeasonFromSettings(s, settings);
     ensureDailyOrdersForPlayer(p, settings, content, s.season, serverId, userId, s.active_event_id ?? null);
-    const availableRecipeIds = filterRecipeIdsByActiveSeasonEvent(getValidAvailableRecipeIds(p), s);
+    const availableRecipeIds = getMenuRecipeIds(p, s);
     const pageValue = Number(overrides?.integers?.page ?? opt.getInteger("page") ?? 0);
     const page = Number.isFinite(pageValue) ? Math.max(0, pageValue) : 0;
     const rawRecipes = String(opt.getString("recipes") || "").trim();
@@ -10180,7 +10189,7 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
       });
     }
 
-    const availableRecipeIds = filterRecipeIdsByActiveSeasonEvent(getValidAvailableRecipeIds(p), s);
+    const availableRecipeIds = getMenuRecipeIds(p, s);
     const shiftActiveForMenu = isTakeoutShiftActive(p, now);
     if (!shiftActiveForMenu) {
       const availableRecipeSet = new Set(availableRecipeIds);
@@ -17731,7 +17740,7 @@ if (cid.startsWith("noodle:takeout:menu_select:") || cid.startsWith("noodle:dail
   const s = ensureServer(serverId);
   const settings = buildSettingsMap(settingsCatalog, s.settings);
   syncServerSeasonFromSettings(s, settings);
-  const availableRecipeIds = filterRecipeIdsByActiveSeasonEvent(getValidAvailableRecipeIds(p), s);
+  const availableRecipeIds = getMenuRecipeIds(p, s);
   const menuLimits = getTakeoutMenuLimits(availableRecipeIds.length);
   const currentDraftSelection = readTakeoutMenuDraftSelection({
     serverId,

@@ -1,6 +1,8 @@
 import { makeStreamRng, weightedPick } from "../util/rng.js";
 import { dayKeyUTC, nowTs } from "../util/time.js";
 import { getActiveBlessing, BLESSING_EFFECTS } from "./social.js";
+import { getLearnedRecipes, getTemporaryRecipes } from "./resilience.js";
+import { FALLBACK_RECIPE_ID } from "../constants.js";
 import { loadStaffContent, loadUpgradesContent } from "../content/index.js";
 import { calculateCombinedEffects } from "./upgrades.js";
 import { calculateStaffEffects } from "./staff.js";
@@ -203,16 +205,14 @@ function getPlayerRecipePool(playerState, content, activeSeason, activeEventId) 
   const eligibleIds = (recipeIds) => [...new Set((recipeIds ?? [])
     .map((recipeId) => String(recipeId ?? "").trim())
     .filter((recipeId) => isRecipeEligibleForOrders(recipesById[recipeId], activeSeason, activeEventId)))];
-  const temporaryRecipes = eligibleIds(playerState.resilience?.temp_recipes);
+  const temporaryRecipes = eligibleIds(getTemporaryRecipes(playerState));
   if (temporaryRecipes.length > 0) return new Set(temporaryRecipes);
 
-  const dailyMenu = eligibleIds(playerState.daily_order_menu_recipe_ids);
+  // A menu saved during rescue must not keep the rescue recipe on the board afterwards.
+  const dailyMenu = eligibleIds(playerState.daily_order_menu_recipe_ids).filter((recipeId) => recipeId !== FALLBACK_RECIPE_ID);
   if (dailyMenu.length > 0) return new Set(dailyMenu);
 
-  return new Set(eligibleIds([
-    ...(playerState.known_recipes ?? []),
-    ...(playerState.resilience?.temp_recipes ?? [])
-  ]));
+  return new Set(eligibleIds(getLearnedRecipes(playerState)));
 }
 
 function getOccupiedOrderIndices(playerState, totalCount = Infinity) {

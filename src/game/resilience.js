@@ -7,7 +7,7 @@
  */
 
 import { nowTs, dayKeyUTC } from "../util/time.js";
-import { COIN_BASE } from "../constants.js";
+import { COIN_BASE, FALLBACK_RECIPE_ID } from "../constants.js";
 import { MARKET_ITEM_IDS, sellPrice } from "./market.js";
 import { FISHING_ITEM_IDS, RARE_FISHING_ITEM_IDS, canFish, getFishingCooldownMs, isFishingIngredientLocked, isFishingUnlocked } from "./fishing.js";
 import {
@@ -25,9 +25,8 @@ import { isRecipeCookAvailableForCurrentSeasonEvent } from "./seasons.js";
 import { getIcon } from "../ui/icons.js";
 
 // Constants
-export const FALLBACK_RECIPE_ID = "simple_broth";
+export { FALLBACK_RECIPE_ID };
 export const FAIL_STREAK_TRIGGER = 3;
-export const RECOVERY_COOLDOWN_HOURS = 24;
 export const MARKET_PITY_DISCOUNT = 0.50;
 export const REP_FLOOR = 0;
 const SELLABLE_ITEM_IDS = new Set([...MARKET_ITEM_IDS, ...FISHING_ITEM_IDS]);
@@ -36,22 +35,7 @@ const SELLABLE_ITEM_IDS = new Set([...MARKET_ITEM_IDS, ...FISHING_ITEM_IDS]);
 export const RESCUE_ACTIVE_COPY = "Recovery mode is active, recovery mode is here to get your shop back to profitable!";
 export const RESCUE_DEFERRED_COPY = "No recovery action is available right now. Come back after the daily order board refresh to serve new regulars and exit recovery mode.";
 const FALLBACK_RECIPE_ACTION_PROMPT = "You can temporarily cook a simple broth. Use /noodle forage to gather 3 scallions, then cook and serve it to get back on your feet.";
-const KNOWN_RECIPE_ACTION_PROMPT = "Use /noodle forage to gather 3 scallions, then cook and serve a simple broth to get back on your feet.";
-const KNOWN_RECIPE_RESCUE_MESSAGE = `${RESCUE_ACTIVE_COPY} ${KNOWN_RECIPE_ACTION_PROMPT}`;
 const FALLBACK_RESCUE_MESSAGE = `${RESCUE_ACTIVE_COPY} ${FALLBACK_RECIPE_ACTION_PROMPT}`;
-
-// Players who already know the fallback recipe get no temporary grant, so point them at cooking and
-// serving it, but only while an order for it can actually be served.
-function canServeKnownFallbackRecipe(player, { getAvailableBoardOrders, takeoutShiftActive, now }) {
-  if (takeoutShiftActive || !player.known_recipes?.includes(FALLBACK_RECIPE_ID)) return false;
-  const accepted = Object.values(player.orders?.accepted ?? {}).some((entry) => (
-    entry?.order?.recipe_id === FALLBACK_RECIPE_ID
-    && (player.tutorial?.active === true || !entry.expires_at || now <= entry.expires_at)
-  ));
-  if (accepted) return true;
-  const boardOrders = getAvailableBoardOrders?.();
-  return Array.isArray(boardOrders) && boardOrders.some((order) => order?.recipe_id === FALLBACK_RECIPE_ID);
-}
 
 function canCollectSellableItem(player, serverState, content, effects, itemId, quantity, truncate) {
   if (!content.items?.[itemId] || !SELLABLE_ITEM_IDS.has(itemId) || sellPrice(serverState, itemId) <= 0) return false;
@@ -217,14 +201,6 @@ export function detectDeadlock(player, serverState, content, {
 export function applyFallbackRecipeAccess(player, content) {
   const fallbackRecipe = content.recipes?.[FALLBACK_RECIPE_ID];
   if (!fallbackRecipe) return { granted: false, message: "" };
-
-  // Ensure known_recipes array exists
-  if (!player.known_recipes) player.known_recipes = [];
-
-  // Check if player already knows this recipe permanently
-  if (player.known_recipes.includes(FALLBACK_RECIPE_ID)) {
-    return { granted: false, message: "" };
-  }
 
   // Grant temporary access via resilience flag
   if (!player.resilience) player.resilience = {};
@@ -430,26 +406,6 @@ export function applySeasonalCatchUp(_player, _content) {
 }
 
 /**
- * B9: Anti-Exploit
- * Check recovery cooldown and ensure no achievements/unlocks from recovery grants
- */
-export function checkRecoveryCooldown(player) {
-  const now = nowTs();
-  const lastRescue = player.resilience?.last_rescue_at || 0;
-  const cooldownMs = RECOVERY_COOLDOWN_HOURS * 60 * 60 * 1000;
-  
-  if (now - lastRescue < cooldownMs) {
-    const hoursLeft = Math.ceil((cooldownMs - (now - lastRescue)) / (60 * 60 * 1000));
-    return { 
-      available: false, 
-      hoursLeft 
-    };
-  }
-  
-  return { available: true, hoursLeft: 0 };
-}
-
-/**
  * Check if player is in recovery mode (any active resilience mechanics)
  */
 export function isInRecoveryMode(player) {
@@ -482,26 +438,13 @@ export function applyResilienceMechanics(player, serverState, content, {
     && !takeoutShiftActive;
   
   if (isDeadlocked && !rescueDeferred) {
-    // B1: Deadlock detected - apply recovery in priority order
-
-    const cooldown = checkRecoveryCooldown(player);
-
-    // B2: Fallback recipe
-    if (cooldown.available) {
-      const fallback = applyFallbackRecipeAccess(player, content);
-      if (fallback.granted) {
-        if (!player.resilience) player.resilience = {};
-        player.resilience.last_rescue_at = nowTs();
-        messages.push(fallback.message);
-        applied = true;
-      }
+    // Rescue always gives access to the fallback recipe, however recently the player was last rescued.
+    if (applyFallbackRecipeAccess(player, content).granted) {
+      player.resilience.last_rescue_at = nowTs();
+      applied = true;
     }
     // Recovery mode lasts until coins return; keep its action prompt visible while the player is still stuck.
-    if (!applied && player.resilience?.temp_recipes?.includes(FALLBACK_RECIPE_ID)) {
-      messages.push(FALLBACK_RESCUE_MESSAGE);
-    } else if (!applied && canServeKnownFallbackRecipe(player, { getAvailableBoardOrders, takeoutShiftActive, now })) {
-      messages.push(KNOWN_RECIPE_RESCUE_MESSAGE);
-    }
+    if (player.resilience?.temp_recipes?.includes(FALLBACK_RECIPE_ID)) messages.push(FALLBACK_RESCUE_MESSAGE);
   }
 
   // Check market pity discount (B6)
@@ -528,13 +471,25 @@ export function applyResilienceMechanics(player, serverState, content, {
 }
 
 /**
+ * Recipes granted by rescue. The grant ends as soon as the player has coins, even if it is still saved.
+ */
+export function getTemporaryRecipes(player) {
+  return player.coins > 0 ? [] : (player.resilience?.temp_recipes ?? []);
+}
+
+/**
+ * Recipes the player has learned. Older profiles may have the rescue recipe saved as learned; it does not count.
+ */
+export function getLearnedRecipes(player) {
+  const known = Array.isArray(player.known_recipes) ? player.known_recipes : [];
+  return known.filter((recipeId) => recipeId !== FALLBACK_RECIPE_ID);
+}
+
+/**
  * Get all recipes available to player (including temporary ones)
  */
 export function getAvailableRecipes(player) {
-  const permanent = player.known_recipes || [];
-  const temporary = player.resilience?.temp_recipes || [];
-  
-  return [...new Set([...permanent, ...temporary])];
+  return [...new Set([...getLearnedRecipes(player), ...getTemporaryRecipes(player)])];
 }
 
 /**

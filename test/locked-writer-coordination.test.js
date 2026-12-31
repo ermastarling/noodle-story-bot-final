@@ -90,7 +90,7 @@ const writers = {
   collections: (userId, id) => runNoodle(buildInteraction(userId, id), { sub: "collections" }),
   sell: sellOne,
   admin_stat: (userId, id) => admin("admin_stat", userId, id, { field: "rep", value: 77 }),
-  admin_recipe: (userId, id) => admin("admin_recipe", userId, id, { recipe_id: "simple_broth" }),
+  admin_recipe: (userId, id) => admin("admin_recipe", userId, id, { recipe_id: "butter_noodles" }),
   giveaway_winner: (userId, id) => admin("giveaway_winner", userId, id, { reward_type: "coins", coins: 500 }),
   reset_tutorial: async (userId, id) => {
     const interaction = buildInteraction(DEV_ID, id);
@@ -140,7 +140,7 @@ test("admin writers apply their change once saved", async () => {
   await writers.giveaway_winner(userId, "reward");
   assert.equal(fresh(userId).coins, 600);
   await writers.admin_recipe(userId, "recipe");
-  assert.ok(fresh(userId).known_recipes.includes("simple_broth"));
+  assert.ok(fresh(userId).known_recipes.includes("butter_noodles"));
   await writers.reset_tutorial(userId, "tutorial");
   assert.equal(fresh(userId).tutorial.active, true);
 

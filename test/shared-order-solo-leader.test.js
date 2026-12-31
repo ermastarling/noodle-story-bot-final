@@ -222,16 +222,17 @@ test("Shared order quantity contribution stops when acknowledgment fails", async
 
 test("Shared order creation commits notices atomically using fresh member profiles", async () => {
   const { serverId, leaderId, memberId, sharedOrderId } = setupParty();
+  const createdRecipeId = "classic_soy_ramen";
   db.prepare("UPDATE shared_orders SET status='cancelled' WHERE shared_order_id=?").run(sharedOrderId);
   for (const userId of [leaderId, memberId]) {
     const player = getPlayer(db, serverId, userId, { fresh: true });
-    player.known_recipes = [RECIPE_ID];
+    player.known_recipes = [createdRecipeId];
     upsertPlayer(db, serverId, userId, player, null, player.schema_version);
   }
   const buildCreate = () => {
     const result = buildInteraction({
       serverId, userId: leaderId,
-      customId: `noodle-social:select:shared_order_confirm:${leaderId}:${RECIPE_ID}`
+      customId: `noodle-social:select:shared_order_confirm:${leaderId}:${createdRecipeId}`
     });
     result.interaction.isButton = () => false;
     result.interaction.isSelectMenu = () => true;

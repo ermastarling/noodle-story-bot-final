@@ -436,6 +436,7 @@ function buildPlayerLite(fullPlayer) {
     user_id: fullPlayer?.user_id,
     state_rev: fullPlayer?.state_rev,
     schema_version: fullPlayer?.schema_version,
+    coins: fullPlayer?.coins,
     known_recipes: Array.isArray(fullPlayer?.known_recipes) ? fullPlayer.known_recipes : [],
     resilience: fullPlayer?.resilience?.temp_recipes ? { temp_recipes: fullPlayer.resilience.temp_recipes } : {},
     profile: fullPlayer?.profile?.badges ? { badges: fullPlayer.profile.badges } : {},

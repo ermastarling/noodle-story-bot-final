@@ -137,13 +137,45 @@ test("the orders command defers rescue on an exhausted board and retries after r
     assert.equal(followUps.length, 0);
     assert.equal(updated.resilience.last_rescue_at, rescuedAt);
 
+    // Coins end the rescue and the recipe; running out again brings it straight back, with no waiting period.
+    updated.coins = 25;
+    upsertPlayer(db, guildId, userId, updated, null, updated.schema_version);
+    await run("rescue-over", "orders");
+    updated = getPlayer(db, guildId, userId, { fresh: true });
+    assert.deepEqual(updated.resilience.temp_recipes, []);
+    updated.coins = 0;
+    updated.inv_ingredients = {};
+    upsertPlayer(db, guildId, userId, updated, null, updated.schema_version);
+    responses.length = 0;
+    await run("rescued-again", "orders");
+    updated = getPlayer(db, guildId, userId, { fresh: true });
+    assert.deepEqual(updated.resilience.temp_recipes, ["simple_broth"]);
+    assert.ok(JSON.stringify(responses).includes(activeCopy));
+
+    // An old profile that only ever had the rescue recipe gets the starter recipe, so it can still play.
+    const legacyUser = "rescue-only-recipe-user";
+    const legacyPlayer = newPlayerProfile(legacyUser);
+    legacyPlayer.tutorial = { active: false, queue: [], completed: [...TUTORIAL_QUESTS] };
+    legacyPlayer.known_recipes = ["simple_broth"];
+    legacyPlayer.inv_ingredients = { scallions: 3 };
+    upsertPlayer(db, guildId, legacyUser, legacyPlayer, null, legacyPlayer.schema_version);
+    responses.length = 0;
+    await run("legacy-orders", "accept", legacyUser);
+    assert.match(JSON.stringify(responses), /Classic Soy Ramen/);
+    assert.doesNotMatch(JSON.stringify(responses), /Simple Broth/);
+    await run("legacy-cook", "cook", legacyUser, "simple_broth");
+    const legacySaved = getPlayer(db, guildId, legacyUser, { fresh: true });
+    assert.deepEqual(legacySaved.known_recipes, ["simple_broth", "classic_soy_ramen"]);
+    assert.equal(legacySaved.inv_ingredients.scallions, 3);
+    assert.deepEqual(legacySaved.inv_bowls, {});
+
     const bowlUser = "rescue-board-bowl-user";
     const bowlPlayer = newPlayerProfile(bowlUser);
     bowlPlayer.tutorial = { active: false, queue: [], completed: [...TUTORIAL_QUESTS] };
     bowlPlayer.coins = 1;
     bowlPlayer.daily.last_claimed_at = Date.now();
     bowlPlayer.inv_ingredients = {};
-    bowlPlayer.known_recipes = ["simple_broth"];
+    bowlPlayer.known_recipes = ["classic_soy_ramen"];
     upsertPlayer(db, guildId, bowlUser, bowlPlayer, null, bowlPlayer.schema_version);
     await run("prepare-bowl-board", "orders", bowlUser);
     let bowlUpdated = getPlayer(db, guildId, bowlUser, { fresh: true });
@@ -158,11 +190,11 @@ test("the orders command defers rescue on an exhausted board and retries after r
       userId: bowlUser,
       pageSize: bowlUpdated.orders_total_count
     });
-    const order = board.orders.find((entry) => entry.recipe_id === "simple_broth");
+    const order = board.orders.find((entry) => entry.recipe_id === "classic_soy_ramen");
     assert.ok(order);
     bowlUpdated.coins = 0;
     bowlUpdated.inv_bowls = {
-      simple_broth: { recipe_id: "simple_broth", quality: "standard", tier: order.tier, qty: 1, cooked_at: Date.now() }
+      classic_soy_ramen: { recipe_id: "classic_soy_ramen", quality: "standard", tier: order.tier, qty: 1, cooked_at: Date.now() }
     };
     upsertPlayer(db, guildId, bowlUser, bowlUpdated, null, bowlUpdated.schema_version);
     await run("matching-bowl-board", "orders", bowlUser);

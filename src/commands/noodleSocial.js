@@ -21,6 +21,7 @@ import { newPlayerProfile, trackLastKitchen } from "../game/player.js";
 import { newServerState } from "../game/server.js";
 import { applySxpLevelUp } from "../game/serve.js";
 import { applyQuestProgress, buildQuestOptions } from "../game/quests.js";
+import { getLearnedRecipes } from "../game/resilience.js";
 import { loadAchievementsContent, loadBadgesContent, loadContentBundle, loadEventsContent, loadNewsContent, loadQuestsContent, loadSettingsCatalog, loadSpecializationsContent } from "../content/index.js";
 import { noodleMainMenuRowNoProfile, displayItemName as _displayItemName, renderProfileEmbed, runNoodle } from "./noodle.js";
 import { shouldForceTutorialCommand } from "../game/tutorialRouting.js";
@@ -1174,7 +1175,7 @@ function getCommonPartyRecipes(db, serverId, party, { fresh = false } = {}) {
 
   for (const memberId of memberIds) {
     const memberPlayer = getPlayer(db, serverId, memberId, { fresh });
-    const knownSet = new Set(Array.isArray(memberPlayer?.known_recipes) ? memberPlayer.known_recipes : []);
+    const knownSet = new Set(getLearnedRecipes(memberPlayer ?? {}));
 
     if (common === null) {
       common = new Set(knownSet);

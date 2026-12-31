@@ -374,27 +374,32 @@ test("unlockSpecialization adds unique ids without touching seen state", () => {
 test("unlockRecipeForPlayer validates and dedupes known recipes", () => {
   const content = {
     recipes: {
+      butter_noodles: { name: "Butter Noodles" },
       simple_broth: { name: "Simple Broth" }
     }
   };
   const player = {
     known_recipes: [],
     clues_owned: {
-      simple_broth: { count: 1 }
+      butter_noodles: { count: 1 }
     }
   };
 
-  const first = unlockRecipeForPlayer(player, content, "simple_broth");
-  const second = unlockRecipeForPlayer(player, content, "simple_broth");
+  const first = unlockRecipeForPlayer(player, content, "butter_noodles");
+  const second = unlockRecipeForPlayer(player, content, "butter_noodles");
 
   assert.equal(first.ok, true);
   assert.equal(first.added, true);
-  assert.deepEqual(player.known_recipes, ["simple_broth"]);
-  assert.equal(player.clues_owned.simple_broth, undefined);
+  assert.deepEqual(player.known_recipes, ["butter_noodles"]);
+  assert.equal(player.clues_owned.butter_noodles, undefined);
 
   assert.equal(second.ok, true);
   assert.equal(second.added, false);
-  assert.deepEqual(player.known_recipes, ["simple_broth"]);
+  assert.deepEqual(player.known_recipes, ["butter_noodles"]);
+
+  // Simple Broth is only available during rescue, so it can never be learned.
+  assert.equal(unlockRecipeForPlayer(player, content, "simple_broth").ok, false);
+  assert.deepEqual(player.known_recipes, ["butter_noodles"]);
 });
 test("noodle-dev admin autocomplete lists game updates, and record lists only for the dev admin", async () => {
   const run = async (userId, sub, focusedName, value = "", extra = {}) => {
