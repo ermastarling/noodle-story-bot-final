@@ -161,6 +161,7 @@ import {
   claimTakeoutEarnings,
   openTakeoutShift,
   startTakeoutShiftWithCoverage,
+  catchUpTakeoutBeforeQuestCredit,
   processTakeoutCatchupAroundQuestRotation
 } from "../game/takeout.js";
 import {
@@ -1992,6 +1993,13 @@ function formatAutoHarvestNote(autoHarvestResult, content) {
     ? `${getIcon("seeds")} Seeds tucked away while tending:\n${seeded.map(([seedId, qty]) => `• **${qty}×** ${getSeedDisplayName(seedId, content)}`).join("\n")}`
     : null;
   return [harvestLine, seedLine].filter(Boolean).join("\n");
+}
+
+function catchUpTakeout(player, { userId, serverId, server, now = nowTs() }) {
+  catchUpTakeoutBeforeQuestCredit(player, {
+    userId, serverId, server, now, content, questsContent, eventsContent,
+    settings: buildSettingsMap(settingsCatalog, server.settings)
+  });
 }
 
 function autoHarvestWithQuestProgress(player, userId, effects, now, questOptions) {
@@ -9936,6 +9944,7 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
         if (!p.lifetime) p.lifetime = {};
         p.lifetime.broths_collected = (p.lifetime.broths_collected || 0) + totalBroths;
         recordKitchenBrothServings(p, totalBroths);
+        catchUpTakeout(p, { userId, serverId, server: s, now });
         applyQuestProgress(p, questsContent, userId, { type: "broth_collect", amount: totalBroths }, now,
           buildQuestOptions(s.season, s.active_event_id));
       }
@@ -12354,6 +12363,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
     if (isTutorialStepFromRouting(p, "intro_forage")) {
       return tutorialForageRedirect;
     }
+    catchUpTakeout(p, { userId, serverId, server: s, now });
 
     const forageMenuStartMs = performance.now();
     const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
@@ -17076,6 +17086,9 @@ if (interaction.isButton?.() && kind === "garden" && action === "compost_add") {
       if (bagsMade <= 0) return { result: null, save: false };
 
       garden.compost_bags = (garden.compost_bags || 0) + bagsMade;
+      catchUpTakeout(p, {
+        userId, serverId, server: getServer(db, serverId, { fresh: true }) ?? newServerState(serverId)
+      });
       applyQuestProgress(p, questsContent, userId, { type: "garden_compost", amount: bagsMade }, nowTs());
       return { result: null };
     });
@@ -18751,6 +18764,7 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
 
           const totalBought = buyLines.reduce((sum, entry) => sum + entry.qty, 0);
           if (totalBought > 0) {
+            catchUpTakeout(p2, { userId, serverId, server: s });
             applyQuestProgress(p2, questsContent, userId, { type: "buy", amount: totalBought }, nowTs(),
               buildQuestOptions(s.season, s.active_event_id));
           }

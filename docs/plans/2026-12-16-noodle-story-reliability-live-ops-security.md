@@ -1301,7 +1301,6 @@ Every result below comes from an isolated copy, never the workspace database.
 - Garden: a plot harvested partly and then fully across two interactions credits two `garden_harvest` plots (`src/game/garden.js`; `test/garden-quest-progress.test.js` encodes it). Needs a maintainer decision; unchanged.
 - Rescue: the approved active-rescue text is delivered through the existing "Rescue Mode" card rather than the main container body, and repeats on each non-silent command while deadlocked. There is no approved `{available_action_prompt}` wording for players who already know `simple_broth`, are in rescue cooldown, or receive fail-streak relief. The deferred notice is at most once per board day because its marker is saved before sending. An ephemeral rejection that carries notice cards renders a "Status unavailable." container.
 - Responses: `noodleSocial.js` `componentCommit` has two direct follow-ups; twelve `noodleSocial.js` replies pass a caught error's message to the player; shared-order cancel/completion with malformed contribution rows is not hardened.
-- Takeout: a tip, a blessing or a completed shared order rotates quests without Takeout catch-up. If that is a player's first action of the day, unprocessed Takeout hours from before midnight miss the quests that expired; coins are not affected.
 - Quests: `getQuestClaimCandidates` throws on an invalid compensation marker (deliberate and tested); rejected cook steps still persist housekeeping.
 - Coordination: the partially coordinated writers above.
 - Local safety copies of the pre-refresh work (`stash@{0}` and `/workspaces/.noodle-wip-backups/`) can be dropped once this state is committed.
@@ -1553,12 +1552,20 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Counted Takeout hours before every action that credits a quest
+  - Date: 2026-12-31
+  - File(s): `src/game/takeout.js`, `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `test/takeout-before-quest-credit.test.js` (new), this plan
+  - Change: Seven actions rotated quests without Takeout catch-up: tips, blessings, completed shared orders, broth collection, compost crafting, multi-item buying and the forage menu's automatic harvest. They now call `catchUpTakeoutBeforeQuestCredit` first, in the same transaction.
+  - Behavior impact: Hours from before midnight reach the quests they belong to even when one of these actions is the first of the day. That affects completion counts and achievements; an expired quest still cannot be claimed. Earnings appear as unclaimed Takeout coins sooner.
+  - Risk and mitigation: Nothing changes without a running shift. Hours are paid at today's prices of the server where the action happens, as in the other commands. For a shared order that is the party's server, for every contributor.
+  - Verification: On a clean checkout of the branch, 122 test files passed (831/831), with lint, syntax, action pinning and `review:guard`. The seven new tests fail against the previous source. The workspace database checksum was unchanged.
+
 - [x] Fixed the unpublished findings of the last #270 review
   - Date: 2026-12-31
   - File(s): `src/game/takeout.js`, `src/commands/noodleSocial.js`, `test/takeout.test.js`, `test/social-profile-save.test.js` (new), this plan
   - Change: Takeout catch-up rotates quests after the saved quest day instead of at today's midnight. Social menus save a badge they grant and a blessing they expire. A shared-order quantity button records its interaction in `quest_producer_actions` in the same transaction.
   - Behavior impact: A shift that ran into a new week, month or season counts for the new quests even when the player returns a day or more later. The same quantity interaction processed twice takes the ingredients once; a second click is still a second contribution.
-  - Risk and mitigation: Hours on a day the player never opened the game still count for no daily quest, because none was assigned. The typed-amount form needed no change: its one-time prompt is removed on first use. The related gap for social actions is under "Open items".
+  - Risk and mitigation: Hours on a day the player never opened the game still count for no daily quest, because none was assigned. The typed-amount form needed no change: its one-time prompt is removed on first use. The related gap for social actions is fixed in the entry above.
   - Verification: On a clean checkout of the branch, 121 test files passed (824/824), with lint, syntax, action pinning and `review:guard`. The three new tests fail against the previous source. The workspace database checksum was unchanged.
 
 - [x] Bounded the wait when a party member is busy
