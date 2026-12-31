@@ -967,7 +967,7 @@ console.log(`[startup] Node.js ${process.version}`);
     console.error(`Counting is disabled because required configuration is missing: ${missing.join(", ")}.`);
   }
   // Serialize with player commands that hold the same per-user lock so a stale profile snapshot cannot overwrite the reward.
-  const grantCountingMilestoneRewardLocked = async ({ guildId, channelId, userId, milestone }) => {
+  const grantCountingMilestoneRewardLocked = async ({ guildId, channelId, userId, milestone, messageId }) => {
     const owner = `counting-milestone:${crypto.randomUUID()}`;
     for (let attempt = 1; ; attempt += 1) {
       try {
@@ -976,6 +976,7 @@ console.log(`[startup] Node.js ${process.version}`);
           channelId,
           userId,
           milestone,
+          messageId,
           content,
           lockOwner: owner
         }));
@@ -1000,12 +1001,12 @@ console.log(`[startup] Node.js ${process.version}`);
         { botToken: token || "" }
       ),
       milestoneRewards: countingMilestoneRewards,
-      onMilestone: async ({ guildId, channelId, userId, milestone }) => {
-        const granted = await grantCountingMilestoneRewardLocked({ guildId, channelId, userId, milestone });
+      onMilestone: async ({ guildId, channelId, userId, milestone, messageId }) => {
+        const granted = await grantCountingMilestoneRewardLocked({ guildId, channelId, userId, milestone, messageId });
         if (granted.status !== "granted") return granted;
         const payload = buildCountingNoticePayload(buildCountingRewardNotice(granted), [userId]);
         await rawChannelSendMessage(client, channelId, payload, { botToken: token || "" });
-        if (!markCountingMilestoneNoticeSent(db, { guildId, channelId, milestone })) {
+        if (!markCountingMilestoneNoticeSent(db, { guildId, channelId, milestone, messageId })) {
           throw new Error(`Counting milestone notice state changed before acknowledgment: ${milestone}`);
         }
         return granted;

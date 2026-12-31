@@ -121,3 +121,32 @@ test("runtime schema migration adds giveaway delivery fields idempotently", () =
   assert.equal(db.prepare("SELECT confirmation_status FROM weekly_giveaways WHERE giveaway_id='legacy'").get().confirmation_status, "pending");
   db.close();
 });
+
+test("existing counting rewards keep their rows when milestones become repeatable", () => {
+  const db = new Database(":memory:");
+  const schema = fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8");
+  db.exec(schema);
+  db.exec(`DROP TABLE counting_milestone_rewards;
+    CREATE TABLE counting_milestone_rewards (
+      guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, milestone INTEGER NOT NULL, user_id TEXT NOT NULL,
+      reward_json TEXT NOT NULL, result_json TEXT, status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL, granted_at INTEGER, notice_sent_at INTEGER,
+      PRIMARY KEY (guild_id, channel_id, milestone)
+    );
+    INSERT INTO counting_milestone_rewards VALUES ('g', 'c', 10, 'winner', '{"a":1}', '{"b":2}', 'granted', 1, 2, 3);
+    INSERT INTO counting_milestone_rewards VALUES ('g', 'c', 25, 'waiting', '{"a":1}', NULL, 'pending', 4, NULL, NULL);`);
+  const rows = () => db.prepare(`SELECT guild_id, channel_id, milestone, user_id, reward_json, result_json, status,
+    created_at, granted_at, notice_sent_at FROM counting_milestone_rewards ORDER BY milestone`).all();
+  const before = rows();
+  db.exec(schema);
+  ensureRuntimeSchemaColumns(db);
+  ensureRuntimeSchemaColumns(db);
+  assert.deepEqual(rows(), before);
+  // The upgraded table is the same as a new one.
+  const columns = () => db.prepare("PRAGMA table_info(counting_milestone_rewards)").all();
+  const upgraded = columns();
+  db.exec("DROP TABLE counting_milestone_rewards");
+  db.exec(schema);
+  assert.deepEqual(upgraded, columns());
+  db.close();
+});
