@@ -1307,7 +1307,7 @@ Every result below comes from an isolated copy, never the workspace database.
 
 #### 1F Close-out — added 2026-12-31
 
-- [x] Commit Phase 1 on its own feature branch and open the PR (decision 1). Drop the local safety copies only after it is merged.
+- [x] Commit Phase 1 on its own feature branch and open the PR (decision 1): #270. Drop the local safety copies only after it is merged.
 - [x] Every subcommand of the shared action handler now runs in the transaction that rechecks the lease; `collections`, `decor`, `decor_sets_spec`, `specialize` and `fishing_menu` used to skip it. `pantry`, the multi-item sell buttons, `reset_tutorial`, `admin_stat`, `admin_spec`, `admin_recipe`, `admin_season_event` and `giveaway_winner` now use `mutatePlayerWithLock`. `daily_menu` moves in 2I.
 - [x] The twelve `noodleSocial.js` replies show a caught error's message only for known party rules, and the standard text otherwise.
 - [x] Decisions 6 (partial harvests) and 8 (rescue wording) applied.
@@ -1557,6 +1557,7 @@ Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliabil
   - Change: The items listed in 1F. Release sequence reordered around the January 2 date.
   - Behavior impact: A plot harvested in parts counts once for harvest quests. A stuck player who knows `simple_broth` is told how to recover, only while an order for it can be served. Unexpected party errors no longer show internal text. The converted commands reply after releasing the lock, and a repeated multi-item sell click cannot sell twice.
   - Risk and mitigation: A plot partly harvested before this deploy has already been credited once and will count once more when emptied.
+  - PR: #270 to `main`. On a clean checkout of the branch, 118 test files passed (812/812), with lint, syntax, action pinning and `review:guard`; the 119th file belongs to the separate guard change.
   - Verification: All 119 test files passed (826/826), run two at a time; `npm run lint`, `npm run check:syntax` and `npm run check:actions-pinned` passed. The new writer tests fail against the previous `noodle.js`. The workspace database checksum was unchanged.
 
 - [x] Reviewed all phases against the code and revised the plan
