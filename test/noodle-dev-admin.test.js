@@ -1,14 +1,53 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { noodleDevCommand } from "../src/commands/noodleDev.js";
-import { runNoodle } from "../src/commands/noodle.js";
-import { setPlayerShopLevel } from "../src/game/serve.js";
-import { unlockSpecialization } from "../src/game/specialization.js";
-import { getKitchenUnlockState, KITCHEN_UNLOCK_LEVEL } from "../src/game/kitchen.js";
-import { unlockRecipeForPlayer } from "../src/game/discovery.js";
+// Run against a temporary copy so the test never touches the local game database.
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "noodle-noodle-dev-admin-"));
+let db;
+after(() => {
+  db?.close();
+  fs.rmSync(fixture, { recursive: true, force: true });
+});
+fs.cpSync(path.join(root, "src"), path.join(fixture, "src"), { recursive: true });
+fs.cpSync(path.join(root, "content"), path.join(fixture, "content"), { recursive: true });
+fs.copyFileSync(path.join(root, "package.json"), path.join(fixture, "package.json"));
+fs.symlinkSync(path.join(root, "node_modules"), path.join(fixture, "node_modules"), "dir");
+const load = (relativePath) => import(pathToFileURL(path.join(fixture, relativePath)).href);
+
+const { openDb } = await load("src/db/index.js");
+const { noodleDevCommand } = await load("src/commands/noodleDev.js");
+const { runNoodle } = await load("src/commands/noodle.js");
+const { setPlayerShopLevel } = await load("src/game/serve.js");
+const { unlockSpecialization } = await load("src/game/specialization.js");
+const { getKitchenUnlockState, KITCHEN_UNLOCK_LEVEL } = await load("src/game/kitchen.js");
+const { unlockRecipeForPlayer } = await load("src/game/discovery.js");
+
+db = openDb();
 
 const DEV_ID = "705521883335885031";
+
+test("noodle-dev owner denial preserves the existing deferred window", async () => {
+  for (const [customId, expected] of [
+    ["noodle-dev:status:refresh:owner", "status panel"],
+    ["noodle-dev:dashboard:refresh:owner:0:0", "dashboard"]
+  ]) {
+    const calls = [];
+    await noodleDevCommand.handleComponent({
+      customId, user: { id: "another-user" }, deferred: true, replied: false,
+      message: { content: "", components: [{ type: 17 }] },
+      editReply: async () => calls.push(["edit"]),
+      followUp: async (payload) => calls.push(["followUp", payload])
+    });
+    assert.deepEqual(calls.map(([method]) => method), ["followUp"]);
+    assert.equal(calls[0][1].ephemeral, true);
+    assert.match(calls[0][1].content, new RegExp(expected));
+  }
+});
 
 test("noodle-dev command schema includes admin control group", () => {
   const schema = noodleDevCommand.data.toJSON();
@@ -335,27 +374,32 @@ test("unlockSpecialization adds unique ids without touching seen state", () => {
 test("unlockRecipeForPlayer validates and dedupes known recipes", () => {
   const content = {
     recipes: {
+      butter_noodles: { name: "Butter Noodles" },
       simple_broth: { name: "Simple Broth" }
     }
   };
   const player = {
     known_recipes: [],
     clues_owned: {
-      simple_broth: { count: 1 }
+      butter_noodles: { count: 1 }
     }
   };
 
-  const first = unlockRecipeForPlayer(player, content, "simple_broth");
-  const second = unlockRecipeForPlayer(player, content, "simple_broth");
+  const first = unlockRecipeForPlayer(player, content, "butter_noodles");
+  const second = unlockRecipeForPlayer(player, content, "butter_noodles");
 
   assert.equal(first.ok, true);
   assert.equal(first.added, true);
-  assert.deepEqual(player.known_recipes, ["simple_broth"]);
-  assert.equal(player.clues_owned.simple_broth, undefined);
+  assert.deepEqual(player.known_recipes, ["butter_noodles"]);
+  assert.equal(player.clues_owned.butter_noodles, undefined);
 
   assert.equal(second.ok, true);
   assert.equal(second.added, false);
-  assert.deepEqual(player.known_recipes, ["simple_broth"]);
+  assert.deepEqual(player.known_recipes, ["butter_noodles"]);
+
+  // Simple Broth is only available during rescue, so it can never be learned.
+  assert.equal(unlockRecipeForPlayer(player, content, "simple_broth").ok, false);
+  assert.deepEqual(player.known_recipes, ["butter_noodles"]);
 });
 test("noodle-dev admin autocomplete lists game updates, and record lists only for the dev admin", async () => {
   const run = async (userId, sub, focusedName, value = "", extra = {}) => {
@@ -383,7 +427,7 @@ test("noodle-dev admin autocomplete lists game updates, and record lists only fo
 
 test("listReconcilableDeliveryRecords returns only delivery_unknown records with readable labels", async () => {
   const { default: Database } = await import("better-sqlite3");
-  const { listReconcilableDeliveryRecords, listAwaitingValorGiveaways } = await import("../src/jobs/scheduledDelivery.js");
+  const { listReconcilableDeliveryRecords, listAwaitingValorGiveaways } = await load("src/jobs/scheduledDelivery.js");
   const db = new Database(":memory:");
   db.exec(`
     CREATE TABLE scheduled_game_updates (schedule_id TEXT, update_id TEXT, scheduled_at INTEGER, status TEXT);

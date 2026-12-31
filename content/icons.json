@@ -17,7 +17,16 @@
       "event_spring_blossoms": "<:spring_blossoms_event:1565198757224775700>",
       "event_summer_solstice": "<:summer_solstice_event:1565198758952701973>",
       "event_harvest_festival": "<:harvest_festival_event:1565198755613909082>",
-      "event_winter_market": "<:winter_market_event:1565198760303403110>"
+      "event_winter_market": "<:winter_market_event:1565198760303403110>",
+      "event_moonlit_night_market": "<:event_moonlit_night_market:1586271391362318336>",
+      "event_foragers_moon": "<:event_foragers_moon:1586271385267998860>",
+      "event_community_cook_off": "<:event_community_cook_off:1586271381148930108>",
+      "event_golden_ladle_rush": "<:event_golden_ladle_rush:1586271389483008000>",
+      "event_garden_bloom_festival": "<:event_garden_bloom_festival:1586271387436453948>",
+      "event_brothmakers_weekend": "<:event_brothmakers_weekend:1586271379618136185>",
+      "event_shared_table_relay": "<:event_shared_table_relay:1586271393073598636>",
+      "event_dockside_derby": "<:event_dockside_derby:1586271383237697647>"
+
     },
     "achievements": {
       "a_familiar_face": "<:regulars1_AFamiliarFace:1565209369228873780>",
@@ -204,7 +213,22 @@
       "cancel": "<:cancel:1470315381619953675>",
       "contribute": "<:contribute:1470315758025445531>",
       "refresh": "<:refresh:1470315389522018375>",
-      "skip": "<:skip:1470315397374021857>"
+      "skip": "<:skip:1470315397374021857>",
+      "x10": "<:x10:1586303303443030087>",
+      "x5": "<:x5:1586303301614567495>",
+      "x4": "<:x4:1586303299118825503>",
+      "x3": "<:x3:1586303296799383583>",
+      "x2": "<:x2:1586303294651764826>",
+      "x1": "<:x1:1586303292873646114>",
+      "plus10": "<:plus10:1586303291304714360>",
+      "plus5": "<:plus5:1586303289278861405>",
+      "plus1": "<:plus1:1586303287504674897>",
+      "minus5": "<:5_:1586303285701382225>",
+      "minus1": "<:1_:1586303283990110259>",
+      "minigame_prep": "<:minigame_prep:1586623647005548684>",
+      "minigame_heat": "<:minigame_heat:1586623643394515104>",
+      "minigame_plate": "<:minigame_plate:1586623645189546184>",
+      "minigame_serve": "<:minigame_serve:1586623649304018954>"
     },
     "status": {
       "cooldown": "<:cooldown:1470315383088218216>",
@@ -332,7 +356,7 @@
       "scene_banner_fishing": "https://noodlestory.lol/wp-content/uploads/2026/07/Fishing.png",
       "scene_banner_forage": "https://noodlestory.lol/wp-content/uploads/2026/07/Forage.png",
       "scene_banner_garden": "https://noodlestory.lol/wp-content/uploads/2026/07/Garden.png",
-      "scene_banner_giveaway": "https://noodlestory.lol/wp-content/uploads/2026/07/Giveaway.png",
+      "scene_banner_giveaway": "https://noodlestory.lol/wp-content/uploads/2026/12/scene_banner_giveaway.png",
       "scene_banner_kitchen": "https://noodlestory.lol/wp-content/uploads/2026/07/Kitchen.png",
       "scene_banner_leaderboard": "https://noodlestory.lol/wp-content/uploads/2026/07/Leaderboard.png",
       "scene_banner_market": "https://noodlestory.lol/wp-content/uploads/2026/07/Market.png",
@@ -356,12 +380,24 @@
       "scene_banner_tip": "https://noodlestory.lol/wp-content/uploads/2026/07/Tip.png",
       "scene_banner_upgrades": "https://noodlestory.lol/wp-content/uploads/2026/07/Upgrades.png",
       "scene_banner_vote_rewards": "https://noodlestory.lol/wp-content/uploads/2026/07/Vote_Rewards.png",
-      "scene_banner_achievements": "https://noodlestory.lol/wp-content/uploads/2026/10/Achievements.png"
+      "scene_banner_counting": "https://noodlestory.lol/wp-content/uploads/2026/12/scene_banner_counting.png",
+      "scene_banner_work_ping": "https://noodlestory.lol/wp-content/uploads/2026/12/scene_banner_work_ping.png",
+      "scene_banner_achievements": "https://noodlestory.lol/wp-content/uploads/2026/10/Achievements.png",
+      "scene_banner_event_moonlit_night_market": "https://noodlestory.lol/wp-content/uploads/2026/12/scene_banner_event_moonlit_night_market.png",
+      "scene_banner_event_foragers_moon": "https://noodlestory.lol/wp-content/uploads/2026/12/scene_banner_event_foragers_moon.png",
+      "scene_banner_event_community_cook_off": "https://noodlestory.lol/wp-content/uploads/2026/12/scene_banner_event_community_cook_off.png",
+      "scene_banner_event_golden_ladle_rush": "https://noodlestory.lol/wp-content/uploads/2026/12/scene_banner_event_golden_ladle_rush.png",
+      "scene_banner_event_garden_bloom_festival": "https://noodlestory.lol/wp-content/uploads/2026/12/scene_banner_event_garden_bloom_festival.png",
+      "scene_banner_event_brothmakers_weekend": "https://noodlestory.lol/wp-content/uploads/2026/12/scene_banner_event_brothmakers_weekend.png",
+      "scene_banner_event_shared_table_relay": "https://noodlestory.lol/wp-content/uploads/2026/12/scene_banner_event_shared_table_relay.png",
+      "scene_banner_event_dockside_derby": "https://noodlestory.lol/wp-content/uploads/2026/12/scene_banner_event_dockside_derby.png"
+
     },
     "staff_upgrades": {
       "staff_management": "<:staff_management:1470315769735676057>",
       "staff_slots": "<:staff_slots:1470315775154851850>",
       "staff_upgrades": "<:staff_upgrades:1470315775708368917>",
+      "staff_noodle_courier": "<:staff_noodle_courier:1586271394830745760>",
       "upgrades": "<:upgrades:1470315778065698978>"
     },
     "collections": {

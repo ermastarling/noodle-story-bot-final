@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { newPlayerProfile } from "../src/game/player.js";
-import { runPrepChefAutoBuyForTest } from "../src/commands/noodle.js";
+
+// Keep the test off the on-disk game database.
+process.env.NOODLE_SKIP_DB = "1";
+
+const { runPrepChefAutoBuyForTest } = await import("../src/commands/noodle.js");
 
 function fixture(prices) {
   const player = newPlayerProfile("prep-chef-test");

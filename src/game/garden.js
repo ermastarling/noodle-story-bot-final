@@ -438,7 +438,8 @@ export function harvestGardenPlots(
     added: totalAdded,
     seedBonus,
     anyHarvestable,
-    harvestedPlots: results.filter((r) => r.added > 0).length
+    // A plot left partly full by pantry capacity counts once, on the harvest that empties it.
+    completedPlots: results.filter((r) => r.added > 0 && r.leftover === 0).length
   };
 }
 
@@ -447,6 +448,7 @@ export function autoHarvestReadyPlots(player, content, effects = {}, { now = Dat
   const harvested = result.results.filter((r) => !r.notReady && r.added > 0);
   return {
     harvested,
+    completedPlots: result.completedPlots,
     seedBonus: result.seedBonus,
     added: result.added
   };

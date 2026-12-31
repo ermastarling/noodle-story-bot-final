@@ -41,6 +41,8 @@ NOODLE_GAME_UPDATES_COPY_APPROVED=0
 NOODLE_GAME_UPDATES_PRODUCTION_ENABLED=0
 NOODLE_GAME_UPDATES_CHANNEL_ID=
 NOODLE_GAME_UPDATES_EVENTS_ROLE_ID=
+# Leave unset except for a release deployment; see docs/ENVIRONMENT.md.
+NOODLE_RELEASE_RESTART_UPDATE_ID=
 
 # Telemetry collection and measured health reports
 NOODLE_TELEMETRY_LOG_DISABLED=0
@@ -127,6 +129,7 @@ Private canaries have no entry button or reward side effects. Prize definitions 
 | `NOODLE_GAME_UPDATES_PRODUCTION_ENABLED` | Defaults disabled; set `1` after canary review | Separately approves production-channel delivery. |
 | `NOODLE_GAME_UPDATES_CHANNEL_ID` | Required for production delivery | Production update destination; ignored during private-canary routing. |
 | `NOODLE_GAME_UPDATES_EVENTS_ROLE_ID` | Required for all production game updates | Second role tagged by production game updates, alongside `NOODLE_ROLLOUT_ANNOUNCEMENTS_ROLE_ID`; season/event copy can place this mention at its role placeholder. Suppressed in private canaries. |
+| `NOODLE_RELEASE_RESTART_UPDATE_ID` | Unset by default; set to one `content/game-updates.md` ID only for a release deployment | Makes the next start the designated release restart: freezes update-gift eligibility for that update and, for `v0-7-1`, completes the Seasonal Supper Rush compensation once. See `docs/ENVIRONMENT.md` for the operating steps. |
 
 Manual updates are previewed and scheduled through `/noodle-dev admin`; season transitions are tracked while delivery remains gated. Scheduled content is in `content/game-updates.md`.
 
@@ -161,4 +164,4 @@ The report summarizes sampled bot interactions, instrumented job runs, hard oper
 | `NOODLE_BACKUP_RETAIN` | `14` | Number of dated backups to retain when set to a positive integer. |
 | `NOODLE_BACKUP_ON_START` | Enabled unless set to `0` | Controls the delayed startup backup; does not disable the scheduled daily backup. |
 
-Take and verify a fresh backup and complete a restore drill before production schema or profile migrations.
+The maintainer reports that production backups exist and are being written. Backup existence does not establish that restoration was tested. Assess whether a fresh backup or separate restore drill is necessary for each migration; use consistent SQLite backups and preserve `data/` on deployment. Follow the no-downtime, no-PebbleHost-Node-command baseline in [CHANGE_PLAN_TEMPLATE.md](./CHANGE_PLAN_TEMPLATE.md).

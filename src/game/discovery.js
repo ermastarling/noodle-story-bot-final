@@ -42,6 +42,7 @@ export function unlockRecipeForPlayer(player, content, recipeId) {
 
   const recipe = content?.recipes?.[normalizedRecipeId] ?? null;
   if (!recipe) return { ok: false, reason: "Recipe not found." };
+  if (normalizedRecipeId === FALLBACK_RECIPE_ID) return { ok: false, reason: "This recipe is only available during rescue." };
 
   if (!Array.isArray(player.known_recipes)) {
     player.known_recipes = [];

@@ -22,6 +22,13 @@ export function computeDailyReward(rewardsContent, streakDays) {
   return total;
 }
 
+export function getNextDailyRewardStreak(player, now = nowTs()) {
+  const lastClaimedAt = player?.daily?.last_claimed_at;
+  const yesterdayKey = dayKeyUTC(now - 24 * 60 * 60 * 1000);
+  const isStreak = lastClaimedAt && dayKeyUTC(lastClaimedAt) === yesterdayKey;
+  return isStreak ? (player.daily.streak_days || 0) + 1 : 1;
+}
+
 export function claimDailyReward(player, rewardsContent, now = nowTs()) {
   if (!player.daily) player.daily = { last_claimed_at: null, streak_days: 0, streak_last_day: null };
 
@@ -34,9 +41,7 @@ export function claimDailyReward(player, rewardsContent, now = nowTs()) {
     return { ok: false, message: "Daily reward already claimed today." };
   }
 
-  const yesterdayKey = dayKeyUTC(now - 24 * 60 * 60 * 1000);
-  const isStreak = lastClaimedKey === yesterdayKey;
-  const newStreak = isStreak ? (player.daily.streak_days || 0) + 1 : 1;
+  const newStreak = getNextDailyRewardStreak(player, now);
 
   player.daily.streak_days = newStreak;
   player.daily.streak_last_day = todayKey;

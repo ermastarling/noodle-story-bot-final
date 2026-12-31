@@ -12,8 +12,12 @@ import {
 } from "../src/ui/profileFlowV2.js";
 import { loadNewsContent } from "../src/content/index.js";
 import { hasUnreadNewsUpdate, markNewsAsSeen } from "../src/util/news.js";
-import { noodleMainMenuRowNoProfile } from "../src/commands/noodle.js";
-import { statsViewButtons } from "../src/commands/noodleSocial.js";
+
+// Keep the test off the on-disk game database.
+process.env.NOODLE_SKIP_DB = "1";
+
+const { noodleMainMenuRowNoProfile } = await import("../src/commands/noodle.js");
+const { statsViewButtons } = await import("../src/commands/noodleSocial.js");
 
 test("News buttons highlight the hotfix until it is read", () => {
   const news = loadNewsContent();

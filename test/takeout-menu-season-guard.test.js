@@ -94,7 +94,11 @@ test("Takeout menu season guard: takeout flow uses filtered recipe ids", () => {
 
   assert.match(
     takeoutBlock,
-    /const availableRecipeIds = filterRecipeIdsByActiveSeasonEvent\(getValidAvailableRecipeIds\(p\), s\);/,
+    /const availableRecipeIds = getMenuRecipeIds\(p, s\);/,
     "Takeout menu options should be based on season/event-filtered recipe ids"
+  );
+  assert.match(
+    noodleSource,
+    /function getMenuRecipeIds\(player, server\) \{\s+return filterRecipeIdsByActiveSeasonEvent\(getValidAvailableRecipeIds\(player\), server\)\s+\.filter\(\(recipeId\) => recipeId !== FALLBACK_RECIPE_ID\);/
   );
 });

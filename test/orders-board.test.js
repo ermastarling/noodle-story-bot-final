@@ -314,6 +314,23 @@ test("Orders: unavailable menu recipes fall back to learned recipes and rescue r
 	}).orders;
 	assert.ok(rescueOrders.length > 0);
 	assert.ok(rescueOrders.every((order) => order.recipe_id === "simple_broth"));
+
+	// After rescue the recipe leaves the board, even if it is saved as learned, on the menu or as a stale grant.
+	playerState.coins = 10;
+	playerState.known_recipes.push("simple_broth");
+	playerState.daily_order_menu_recipe_ids = ["simple_broth"];
+	ensureDailyOrdersForPlayer(playerState, settings, seasonalContent, "winter", "s1", "menu-user");
+	const recoveredOrders = generateOrderPageForPlayer({
+		playerState,
+		settings,
+		content: seasonalContent,
+		activeSeason: "winter",
+		serverId: "s1",
+		userId: "menu-user",
+		pageSize: 10
+	}).orders;
+	assert.ok(recoveredOrders.length > 0);
+	assert.ok(recoveredOrders.every((order) => order.recipe_id === "classic_soy_ramen"));
 });
 
 test("Orders: a depleted board provides a tutorial-only replay order without restoring regular availability", () => {

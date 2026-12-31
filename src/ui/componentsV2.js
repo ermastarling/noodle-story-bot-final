@@ -1,6 +1,7 @@
 import { theme } from "./theme.js";
 import { getSceneBannerUrl } from "./icons.js";
 import { normalizeRawContainerPayload } from "../util/rawPayload.js";
+import { markPublicResponseResolved } from "../infra/interactionErrorResponse.js";
 import { REST } from "@discordjs/rest";
 
 const MESSAGE_FLAG_EPHEMERAL = 1 << 6;
@@ -902,10 +903,12 @@ export async function rawWebhookEditOriginal(interaction, payload) {
   if (!interaction?.client?.api || !applicationId || !token) {
     throw new Error("Raw webhook edit unavailable: missing client api/applicationId/token");
   }
-  return interaction.client.api
+  const result = await interaction.client.api
     .webhooks(applicationId, token)
     .messages("@original")
     .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
+  markPublicResponseResolved(interaction);
+  return result;
 }
 
 export async function replyOrEditInteraction(interaction, payload) {

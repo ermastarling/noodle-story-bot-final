@@ -1,6 +1,7 @@
 import { dayKeyUTC, nowTs } from "../util/time.js";
 import { makeStreamRng, weightedPick } from "../util/rng.js";
 import { applySxpLevelUp } from "./serve.js";
+import { getQuestClaimCandidates, preserveSeasonalCompensation, seasonalCompensationKey } from "./questCompensation.js";
 
 const LEGACY_SEASONAL_TIER_QUEST_IDS = new Set([
   "seasonal_lantern_service",
@@ -162,6 +163,7 @@ function trimCadenceQuestsInPlace(questsState, cadence, keepCount) {
 
   const toDrop = active.slice(keepCount);
   for (const entry of toDrop) {
+    if (cadence === "seasonal") preserveSeasonalCompensation(questsState, entry.quest);
     delete questsState.active[entry.id];
   }
 }
@@ -174,6 +176,15 @@ function isQuestTemplateEligible(template, playerLevel) {
   if (Number.isFinite(maxLevel) && maxLevel > 0 && playerLevel > maxLevel) return false;
 
   return true;
+}
+
+// Story and seasonal quests rotate when these keys change. Pass them wherever progress can be the
+// first quest activity after a change, or the credit goes to the old assignment.
+export function buildQuestOptions(season, activeEventId) {
+  return {
+    storyKey: activeEventId ? `story:${activeEventId}` : "story:default",
+    seasonKey: season ?? "seasonal:default"
+  };
 }
 
 export function ensureQuests(player, questsContent, userId, now = nowTs(), options = {}) {
@@ -286,7 +297,10 @@ export function ensureQuests(player, questsContent, userId, now = nowTs(), optio
   if (seasonalCount <= 0) {
     if (quests.seasonal_key !== null) {
       for (const [id, quest] of Object.entries(quests.active)) {
-        if (quest.cadence === "seasonal") delete quests.active[id];
+        if (quest.cadence === "seasonal") {
+          preserveSeasonalCompensation(quests, quest);
+          delete quests.active[id];
+        }
       }
       quests.seasonal_key = null;
     }
@@ -294,7 +308,10 @@ export function ensureQuests(player, questsContent, userId, now = nowTs(), optio
     const seasonalTemplates = templates.filter((q) => q.cadence === "seasonal" && isQuestTemplateEligible(q, playerLevel));
     if (seasonalTemplates.length > 0 && seasonalKey !== quests.seasonal_key) {
       for (const [id, quest] of Object.entries(quests.active)) {
-        if (quest.cadence === "seasonal") delete quests.active[id];
+        if (quest.cadence === "seasonal") {
+          preserveSeasonalCompensation(quests, quest);
+          delete quests.active[id];
+        }
       }
       const rng = makeStreamRng({ mode: "seeded", seed: 5051, streamName: "quests-seasonal", serverId: userId, dayKey: seasonalKey });
       const picks = pickQuestTemplates(rng, seasonalTemplates, seasonalCount);
@@ -330,27 +347,99 @@ export function ensureQuests(player, questsContent, userId, now = nowTs(), optio
   return quests;
 }
 
-export function applyQuestProgress(player, questsContent, userId, event, now = nowTs(), options = {}) {
-  const quests = ensureQuests(player, questsContent, userId, now, options);
+function completeQuest(player, quests, quest, now) {
+  // Takeout credits hours that can precede a lazily created assignment.
+  quest.completed_at = Math.max(now, Number(quest.assigned_at) || 0);
+  quests.completed.push(quest.instance_id);
+  player.lifetime ??= {};
+  player.lifetime.quests_completed_by_type ??= {};
+  const cadence = String(quest.cadence ?? "other");
+  player.lifetime.quests_completed_by_type[cadence] =
+    (Number(player.lifetime.quests_completed_by_type[cadence]) || 0) + 1;
+}
+
+export function completeSeasonalCompensationAssignment(player, assignment, now = nowTs()) {
+  const validText = (value) => typeof value === "string" && value.trim().length > 0;
+  if (!assignment || typeof assignment !== "object" || Array.isArray(assignment)
+    || !validText(assignment.campaign_id) || !validText(assignment.occurrence_id)
+    || !validText(assignment.instance_id) || !Number.isSafeInteger(assignment.assigned_at) || assignment.assigned_at <= 0
+    || !Number.isSafeInteger(now) || now < assignment.assigned_at
+    || !assignment.reward || typeof assignment.reward !== "object" || Array.isArray(assignment.reward)
+    || Object.keys(assignment.reward).some((key) => !["coins", "sxp", "rep"].includes(key))
+    || Object.values(assignment.reward).some((value) => !Number.isSafeInteger(value) || value < 0)) {
+    throw new Error("Invalid captured seasonal compensation assignment.");
+  }
+  if (!player || typeof player !== "object" || Array.isArray(player)) {
+    throw new Error("Invalid seasonal compensation player.");
+  }
+  const quests = player?.quests;
+  if (quests != null && (typeof quests !== "object" || Array.isArray(quests)
+    || (quests.active != null && (typeof quests.active !== "object" || Array.isArray(quests.active))))) {
+    throw new Error("Invalid seasonal compensation quest state.");
+  }
+  const quest = quests?.active?.[assignment.instance_id];
+  if (!quest) return { status: "missing" };
+  if (!Array.isArray(quests.completed)
+    || !Number.isSafeInteger(quest.target) || quest.target <= 0
+    || !Number.isSafeInteger(quest.progress) || quest.progress < 0 || quest.progress > quest.target
+    || (quest.completed_at != null && (quest.progress !== quest.target
+      || !Number.isSafeInteger(quest.completed_at) || quest.completed_at > now))
+    || (quest.claimed_at != null && (!Number.isSafeInteger(quest.claimed_at) || quest.claimed_at > now))) {
+    throw new Error("Invalid seasonal compensation quest state.");
+  }
+  const marker = {
+    campaign_id: assignment.campaign_id,
+    occurrence_id: assignment.occurrence_id,
+    instance_id: assignment.instance_id,
+    assigned_at: assignment.assigned_at
+  };
+  const candidate = { ...quest, completed_at: quest.completed_at ?? now, seasonal_compensation: marker };
+  const key = seasonalCompensationKey(candidate);
+  const preserved = quests.preserved_seasonal_compensations;
+  if (preserved != null && (typeof preserved !== "object" || Array.isArray(preserved))) {
+    throw new Error("Invalid preserved seasonal compensation state.");
+  }
+  if (preserved && Object.hasOwn(preserved, key)) {
+    throw new Error("Duplicate seasonal compensation assignment.");
+  }
+  const savedReward = assignment.reward;
+  if (JSON.stringify(Object.entries(savedReward).sort()) !== JSON.stringify(Object.entries(quest.reward).sort())) {
+    throw new Error("Seasonal compensation reward no longer matches the captured assignment.");
+  }
+  if (quest.seasonal_compensation && seasonalCompensationKey(quest) !== key) {
+    throw new Error("Seasonal compensation assignment conflicts with an existing marker.");
+  }
+  if (quest.claimed_at != null) return { status: "already_claimed" };
+  if (quest.seasonal_compensation) return { status: "already_processed" };
+  const wasComplete = quest.completed_at != null;
+  if (!wasComplete) {
+    if ((player.lifetime != null && (typeof player.lifetime !== "object" || Array.isArray(player.lifetime)))
+      || (player.lifetime?.quests_completed_by_type != null
+        && (typeof player.lifetime.quests_completed_by_type !== "object" || Array.isArray(player.lifetime.quests_completed_by_type)))) {
+      throw new Error("Invalid seasonal compensation completion bookkeeping.");
+    }
+    quest.progress = quest.target;
+    completeQuest(player, quests, quest, now);
+  }
+  quest.seasonal_compensation = marker;
+  return { status: wasComplete ? "already_completed" : "completed" };
+}
+
+function advanceQuestProgress(player, quests, event, now, eligible = () => true) {
   const updated = [];
   const baseAmount = Math.max(0, Number(event.amount ?? 1));
 
   for (const quest of Object.values(quests.active)) {
     if (quest.type !== event.type) continue;
     if (quest.completed_at) continue;
+    if (!eligible(quest)) continue;
 
     const amount = getProgressAmountForQuest(quest, event, baseAmount);
     if (amount <= 0) continue;
 
     quest.progress = Math.min(quest.target, (quest.progress || 0) + amount);
     if (quest.progress >= quest.target) {
-      quest.completed_at = now;
-      quests.completed.push(quest.instance_id);
-      player.lifetime ??= {};
-      player.lifetime.quests_completed_by_type ??= {};
-      const cadence = String(quest.cadence ?? "other");
-      player.lifetime.quests_completed_by_type[cadence] =
-        (Number(player.lifetime.quests_completed_by_type[cadence]) || 0) + 1;
+      completeQuest(player, quests, quest, now);
       updated.push(quest);
     }
   }
@@ -358,11 +447,65 @@ export function applyQuestProgress(player, questsContent, userId, event, now = n
   return updated;
 }
 
+export function applyQuestProgress(player, questsContent, userId, event, now = nowTs(), options = {}) {
+  const quests = ensureQuests(player, questsContent, userId, now, options);
+  return advanceQuestProgress(player, quests, event, now);
+}
+
+// Credits one simulated Takeout hour to the saved assignments whose window contains that
+// whole hour. Assignments are created lazily, so the window is the cadence key (or the season
+// occurrence), not `assigned_at`; callers rotate quests between hours of different days.
+export function applyTakeoutQuestProgress(player, {
+  amount, recipeTier, recipeSeason = null, hourStart, hourEnd, seasonOccurrence = null
+}) {
+  const quests = player?.quests;
+  if (!quests?.active || !Number.isFinite(hourStart) || !Number.isFinite(hourEnd) || hourEnd <= hourStart) return [];
+  if (!quests.completed) quests.completed = [];
+  if (!Array.isArray(quests.completed)) throw new Error("Stored completed quests are invalid.");
+  const cadenceWindows = {
+    daily: [dayKeyUTC, "daily_day"],
+    weekly: [getWeekKey, "weekly_week"],
+    monthly: [getMonthKey, "monthly_month"]
+  };
+  // The season label repeats, so seasonal credit needs the occurrence the hour fell in.
+  const occurrence = seasonOccurrence
+    && typeof seasonOccurrence.season === "string" && seasonOccurrence.season
+    && Number.isFinite(seasonOccurrence.start) && Number.isFinite(seasonOccurrence.end)
+    && seasonOccurrence.start <= hourStart && hourEnd <= seasonOccurrence.end
+    ? seasonOccurrence
+    : null;
+  const seasonalServe = recipeTier === "seasonal" && Boolean(occurrence)
+    && (!recipeSeason || recipeSeason === occurrence.season);
+  const eligible = (quest) => {
+    const assignedAt = Number(quest.assigned_at);
+    if (!Number.isFinite(assignedAt) || assignedAt <= 0) return false;
+    if (quest.cadence === "seasonal") {
+      return Boolean(occurrence)
+        && assignedAt >= occurrence.start && assignedAt < occurrence.end
+        && quests.seasonal_key === occurrence.season
+        && quest.instance_id === `${quest.quest_id}:${occurrence.season}`;
+    }
+    const window = cadenceWindows[quest.cadence];
+    if (!window) return false;
+    const [keyFor, storedKey] = window;
+    const key = keyFor(hourStart);
+    return key === keyFor(hourEnd - 1)
+      && quests[storedKey] === key
+      && quest.instance_id === `${quest.quest_id}:${key}`;
+  };
+  return advanceQuestProgress(player, quests, {
+    type: "serve",
+    amount,
+    // A seasonal recipe served outside its evidenced season still counts as a plain serve.
+    recipeTier: recipeTier === "seasonal" && !seasonalServe ? null : recipeTier
+  }, hourEnd, eligible);
+}
+
 export function claimCompletedQuests(player) {
   const quests = ensureQuestState(player);
   const claimed = [];
 
-  for (const quest of Object.values(quests.active)) {
+  for (const quest of getQuestClaimCandidates(player)) {
     if (!quest.completed_at || quest.claimed_at) continue;
     quest.claimed_at = nowTs();
     quests.claimed.push(quest.instance_id);
@@ -388,6 +531,7 @@ export function claimCompletedQuests(player) {
 
 export function getQuestSummary(player, questsContent, userId, now = nowTs(), options = {}) {
   const quests = ensureQuests(player, questsContent, userId, now, options);
-  const active = Object.values(quests.active);
+  const current = new Set(Object.values(quests.active));
+  const active = getQuestClaimCandidates(player).filter((quest) => current.has(quest) || !quest.claimed_at);
   return { active };
 }

@@ -43,3 +43,39 @@ rollout_summary: true
 > • Recipe wording updated, it now says **Discovered** to better match how you find new recipes.
 
 > • **Coming soon:** a **Counting Channel** in the Official Server where the community counts together and reaches milestones for coins, REP, SXP, and recipe clues. Stay tuned!
+
+---
+id: v0-7-1
+title: Noodle Story Update: More Ways to Cook, Grow, and Play
+rollout_summary: false
+---
+**A fresh batch of improvements is being served!**
+
+• **Introducing Noodle Story Specials!**
+> Eight themed weekend events bring fresh goals and rewards to your shop: **Moonlit Night Market, Forager’s Moon, Community Cook-Off, Golden Ladle Rush, Garden Bloom Festival, Brothmaker’s Weekend, Shared Table Relay, and Dockside Derby.** Visit the **Events** menu to learn more!
+
+• **Noodle Courier**
+> A new rare staff member is ready to help with the dinner rush! Send your Courier to serve cooked bowls that match available orders and earn your usual serving rewards. Level up your Courier to serve more orders per trip.
+
+• **Community Counting Channel**
+> Count together in the Official Server and reach milestones for coins, REP, SXP, and recipe clues for your shop.
+
+• **Quest progress**
+> Missing seasonal quest credit will be compensated to eligible shops. Blessing visits through slash commands count toward related quests and achievements, and both manual and automatic harvests count toward daily harvest quests.
+
+• **Upgrade and recovery flows**
+> Upgrade purchases tell you when you are short on coins, and rescue and sell menus offer more helpful guidance.
+
+• **Cooking menus** make planning easier!
+> Forage and fishing menus show ingredients needed for active orders, just like your market shopping list. Find broths in the Recipes menu, browse alphabetized dropdowns, and select all actionable orders on the current order-board page, up to your order limit.
+
+• **Shared orders**
+> You can now see which party members contributed each ingredient and how much in your current shared order details.
+
+• **Player Settings**
+> Set your in-game preferences from Customize, including reminders, optional menu buttons, and whether party members can start shared orders.
+
+• **Update gifts**
+> When Noodle Story receives a massive update like this one, expect a gift from the developer to claim in the **News** menu.
+
+Let's keep cooking! <:slurp:1490910776863621230>

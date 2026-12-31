@@ -67,6 +67,7 @@ export function purchaseUpgrade(player, upgradeId, upgradesContent) {
   if (player.coins < cost) {
     return { 
       success: false, 
+      reason: "insufficient_coins",
       message: `Not enough coins. Need ${cost}c.`, 
       cost, 
       newLevel: currentLevel 
