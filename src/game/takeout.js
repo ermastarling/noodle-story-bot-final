@@ -469,14 +469,17 @@ export function processTakeoutCatchup(player, {
   };
 }
 
-// Quests rotate lazily on UTC day boundaries. Hours from before today are credited to the
-// saved assignments first; `rotateQuests` then brings in today's assignments for the rest.
+// Quests rotate lazily on UTC day boundaries. Hours up to the end of the saved quest day are
+// credited to the saved assignments first; `rotateQuests` then brings in today's assignments.
+// Hours of any day in between still count for a week, month or season that is current today.
 export function processTakeoutCatchupAroundQuestRotation(player, options = {}, rotateQuests = () => {}) {
   const now = options.now ?? nowTs();
   const dayStart = Math.floor(now / TAKEOUT_DAY_MS) * TAKEOUT_DAY_MS;
+  const savedDayEnd = Date.parse(`${player?.quests?.daily_day}T00:00:00Z`) + TAKEOUT_DAY_MS;
+  const rotatesAt = Number.isFinite(savedDayEnd) ? Math.min(savedDayEnd, dayStart) : dayStart;
   const shift = player?.takeout?.shift;
-  const earlier = shift?.status === "active" && Number(shift.started_at) < dayStart
-    ? processTakeoutCatchup(player, { ...options, now: dayStart })
+  const earlier = shift?.status === "active" && Number(shift.started_at) < rotatesAt
+    ? processTakeoutCatchup(player, { ...options, now: rotatesAt })
     : null;
   rotateQuests();
   const result = processTakeoutCatchup(player, { ...options, now });
