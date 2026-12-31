@@ -1,15 +1,37 @@
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert";
-import {
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// Run against a temporary copy so the test never touches the local game database.
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "noodle-staff-"));
+let db;
+after(() => {
+  db?.close();
+  fs.rmSync(fixture, { recursive: true, force: true });
+});
+fs.cpSync(path.join(root, "src"), path.join(fixture, "src"), { recursive: true });
+fs.cpSync(path.join(root, "content"), path.join(fixture, "content"), { recursive: true });
+fs.copyFileSync(path.join(root, "package.json"), path.join(fixture, "package.json"));
+fs.symlinkSync(path.join(root, "node_modules"), path.join(fixture, "node_modules"), "dir");
+const load = (relativePath) => import(pathToFileURL(path.join(fixture, relativePath)).href);
+
+const { openDb } = await load("src/db/index.js");
+const {
   levelUpStaff,
   getMaxStaffCapacity,
   calculateStaffEffects,
   getStaffLevels,
   calculateStaffCost,
   getStaffUnlockStatus
-} from "../src/game/staff.js";
-import { loadStaffContent } from "../src/content/index.js";
-import { noodleStaffHandler } from "../src/commands/noodleStaff.js";
+} = await load("src/game/staff.js");
+const { loadStaffContent } = await load("src/content/index.js");
+const { noodleStaffHandler } = await load("src/commands/noodleStaff.js");
+
+db = openDb();
 
 const staffContent = loadStaffContent();
 
@@ -345,8 +367,8 @@ test("Staff command wrapper: acknowledged V2 payload falls back to editReply whe
 });
 
 test("Cook bonuses: each staff and upgrade effect applies independently of the others", async () => {
-  const { calculateCombinedEffects } = await import("../src/game/upgrades.js");
-  const { loadUpgradesContent } = await import("../src/content/index.js");
+  const { calculateCombinedEffects } = await load("src/game/upgrades.js");
+  const { loadUpgradesContent } = await load("src/content/index.js");
   const upgradesContent = loadUpgradesContent();
   const combine = (player) => calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects);
   const base = () => ({ ...makeTestPlayer(), shop_level: 1 });
@@ -379,8 +401,8 @@ test("Cook bonuses: each staff and upgrade effect applies independently of the o
 });
 
 test("Cook bonuses: every staff member and upgrade contributes only its own effects, and any pair sums exactly", async () => {
-  const { calculateCombinedEffects } = await import("../src/game/upgrades.js");
-  const { loadUpgradesContent } = await import("../src/content/index.js");
+  const { calculateCombinedEffects } = await load("src/game/upgrades.js");
+  const { loadUpgradesContent } = await load("src/content/index.js");
   const upgradesContent = loadUpgradesContent();
   const combine = (player) => calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects);
   const fresh = () => ({ ...makeTestPlayer(), shop_level: 99, upgrades: {}, staff_levels: {} });

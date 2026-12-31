@@ -2,10 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { buildProfileHomeV2Message } from "../src/ui/profileFlowV2.js";
-import {
+
+// Keep the test off the on-disk game database.
+process.env.NOODLE_SKIP_DB = "1";
+
+const {
   applyPersistentNoticeCardsForTest,
   convertLegacyEmbedPayloadToComponentsV2ForTest
-} from "../src/commands/noodle.js";
+} = await import("../src/commands/noodle.js");
 
 function extractTextComponents(nodes = []) {
   const out = [];
