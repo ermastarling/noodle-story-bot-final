@@ -62,6 +62,10 @@ export async function sendInteractionErrorWithFallback(
       }
     } catch (error) {
       logger.error("Failed to resolve deferred command response:", error?.message ?? error);
+      if (isMissingAccessError(originalError) || isMissingAccessError(error)) {
+        await sendMissingAccessDm(interaction);
+      }
+      return false;
     }
   }
 
