@@ -146,7 +146,7 @@ test("error response failures are logged and missing access invokes the DM fallb
   const errors = [];
   const dms = [];
   const interaction = {
-    deferred: true, replied: false, isCommand: () => true,
+    deferred: true, replied: false, ephemeral: true, isCommand: () => true,
     editReply: async () => { throw new Error("placeholder failed"); },
     followUp: async () => { throw Object.assign(new Error("missing access"), { code: 50001 }); }
   };
@@ -167,4 +167,37 @@ test("an unacknowledged error receives an initial private reply", async () => {
     isMissingAccessError: () => false, sendMissingAccessDm: async () => {}
   }), true);
   assert.deepEqual(response, { content: "error", flags: 64, ephemeral: true });
+});
+
+test("a public slash placeholder that cannot be resolved never receives the private error", async () => {
+  for (const missingAccess of [false, true]) {
+    const calls = [];
+    const interaction = {
+      deferred: true, replied: false, ephemeral: false,
+      isChatInputCommand: () => true,
+      editReply: async () => { calls.push("edit"); throw new Error("temporary failure"); },
+      followUp: async (payload) => calls.push(payload)
+    };
+    const sent = await sendInteractionErrorWithFallback(interaction, "private details", new Error("original"), {
+      isMissingAccessError: () => missingAccess,
+      sendMissingAccessDm: async () => { calls.push("dm"); },
+      logger: { error: () => calls.push("log") }
+    });
+    assert.equal(sent, false);
+    assert.deepEqual(calls, missingAccess ? ["edit", "log", "dm"] : ["edit", "log"]);
+  }
+});
+
+test("a private slash reply that cannot be edited still falls back to a private follow-up", async () => {
+  const calls = [];
+  const sent = await sendInteractionErrorWithFallback({
+    deferred: true, replied: false, ephemeral: true,
+    isChatInputCommand: () => true,
+    editReply: async () => { throw new Error("temporary failure"); },
+    followUp: async (payload) => calls.push(payload)
+  }, "private details", new Error("original"), {
+    isMissingAccessError: () => false, sendMissingAccessDm: async () => {}, logger: { error: () => {} }
+  });
+  assert.equal(sent, true);
+  assert.deepEqual(calls, [{ content: "private details", flags: 64, ephemeral: true }]);
 });

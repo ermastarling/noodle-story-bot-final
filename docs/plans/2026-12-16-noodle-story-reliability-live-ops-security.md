@@ -1300,7 +1300,7 @@ Every result below comes from an isolated copy, never the workspace database.
 
 - Garden: a plot harvested partly and then fully across two interactions credits two `garden_harvest` plots (`src/game/garden.js`; `test/garden-quest-progress.test.js` encodes it). Needs a maintainer decision; unchanged.
 - Rescue: the approved active-rescue text is delivered through the existing "Rescue Mode" card rather than the main container body, and repeats on each non-silent command while deadlocked. There is no approved `{available_action_prompt}` wording for players who already know `simple_broth`, are in rescue cooldown, or receive fail-streak relief. The deferred notice is at most once per board day because its marker is saved before sending. An ephemeral rejection that carries notice cards renders a "Status unavailable." container.
-- Responses: `sendInteractionErrorWithFallback` still follows up after a failed placeholder edit; `noodleSocial.js` `componentCommit` has two direct follow-ups; twelve `noodleSocial.js` replies pass a caught error's message to the player; shared-order cancel/completion with malformed contribution rows is not hardened.
+- Responses: `noodleSocial.js` `componentCommit` has two direct follow-ups; twelve `noodleSocial.js` replies pass a caught error's message to the player; shared-order cancel/completion with malformed contribution rows is not hardened.
 - Quests: `getQuestClaimCandidates` throws on an invalid compensation marker (deliberate and tested); rejected cook steps still persist housekeeping.
 - Coordination: the partially coordinated writers above.
 - Local safety copies of the pre-refresh work (`stash@{0}` and `/workspaces/.noodle-wip-backups/`) can be dropped once this state is committed.
@@ -1574,6 +1574,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] Kept private error text out of public slash replies
+  - Date: 2026-12-31
+  - File(s): `src/infra/interactionErrorResponse.js`, `test/index-interaction-defer-regression.test.js`, this plan
+  - Change: When the public placeholder of a slash command cannot be edited, `sendInteractionErrorWithFallback` stops instead of sending a private follow-up, which Discord would show publicly. Found by the review of #271; previously accepted as an open item.
+  - Behavior impact: In that rare case the player sees no error text. A missing-access error still sends the direct message.
+  - Risk and mitigation: Private replies and component errors keep their follow-up, which stays private.
+  - Verification: On a clean checkout of the branch, 119 test files passed (819/819), with lint, syntax, action pinning and `review:guard`. The public-reply test fails against the previous source. The workspace database checksum was unchanged.
 
 - [x] Fixed the third #270 review finding: repeated store purchases
   - Date: 2026-12-31

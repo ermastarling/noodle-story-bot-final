@@ -51,8 +51,9 @@ export async function sendInteractionErrorWithFallback(
   const privatePayload = { content: message, flags: EPHEMERAL, ephemeral: true };
 
   if (isSlash && interaction.deferred && !interaction.replied) {
+    const isPrivate = interaction.ephemeral === true;
     try {
-      if (interaction.ephemeral === true) {
+      if (isPrivate) {
         await interaction.editReply({ content: message });
         return true;
       }
@@ -62,10 +63,11 @@ export async function sendInteractionErrorWithFallback(
       }
     } catch (error) {
       logger.error("Failed to resolve deferred command response:", error?.message ?? error);
-      if (isMissingAccessError(originalError) || isMissingAccessError(error)) {
-        await sendMissingAccessDm(interaction);
+      // The next follow-up would fill the public placeholder, so the private message must not be sent.
+      if (!isPrivate) {
+        if (isMissingAccessError(originalError) || isMissingAccessError(error)) await sendMissingAccessDm(interaction);
+        return false;
       }
-      return false;
     }
   }
 
