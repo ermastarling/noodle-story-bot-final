@@ -921,10 +921,9 @@ function enqueuePersistentV2NoticeCards(player, notices = []) {
 }
 
 // Saves the points for served event bowls and queues milestone cards. Runs inside the serve transaction.
-// Recipes this player can cook now that use a featured item. Fish recipes need Fishing.
+// Recipes available to this player that use a featured item; locked fish ingredients are optional.
 function getScoringRecipeIds(player, server, live) {
-  const usable = getMenuRecipeIds(player, server).filter((recipeId) => isFishingUnlocked(player)
-    || !content.recipes[recipeId].ingredients.some((ingredient) => FISHING_ITEM_IDS.includes(ingredient.item_id)));
+  const usable = getMenuRecipeIds(player, server);
   return getSpecialRecipeIds(live.eligibleItemIds, usable, content);
 }
 
