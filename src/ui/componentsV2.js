@@ -132,7 +132,8 @@ function resolveSceneBannerFromHeading(heading = "") {
     shared_order: ["party"],
     create_shared_order: ["party"],
     shared_order_status: ["party"],
-    shared_order_contributions: ["party"]
+    shared_order_contributions: ["party"],
+    upcoming_story_specials: ["event"]
   };
 
   const keywordAliases = {
@@ -188,6 +189,10 @@ function resolveSceneBannerFromHeading(heading = "") {
       candidates.push(...mapped);
     }
   }
+
+  // Special names can contain other scene keywords ("market"), so their own banner is tried first.
+  const special = normalized.match(/^live_story_special_(.+)$|^(.+)_has_ended$/);
+  if (special) candidates.unshift(`event_${special[1] ?? special[2]}`, "event");
 
   const uniqueCandidates = [...new Set(candidates.filter(Boolean))];
   for (const key of uniqueCandidates) {

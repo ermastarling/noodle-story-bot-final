@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "participation_minimum": 5,
+  "milestones": [5, 15, 30],
+  "rewards": {
+    "participation": { "coins": 750, "sxp": 1500, "rep": 0, "bundle": "small" },
+    "ranks": [
+      { "from": 1, "to": 1, "coins": 5000, "sxp": 7500, "rep": 500, "badge": true, "recipe_clue": { "fallback_coins": 500 } },
+      { "from": 2, "to": 2, "coins": 3000, "sxp": 5000, "rep": 300, "bundle": "standard" },
+      { "from": 3, "to": 3, "coins": 1500, "sxp": 2500, "rep": 100, "bundle": "standard" },
+      { "from": 4, "to": 4, "coins": 1500, "sxp": 1500, "rep": 75, "bundle": "standard" },
+      { "from": 5, "to": 5, "coins": 1250, "sxp": 1000, "rep": 50, "bundle": "standard" },
+      { "from": 6, "to": 10, "coins": 1000, "sxp": 750, "rep": 25, "bundle": "small" }
+    ]
+  },
+  "specials": [
+    {
+      "event_id": "moonlit_night_market",
+      "name": "Moonlit Night Market",
+      "tagline": "Lanterns glow over the midnight market.",
+      "description": "Pick up eligible ingredients from the market and use them in your bowls served before the weekend ends.",
+      "icon": "event_moonlit_night_market",
+      "badge_id": "event_moonlit_night_market",
+      "score_source": "market_bowls",
+      "scoring_rule": "One point for each bowl you serve that uses an eligible ingredient bought during the event.",
+      "score_name": "points",
+      "bundles": {
+        "small": {
+          "items": { "broth_glowing_miso": 10, "noodles_hand_pulled": 10 },
+          "recipes": ["moonlit_miso"]
+        },
+        "standard": {
+          "items": { "broth_black_garlic": 10, "broth_fire": 10, "broth_floral": 10, "topping_brisket": 10 },
+          "recipes": ["brisket_rich_ramen", "ember_spice_ramen", "mist_garden_udon", "spicy_black_garlic_ramen"]
+        }
+      }
+    }
+  ],
+  "instances": [
+    {
+      "instance_id": "moonlit_night_market:2027-01-02",
+      "event_id": "moonlit_night_market",
+      "starts_at": "2027-01-02T00:00:00.000Z",
+      "ends_at": "2027-01-04T00:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["noodles_wheat", "noodles_ramen", "broth_rich_stock", "topping_grilled_chicken", "spice_sesame_oil"]
+    },
+    {
+      "instance_id": "moonlit_night_market:2027-02-27",
+      "event_id": "moonlit_night_market",
+      "starts_at": "2027-02-27T00:00:00.000Z",
+      "ends_at": "2027-03-01T00:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["broth_soy", "noodles_udon", "noodles_thin", "topping_braised_tofu", "spice_chili_oil"]
+    }
+  ]
+}
