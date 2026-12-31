@@ -1427,7 +1427,7 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
   - Mixed batches: the batch keeps its share of event portions, rounded down, and the best-quality bowls carry it. An ingredient kept by a save roll still counts for the bowl it was used in.
   - Bundles: 6 of the 12 rare Market items can be covered by recipes that work all year without Fishing. Three are used only by out-of-season recipes and three only by Fishing recipes. Small is Glowing Miso Broth and Hand-Pulled Noodles; standard is Black Garlic Broth, Fire Broth, Floral Broth and Brisket, so a player who earns both receives six different items.
   - First place receives the event badge. All eight Special badges are in `content/badges.json`, named `{event name} Emblem` like the seasonal ones, and content validation rejects a Special without its badge. A repeat winner receives a recipe clue, or 500 coins when no clue is available.
-  - Every player starts with Classic Soy Ramen, which always uses a featured item, so everyone can score. A profile without any learned recipe already receives it. The event page lists the player's scoring recipes and event stock, and has a Buy button. Its claim button is grey and disabled until there is a reward to claim. A bowl with several featured ingredients counts once.
+  - Every player starts with Classic Soy Ramen, which always uses a featured item, so everyone can score. A profile without any learned recipe already receives it. The event page lists the player's scoring recipes and event stock, and has a Buy button. Its claim button appears only while there is a reward to claim, and the open page is refreshed when the player claims. A bowl with several featured ingredients counts once.
   - Results are frozen and result cards are queued the next time any player uses the bot after the event ends, so no new scheduled job is needed.
   - The seasonal event's details moved from `/noodle event` to `/noodle season`.
   - Wording approved by the maintainer 2026-12-31:
@@ -1594,10 +1594,10 @@ Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliabil
 - [~] Revised Moonlit scoring items and first-place rewards
   - Date: 2026-12-31
   - File(s): `content/specials.json`, `content/badges.json`, `src/game/specials.js`, `src/game/specialsLedger.js`, `src/ui/specialsView.js`, `src/commands/noodle.js`, `test/specials.test.js`, `test/specials-integration.test.js`, this plan
-  - Change: Mixed featured items, badge rewards for every Special, scoring help on the event page, and a claim button that is disabled until there is a reward, as described under 2E-1. Rebased onto the updated #270.
+  - Change: Mixed featured items, badge rewards for every Special, scoring help on the event page, and a claim button that disappears once everything is claimed, as described under 2E-1. Rebased onto the updated #270.
   - Behavior impact: In a copy of the local database, 0 of 443 profiles could score with the five broths; 441 can with the new items, and the other two are test profiles that receive the starter recipe as soon as they are used.
   - Risk and mitigation: The items are common, so scores will be higher than with broths. Rewards depend on rank and the five-bowl minimum, not on the size of the score.
-  - Verification: On a clean clone, 843/843 tests passed, with lint, syntax, action pinning and `review:guard`. The integration test covers the badge, the repeat winner, the listed recipes, the disabled claim button and a bowl with two featured items; another test keeps the fullest event message inside Discord's limits. The workspace database checksum was unchanged.
+  - Verification: On a clean clone, 845/845 tests passed, with lint, syntax, action pinning and `review:guard`. The integration test covers the badge, the repeat winner, the listed recipes, the page refresh after a claim and a bowl with two featured items; another test keeps the fullest event message inside Discord's limits. The workspace database checksum was unchanged.
 
 - [~] Built the Specials framework and Moonlit Night Market (2E-1)
   - Date: 2026-12-31

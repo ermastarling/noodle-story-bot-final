@@ -921,12 +921,6 @@ function enqueuePersistentV2NoticeCards(player, notices = []) {
 }
 
 // Saves the points for served event bowls and queues milestone cards. Runs inside the serve transaction.
-// Recipes available to this player that use a featured item; locked fish ingredients are optional.
-function getScoringRecipeIds(player, server, live) {
-  const usable = getMenuRecipeIds(player, server);
-  return getSpecialRecipeIds(live.eligibleItemIds, usable, content);
-}
-
 function creditSpecialServes(player, { live, serverId, userId, points, now }) {
   const score = awardSpecialPoints(db, { live, serverId, userId, points, now });
   if (!score) return;
@@ -11482,7 +11476,7 @@ if (sub === "event" || sub === "event_schedule" || sub === "event_leaderboard") 
   }
   const player = normalizePlayer(getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId));
   const server = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
-  const scoringRecipeIds = live ? getScoringRecipeIds(player, server, live) : [];
+  const scoringRecipeIds = live ? getSpecialRecipeIds(live.eligibleItemIds, getMenuRecipeIds(player, server), content) : [];
   const backRow = noodleAboutNewsBackRow(userId);
   return commit({
     content: " ",
@@ -17421,6 +17415,14 @@ if (kind === "action") {
       }
     } catch (error) {
       if (error?.code !== "ERR_LOCK_BUSY") console.error("[specials] Claim failed:", error?.stack ?? error);
+    }
+    // Refresh the event page first, so its claim button disappears once nothing is left to claim.
+    if (outcome) {
+      try {
+        await runNoodle(interaction, { sub: "event" });
+      } catch (error) {
+        console.error("[specials] Event page refresh failed:", error?.stack ?? error);
+      }
     }
     return componentCommit(interaction, { content: buildSpecialClaimMessage(outcome, content), ephemeral: true });
   }

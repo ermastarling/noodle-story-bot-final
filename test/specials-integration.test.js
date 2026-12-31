@@ -170,12 +170,12 @@ test("multi-buy and Prep Chef purchases are tracked like a single purchase", asy
   assert.match(await run(userId, "pantry"), /Rich Stock <:event_moonlit_night_market:\d+> Event: \*\*3\*\*/);
 });
 
-test("the event page lists only the scoring recipes the player can cook", async () => {
-  save("chef", (player) => { player.known_recipes = ["classic_soy_ramen", "beef_broth_ramen", "harbor_crab_ramen"]; });
+test("the event page lists scoring recipes, including fish recipes cooked without the fish", async () => {
+  save("chef", (player) => { player.shop_level = 5; player.known_recipes = ["classic_soy_ramen", "beef_broth_ramen", "harbor_crab_ramen"]; });
   const page = await run("chef", "event");
-  assert.match(page, /Your recipes that score: Classic Soy Ramen\\n/);
+  assert.match(page, /Your recipes that score: Classic Soy Ramen, Harbor Crab Ramen\\n/);
   assert.match(page, /You don't have any event ingredients yet\./);
-  assert.match(page, /"label":"Claim Reward","custom_id":"noodle:action:special_claim:chef","disabled":true/);
+  assert.doesNotMatch(page, /special_claim/);
   save("starter", (player) => { player.known_recipes = ["simple_broth"]; });
   assert.match(await run("starter", "event"), /Your recipes that score: Classic Soy Ramen\\n/);
 });
@@ -334,7 +334,12 @@ test("first place gets the event badge once through the claim button", async () 
     reply: respond, editReply: respond, followUp: respond, update: respond
   });
   const before = profile("leader");
+  assert.match(await run("leader", "event"), /special_claim/);
   await press("claim-1");
+  const refreshed = replies.findIndex((payload) => /Specials Schedule/.test(JSON.stringify(payload)));
+  assert.ok(refreshed >= 0, "the open event page is refreshed");
+  assert.doesNotMatch(JSON.stringify(replies[refreshed]), /special_claim/);
+  assert.ok(replies.findIndex((payload) => /reward has been claimed!/.test(JSON.stringify(payload))) > refreshed);
   const after = profile("leader");
   assert.equal(after.coins, before.coins + 5750);
   assert.equal(after.rep, before.rep + 500);
@@ -353,7 +358,8 @@ test("a first-place winner who already owns the badge gets a recipe clue instead
     SELECT ?, event_id, starts_at, ends_at, config_json FROM special_instances WHERE instance_id=?`).run(again, instanceId);
   db.prepare("INSERT INTO special_scores VALUES (?,?,?,?,?)").run(again, getPlayerStorageServerId(guildId), "leader", 9, 1);
   finalizeDueSpecials(db);
-  assert.match(await run("leader", "event"), /You finished 1st with 9 points\.[^}]*1 recipe clue/);
+  // Another menu replaces the cards still shown on the event page.
+  assert.match(await run("leader", "season"), /You finished 1st with 9 points\.[^}]*1 recipe clue/);
   const outcome = await claimSpecialRewards(db, { serverId: guildId, userId: "leader", bundle, badges, getEffects: () => ({ ingredient_capacity: 200 }) });
   assert.deepEqual(outcome.badges, []);
   assert.equal(outcome.clues.length, 1);

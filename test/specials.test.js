@@ -210,15 +210,11 @@ test("event pages use the event banner and the approved states", () => {
   assert.match(live, /Ends January 4, 2027 at 00:00 UTC\./);
   assert.match(live, /Points eligible: Wheat Noodles, Ramen Noodles, Rich Stock, Grilled Chicken, Sesame Oil/);
   assert.match(live, /You don't have any event ingredients yet\./);
-  const claimButton = (payload) => JSON.parse(payload).components.flatMap((container) => container.components)
-    .flatMap((row) => row.components ?? []).find((entry) => /special_claim/.test(entry.custom_id));
-  assert.deepEqual([claimButton(live).label, claimButton(live).style, claimButton(live).disabled], ["Claim Reward", 3, undefined]);
-  const nothingToClaim = render(buildSpecialsPage({ userId: "1", live: first, standing: { score: 4, rank: 2 }, bundle }));
-  assert.deepEqual([claimButton(nothingToClaim).label, claimButton(nothingToClaim).style, claimButton(nothingToClaim).disabled], ["Claim Reward", 2, true]);
+  assert.match(live, /"style":3,"label":"Claim Reward"/);
+  assert.doesNotMatch(render(buildSpecialsPage({ userId: "1", live: first, standing: { score: 4, rank: 2 }, bundle })), /Claim Reward/);
   const idle = render(buildSpecialsPage({ userId: "1", next: first, bundle }));
   assert.match(idle, /No Story Special is live right now\.\\nNext up: Moonlit Night Market begins January 2, 2027 at 00:00 UTC\./);
-  assert.equal(claimButton(idle).disabled, true);
-  assert.doesNotMatch(idle, /"label":"Leaderboard"/);
+  assert.doesNotMatch(idle, /Claim Reward|"label":"Leaderboard"/);
   assert.match(render(buildSpecialsSchedulePage({ userId: "1" })), /No Story Specials are scheduled yet\. Check back soon!/);
   assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 112].map(formatRank), ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "112th"]);
   const card = buildSpecialEndedCard({ eventName: "Moonlit Night Market", scoreName: "points", score: 3, rank: 12, rewards: [] }, bundle);

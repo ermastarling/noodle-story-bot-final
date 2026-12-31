@@ -6,14 +6,13 @@ const DATE_FORMAT = new Intl.DateTimeFormat("en-US", {
 
 const text = (content) => ({ type: 10, content });
 
-function button({ label, customId, icon, style = 2, disabled = false }) {
+function button({ label, customId, icon, style = 2 }) {
   const emoji = icon ? getButtonEmoji(icon) : null;
   return {
     type: 2,
     style,
     label,
     custom_id: customId,
-    ...(disabled ? { disabled: true } : {}),
     ...(emoji ? { emoji: typeof emoji === "string" ? { name: emoji } : emoji } : {})
   };
 }
@@ -81,14 +80,14 @@ function actionRow({ userId, showLeaderboard, claimableCount, live }) {
   return {
     type: 1,
     components: [
-      // Grey and unclickable until there is a reward to claim.
-      button({
-        label: claimableCount > 1 ? "Claim Rewards" : "Claim Reward",
-        customId: `noodle:action:special_claim:${userId}`,
-        icon: "status_complete",
-        style: claimableCount > 0 ? 3 : 2,
-        disabled: claimableCount <= 0
-      }),
+      ...(claimableCount > 0
+        ? [button({
+            label: claimableCount === 1 ? "Claim Reward" : "Claim Rewards",
+            customId: `noodle:action:special_claim:${userId}`,
+            icon: "status_complete",
+            style: 3
+          })]
+        : []),
       ...(live ? [button({ label: "Buy", customId: `noodle:nav:buy:${userId}`, icon: "cart" })] : []),
       button({ label: "Specials Schedule", customId: `noodle:nav:event_schedule:${userId}`, icon: "calendar" }),
       ...(showLeaderboard
