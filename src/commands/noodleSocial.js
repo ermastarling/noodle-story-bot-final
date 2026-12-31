@@ -21,6 +21,7 @@ import { newPlayerProfile, trackLastKitchen } from "../game/player.js";
 import { newServerState } from "../game/server.js";
 import { applySxpLevelUp } from "../game/serve.js";
 import { applyQuestProgress, buildQuestOptions } from "../game/quests.js";
+import { catchUpTakeoutBeforeQuestCredit } from "../game/takeout.js";
 import { getLearnedRecipes } from "../game/resilience.js";
 import { loadAchievementsContent, loadBadgesContent, loadContentBundle, loadEventsContent, loadNewsContent, loadQuestsContent, loadSettingsCatalog, loadSpecializationsContent } from "../content/index.js";
 import { noodleMainMenuRowNoProfile, displayItemName as _displayItemName, renderProfileEmbed, runNoodle } from "./noodle.js";
@@ -1353,6 +1354,13 @@ export function normalizePayloadForReply(interaction, payload = {}) {
   return convertPayloadToComponentsV2(interaction, payload);
 }
 
+function catchUpTakeout(player, { userId, serverId, server, now = nowTs() }) {
+  catchUpTakeoutBeforeQuestCredit(player, {
+    userId, serverId, server, now, content, questsContent, eventsContent,
+    settings: buildSettingsMap(settingsCatalog, server.settings)
+  });
+}
+
 // Returns whether the profile changed, so that callers save it.
 function refreshSocialProfile(player) {
   const hadBlessing = Boolean(player.social?.active_blessing);
@@ -1922,6 +1930,9 @@ async function commitTip({ serverId, userId, targetId, interactionId, amount, me
         ],
         tone: "success"
       });
+      catchUpTakeout(sender, {
+        userId, serverId, server: getServer(db, serverId, { fresh: true }) ?? newServerState(serverId)
+      });
       applyQuestProgress(sender, questsContent, userId, { type: "tip_player", amount: 1 }, nowTs());
       upsertPlayer(db, serverId, userId, sender, null, sender.schema_version);
       upsertPlayer(db, serverId, targetId, receiver, null, receiver.schema_version);
@@ -1979,6 +1990,7 @@ async function commitBlessing({ serverId, userId, targetId, interactionId, chann
       if (trackKitchen) trackLastKitchen(visitor, serverId, channelId);
       visitor.lifetime ??= {};
       visitor.lifetime.blessings_given = (Number(visitor.lifetime.blessings_given) || 0) + 1;
+      catchUpTakeout(visitor, { userId, serverId, server });
       applyQuestProgress(visitor, questsContent, userId, { type: "bless_player", amount: 1 }, nowTs());
       evaluatePlayerAchievements(visitor, achievementsContent);
       evaluatePlayerAchievements(recipient, achievementsContent);
@@ -4865,6 +4877,7 @@ async function handleComponent(interaction) {
                 tone: "success"
               });
 
+              catchUpTakeout(player, { userId: contributorId, serverId, server: currentServer, now: completedAt });
               applyQuestProgress(player, questsContent, contributorId, { type: "shared_order_complete", amount: 1 }, completedAt, questOptions);
               applyQuestProgress(player, questsContent, contributorId, {
                 type: "serve", amount: servings, recipeTier

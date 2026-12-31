@@ -1,5 +1,8 @@
 import { nowTs } from "../util/time.js";
-import { applyTakeoutQuestProgress } from "./quests.js";
+import { getActiveEvent, getActiveEventEffects } from "./events.js";
+import { rollMarket } from "./market.js";
+import { applyTakeoutQuestProgress, buildQuestOptions, ensureQuests } from "./quests.js";
+import { resolveEffectiveSeason, resolveSeasonOccurrence } from "./seasons.js";
 
 export const TAKEOUT_SHIFT_DURATION_HOURS = 12;
 export const TAKEOUT_SHIFT_DURATION_MS = TAKEOUT_SHIFT_DURATION_HOURS * 60 * 60 * 1000;
@@ -491,6 +494,27 @@ export function processTakeoutCatchupAroundQuestRotation(player, options = {}, r
     completed: earlier.completed || result.completed,
     totalProcessedHours: Math.max(earlier.totalProcessedHours, result.totalProcessedHours)
   };
+}
+
+// For actions that credit a quest without the full progression catch-up. Crediting rotates the
+// quests, so the hours of a running shift have to reach the saved quests first. Hours are paid
+// at today's prices for `server`, which is not changed.
+export function catchUpTakeoutBeforeQuestCredit(player, {
+  userId, serverId, server, settings, content, questsContent, eventsContent, now = nowTs()
+}) {
+  if (player?.takeout?.shift?.status !== "active") return;
+  const activeEvent = getActiveEvent(eventsContent, server);
+  const market = rollMarket({
+    serverId, content, serverState: { ...server }, eventEffects: getActiveEventEffects(eventsContent, server)
+  });
+  const questOptions = buildQuestOptions(resolveEffectiveSeason(settings, activeEvent, now), server.active_event_id);
+  processTakeoutCatchupAroundQuestRotation(player, {
+    now,
+    recipes: content.recipes ?? {},
+    marketPrices: market.market_prices,
+    items: content.items ?? {},
+    seasonOccurrenceAt: (ts) => resolveSeasonOccurrence(settings, activeEvent, ts)
+  }, () => ensureQuests(player, questsContent, userId, now, questOptions));
 }
 
 export function isTakeoutShiftActive(player, now = nowTs()) {
