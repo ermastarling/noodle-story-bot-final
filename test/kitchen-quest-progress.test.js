@@ -82,8 +82,12 @@ test("kitchen collection and quest credit commit and replay together", async () 
     updated = getPlayer(db, guildId, userId, { fresh: true });
     assert.equal(updated.quests.active["test-broth"].progress, 2);
     assert.equal(updated.kitchen.active_batches.length, 1);
+    updated.quests.seasonal_key = "stale-season";
+    updated.quests.quest_options = { seasonKey: "stale-season" };
+    upsertPlayer(db, guildId, userId, updated, null, updated.schema_version);
     await run("kitchen_collect", "collect-next");
     updated = getPlayer(db, guildId, userId, { fresh: true });
+    assert.ok(["spring", "summer", "autumn", "winter"].includes(updated.quests.seasonal_key));
     assert.equal(updated.quests.active["test-broth"].progress, 3);
     assert.equal(updated.inv_ingredients.broth_soy, 3);
 

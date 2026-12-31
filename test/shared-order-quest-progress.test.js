@@ -188,6 +188,11 @@ test("shared-order completion commits contributor rewards and quest credit atomi
         assert.equal(updated.quests.active["test-seasonal"].progress, 5);
         assert.equal(updated.quests.active["test-npc"].progress, 0);
         assert.equal(updated.quests.active["test-shared"].progress, 3);
+        // The season changed since these contributors' quests were assigned: rotate them before crediting.
+        assert.equal(updated.quests.seasonal_key, "winter");
+        assert.equal(updated.quests.story_key, "story:winter_market");
+        const seasonal = Object.values(updated.quests.active).filter((quest) => quest.cadence === "seasonal");
+        assert.ok(seasonal.length > 0 && seasonal.every((quest) => quest.instance_id.endsWith(":winter")));
       }
 
       const cancelOrderId = "shared-cancel-order";

@@ -808,6 +808,38 @@ test("Takeout route rolls back catch-up when its player write fails", async () =
     assert.equal(expectedQuestCredit, 4);
     assert.equal(saved.quests.active[questId].progress, expectedQuestCredit);
 
+    // Opening Takeout first after a season change credits the new season's quest, not the old assignment.
+    const { ensureQuests, buildQuestOptions, completeSeasonalCompensationAssignment } = await load("src/game/quests.js");
+    const { loadQuestsContent } = await load("src/content/index.js");
+    const newSeasonProfile = (id) => Object.assign(newPlayerProfile(id), { shop_level: 30 });
+    const seasonUserId = Array.from({ length: 200 }, (_, index) => `season-change-user-${index}`).find((id) => {
+      const { active } = ensureQuests(newSeasonProfile(id), loadQuestsContent(), id, Date.now(), buildQuestOptions("winter", null));
+      return Boolean(active["seasonal_shared_table:winter"]);
+    });
+    assert.ok(seasonUserId);
+    const seasonPlayer = newSeasonProfile(seasonUserId);
+    seasonPlayer.tutorial = { active: false, queue: [], completed: [...TUTORIAL_QUESTS] };
+    ensureQuests(seasonPlayer, loadQuestsContent(), seasonUserId, Date.now(), buildQuestOptions("autumn", null));
+    seasonPlayer.takeout.shift = {
+      ...structuredClone(player.takeout.shift),
+      covered_ingredients: { broth_creamy_hearth: 200, noodles_wheat: 200, star_anise: 200 },
+      idle_order_board_snapshot: [{
+        recipe_id: "winter_hearth_noodles", visible_order_count: 140, total_orders: 140, hourly_order_counts: [70, 70]
+      }]
+    };
+    upsertPlayer(db, guildId, seasonUserId, seasonPlayer, null, seasonPlayer.schema_version);
+    await run("takeout-new-season", { id: seasonUserId, username: "tester" });
+    const seasonSaved = getPlayer(db, guildId, seasonUserId, { fresh: true });
+    const seasonalQuest = seasonSaved.quests.active["seasonal_shared_table:winter"];
+    assert.equal(seasonSaved.quests.seasonal_key, "winter");
+    assert.equal(seasonalQuest.progress, seasonalQuest.target);
+    // The credited hour ended before the quest was assigned, but it cannot be completed before it exists.
+    assert.equal(seasonalQuest.completed_at, seasonalQuest.assigned_at);
+    assert.equal(completeSeasonalCompensationAssignment(seasonSaved, {
+      campaign_id: "campaign", occurrence_id: "winter-2026", instance_id: seasonalQuest.instance_id,
+      assigned_at: seasonalQuest.assigned_at, reward: { ...seasonalQuest.reward }
+    }, Date.now()).status, "already_completed");
+
     const generalUser = { id: "general-catchup-user", username: "tester" };
     const generalPlayer = newPlayerProfile(generalUser.id);
     generalPlayer.tutorial = { active: false, queue: [], completed: [...TUTORIAL_QUESTS] };

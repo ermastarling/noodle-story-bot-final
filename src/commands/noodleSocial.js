@@ -20,7 +20,7 @@ import { makeIdempotencyKey, getIdempotentResult } from "../infra/idempotency.js
 import { newPlayerProfile, trackLastKitchen } from "../game/player.js";
 import { newServerState } from "../game/server.js";
 import { applySxpLevelUp } from "../game/serve.js";
-import { applyQuestProgress } from "../game/quests.js";
+import { applyQuestProgress, buildQuestOptions } from "../game/quests.js";
 import { loadAchievementsContent, loadBadgesContent, loadContentBundle, loadEventsContent, loadNewsContent, loadQuestsContent, loadSettingsCatalog, loadSpecializationsContent } from "../content/index.js";
 import { noodleMainMenuRowNoProfile, displayItemName as _displayItemName, renderProfileEmbed, runNoodle } from "./noodle.js";
 import { shouldForceTutorialCommand } from "../game/tutorialRouting.js";
@@ -4829,6 +4829,7 @@ async function handleComponent(interaction) {
             const currentServer = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
             const settings = buildSettingsMap(settingsCatalog, currentServer.settings);
             const season = resolveEffectiveSeason(settings, getActiveEvent(eventsContent, currentServer), completedAt);
+            const questOptions = buildQuestOptions(season, currentServer.active_event_id);
             const recipeTier = recipe.tier === "seasonal" && recipe.season && recipe.season !== season
               ? null
               : recipe.tier;
@@ -4853,10 +4854,10 @@ async function handleComponent(interaction) {
                 tone: "success"
               });
 
-              applyQuestProgress(player, questsContent, contributorId, { type: "shared_order_complete", amount: 1 }, completedAt);
+              applyQuestProgress(player, questsContent, contributorId, { type: "shared_order_complete", amount: 1 }, completedAt, questOptions);
               applyQuestProgress(player, questsContent, contributorId, {
                 type: "serve", amount: servings, recipeTier
-              }, completedAt);
+              }, completedAt, questOptions);
               applySxpLevelUp(player);
               upsertPlayer(db, serverId, contributorId, player, null, player.schema_version);
             }

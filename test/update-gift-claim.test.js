@@ -191,6 +191,11 @@ test("gift capacity uses combined category limits and upgrade effects", () => {
   assert.equal(checkUpdateGiftItemCapacity(player, { topping_roasted_pork: 1 }, context), false);
   player.upgrades.u_fishing_protein_storage = 1;
   assert.equal(checkUpdateGiftItemCapacity(player, { topping_roasted_pork: 1 }, context), true);
+  // Room in the category is not enough: one item can never exceed its own stack limit.
+  assert.equal(checkUpdateGiftItemCapacity(player, { salmon: 1 }, context), false);
+  player.inv_ingredients.salmon = 61;
+  assert.equal(checkUpdateGiftItemCapacity(player, { salmon: 1 }, context), true);
+  assert.equal(checkUpdateGiftItemCapacity(player, { salmon: 2 }, context), false);
   player.inv_ingredients.salmon = "invalid";
   assert.throws(() => checkUpdateGiftItemCapacity(player, { mushrooms: 1 }, context), /Invalid ingredient inventory/);
 });

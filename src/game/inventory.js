@@ -39,7 +39,8 @@ export function getIngredientCapacitiesByType(_player, effects) {
   return { broth: base, noodles: base, spice: base, topping: base, protein };
 }
 
-export function canFitIngredientsByType(player, drops, items, effects) {
+// Whole-grant check: every item must fit both its category limit and its own stack limit.
+export function canFitIngredients(player, drops, items, effects) {
   const inventory = player?.inv_ingredients ?? {};
   if (typeof inventory !== "object" || Array.isArray(inventory)
     || Object.values(inventory).some((quantity) => !Number.isSafeInteger(quantity) || quantity < 0)) {
@@ -51,12 +52,14 @@ export function canFitIngredientsByType(player, drops, items, effects) {
     || Object.values(capacities).some((capacity) => !Number.isSafeInteger(capacity))) {
     throw new Error("Invalid ingredient capacity");
   }
+  const stackCapacity = getIngredientStackCapacity(player);
   for (const [itemId, quantity] of Object.entries(drops)) {
     if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error("Invalid ingredient quantity");
     const type = normalizeIngredientType(itemId, items);
     counts[type] += quantity;
     if (!Number.isSafeInteger(counts[type])) throw new Error("Invalid ingredient total");
     if (counts[type] > capacities[type]) return false;
+    if ((inventory[itemId] ?? 0) + quantity > stackCapacity) return false;
   }
   return true;
 }

@@ -3,7 +3,7 @@ import { getPlayer, getPlayerStorageServerId, invalidatePlayerCache, upsertPlaye
 import { withLockRetry } from "../infra/locks.js";
 import { nowTs } from "../util/time.js";
 import { unlockRecipeForPlayer } from "./discovery.js";
-import { canFitIngredientsByType } from "./inventory.js";
+import { canFitIngredients } from "./inventory.js";
 import { applySxpLevelUp } from "./serve.js";
 import { calculateStaffEffects } from "./staff.js";
 import { calculateCombinedEffects } from "./upgrades.js";
@@ -14,7 +14,7 @@ export function checkUpdateGiftItemCapacity(player, items, { bundle, upgradesCon
     throw new Error("Update gift item capacity content is unavailable");
   }
   const effects = calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects);
-  return canFitIngredientsByType(player, items, bundle.items, effects);
+  return canFitIngredients(player, items, bundle.items, effects);
 }
 
 function addSafeAmount(object, key, amount) {

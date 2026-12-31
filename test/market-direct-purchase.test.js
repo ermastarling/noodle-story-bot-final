@@ -91,6 +91,10 @@ test("Direct market purchase adds, charges and stocks exactly the same quantity"
     isButton: () => false
   };
   await noodleCommand.handleComponent(component);
+  const beforeBulk = getPlayer(db, serverId, userId, { fresh: true });
+  beforeBulk.quests.seasonal_key = "stale-season";
+  beforeBulk.quests.quest_options = { seasonKey: "stale-season" };
+  upsertPlayer(db, serverId, userId, beforeBulk, null, beforeBulk.schema_version);
   component.id = randomUUID();
   component.customId = `noodle:multibuy:buy1:${userId}:synthetic-message`;
   component.isSelectMenu = () => false;
@@ -99,6 +103,7 @@ test("Direct market purchase adds, charges and stocks exactly the same quantity"
   const bulk = structuredClone(getPlayer(db, serverId, userId));
   const noodlePrice = applyMarketDiscount(server.market_prices.noodles_wheat, calculateStaffEffects(player, loadStaffContent()));
   assert.equal(bulk.inv_ingredients.broth_soy, 4);
+  assert.equal(bulk.quests.seasonal_key, server.season);
   assert.equal(bulk.inv_ingredients.noodles_wheat, 1);
   assert.equal(bulk.coins, updated.coins - price - noodlePrice);
   assert.equal(bulk.market_stock.broth_soy, updated.market_stock.broth_soy - 1);

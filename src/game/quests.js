@@ -178,6 +178,15 @@ function isQuestTemplateEligible(template, playerLevel) {
   return true;
 }
 
+// Story and seasonal quests rotate when these keys change. Pass them wherever progress can be the
+// first quest activity after a change, or the credit goes to the old assignment.
+export function buildQuestOptions(season, activeEventId) {
+  return {
+    storyKey: activeEventId ? `story:${activeEventId}` : "story:default",
+    seasonKey: season ?? "seasonal:default"
+  };
+}
+
 export function ensureQuests(player, questsContent, userId, now = nowTs(), options = {}) {
   const quests = ensureQuestState(player);
   const counts = questsContent?.counts ?? { daily: 3, weekly: 2, monthly: 1, story: 0, seasonal: 0 };
@@ -339,7 +348,8 @@ export function ensureQuests(player, questsContent, userId, now = nowTs(), optio
 }
 
 function completeQuest(player, quests, quest, now) {
-  quest.completed_at = now;
+  // Takeout credits hours that can precede a lazily created assignment.
+  quest.completed_at = Math.max(now, Number(quest.assigned_at) || 0);
   quests.completed.push(quest.instance_id);
   player.lifetime ??= {};
   player.lifetime.quests_completed_by_type ??= {};

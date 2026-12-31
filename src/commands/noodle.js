@@ -182,7 +182,7 @@ import {
   unlockRecipeForPlayer
 } from "../game/discovery.js";
 import { makeStreamRng } from "../util/rng.js";
-import { applyQuestProgress, ensureQuests, claimCompletedQuests, getQuestSummary } from "../game/quests.js";
+import { applyQuestProgress, buildQuestOptions, ensureQuests, claimCompletedQuests, getQuestSummary } from "../game/quests.js";
 import { getQuestClaimCandidates } from "../game/questCompensation.js";
 import { claimDailyReward, hasDailyRewardAvailable } from "../game/daily.js";
 import { triggerDailyRewardReminderTest } from "../jobs/dailyRewardReminders.js";
@@ -9927,7 +9927,8 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
         if (!p.lifetime) p.lifetime = {};
         p.lifetime.broths_collected = (p.lifetime.broths_collected || 0) + totalBroths;
         recordKitchenBrothServings(p, totalBroths);
-        applyQuestProgress(p, questsContent, userId, { type: "broth_collect", amount: totalBroths }, now);
+        applyQuestProgress(p, questsContent, userId, { type: "broth_collect", amount: totalBroths }, now,
+          buildQuestOptions(s.season, s.active_event_id));
       }
 
       const remainingToRemove = { ...accepted };
@@ -10140,13 +10141,15 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
       return payload;
     };
 
+    const seasonSettings = buildSettingsMap(settingsCatalog, s.settings);
+    syncServerSeasonFromSettings(s, seasonSettings);
     const takeoutCatchup = processTakeoutCatchupAroundQuestRotation(p, {
       now,
       recipes: content.recipes ?? {},
       marketPrices: s.market_prices ?? {},
       items: content.items ?? {},
-      seasonOccurrenceAt: seasonOccurrenceResolver(s, buildSettingsMap(settingsCatalog, s.settings))
-    }, () => ensureQuests(p, questsContent, userId, now));
+      seasonOccurrenceAt: seasonOccurrenceResolver(s, seasonSettings)
+    }, () => ensureQuests(p, questsContent, userId, now, buildQuestOptions(s.season, s.active_event_id)));
     if ((takeoutCatchup?.processedHours ?? 0) > 0) {
       emitTelemetry("takeout_shift_catchup", {
         userId,
@@ -11427,9 +11430,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
   const set = buildSettingsMap(settingsCatalog, s.settings);
   syncServerSeasonFromSettings(s, set);
   const activeEventId = s.active_event_id ?? null;
-  const storyAnchor = activeEventId ? `story:${activeEventId}` : "story:default";
-  const seasonAnchor = s.season ?? "seasonal:default";
-  const questOptions = { storyKey: storyAnchor, seasonKey: seasonAnchor };
+  const questOptions = buildQuestOptions(s.season, activeEventId);
   let combinedEffects = null;
   let activeEventEffects = null;
   let timeCatchup = { applied: false, messages: [], spoilage: { messages: [] }, cooldownStatus: { expired: [], hasExpired: false } };
@@ -18741,7 +18742,8 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
 
           const totalBought = buyLines.reduce((sum, entry) => sum + entry.qty, 0);
           if (totalBought > 0) {
-            applyQuestProgress(p2, questsContent, userId, { type: "buy", amount: totalBought }, nowTs());
+            applyQuestProgress(p2, questsContent, userId, { type: "buy", amount: totalBought }, nowTs(),
+              buildQuestOptions(s.season, s.active_event_id));
           }
 
           advanceTutorial(p2, "buy");
