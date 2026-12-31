@@ -15,7 +15,7 @@ import {
   getRecentSocialUserIds,
   recordRecentSocialInteraction
 } from "../db/index.js";
-import { withLock, withLockRetry } from "../infra/locks.js";
+import { withLock, withPlayerLocks } from "../infra/locks.js";
 import { makeIdempotencyKey, getIdempotentResult } from "../infra/idempotency.js";
 import { newPlayerProfile, trackLastKitchen } from "../game/player.js";
 import { newServerState } from "../game/server.js";
@@ -1087,12 +1087,6 @@ function buildSharedOrderUiProgress({ player, recipe, servings, contributions })
   const items = progress.items.filter((item) => visibleIngredientIds.has(item.ingredientId));
   const isComplete = items.every((i) => i.remaining <= 0);
   return { items, isComplete };
-}
-
-async function withPlayerLocks(dbRef, userIds, owner, fn, index = 0) {
-  if (index >= userIds.length) return fn();
-  return withLockRetry(dbRef, `lock:user:${userIds[index]}`, owner, 8000, () =>
-    withPlayerLocks(dbRef, userIds, owner, fn, index + 1));
 }
 
 function assertPlayerLocksHeld(userIds, owner, message = "Your shop is already busy. Try again in a moment.") {

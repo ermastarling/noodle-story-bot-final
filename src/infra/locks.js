@@ -40,14 +40,27 @@ export async function withLock(db, key, owner, ttlMs, fn) {
   }
 }
 
-export async function withLockRetry(db, key, owner, ttlMs, fn) {
+async function retryWhileBusy(run) {
   const delays = [25, 75, 150];
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await withLock(db, key, owner, ttlMs, fn);
+      return await run();
     } catch (error) {
       if (error?.code !== "ERR_LOCK_BUSY" || attempt >= delays.length) throw error;
       await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
     }
   }
+}
+
+export async function withLockRetry(db, key, owner, ttlMs, fn) {
+  return retryWhileBusy(() => withLock(db, key, owner, ttlMs, fn));
+}
+
+// Locks several players together. Only the whole group is retried: a retry per player would multiply
+// with every member and keep the first members locked while waiting for a busy one.
+export async function withPlayerLocks(db, userIds, owner, fn) {
+  const lockFrom = (index) => (index >= userIds.length
+    ? fn()
+    : withLock(db, `lock:user:${userIds[index]}`, owner, 8000, () => lockFrom(index + 1)));
+  return retryWhileBusy(() => lockFrom(0));
 }
