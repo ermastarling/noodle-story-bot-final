@@ -1552,6 +1552,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Bounded the wait when a party member is busy
+  - Date: 2026-12-31
+  - File(s): `src/infra/locks.js`, `src/commands/noodleSocial.js`, `test/player-locks.test.js` (new), this plan
+  - Change: `withPlayerLocks` moved next to the other lock helpers. It retries the whole group of locks instead of retrying at every member, which multiplied the attempts by four per member.
+  - Behavior impact: Tips, blessings and shared orders with a busy player give up after about a quarter of a second instead of up to 21 seconds for a party of four. Other members are not locked between attempts.
+  - Risk and mitigation: A member who stays busy longer than that gets the existing "shop is busy" reply sooner and can press again; nothing is saved by a rejected attempt.
+  - Verification: On a clean checkout of the branch, 120 test files passed (821/821), with lint, syntax, action pinning and `review:guard`. The previous code took 21.4 seconds to give up in the same four-member case. The workspace database checksum was unchanged.
+
 - [x] Kept private error text out of public slash replies
   - Date: 2026-12-31
   - File(s): `src/infra/interactionErrorResponse.js`, `test/index-interaction-defer-regression.test.js`, this plan
