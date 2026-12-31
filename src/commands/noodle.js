@@ -325,7 +325,7 @@ import {
 } from "../ui/componentsV2.js";
 import { resolvePreferredGuildId } from "../util/guildConfig.js";
 import { isV2OwnerMismatch, parseV2CustomId } from "../ui/sceneRoutingV2.js";
-import { getSceneState, putSceneState } from "../ui/sceneStateV2.js";
+import { MAX_COOK_MINIGAME_TURNS, getSceneState, putSceneState } from "../ui/sceneStateV2.js";
 import { buildOrdersBoardV2Message } from "../ui/ordersBoardV2.js";
 import { buildDailyMenuV2Message } from "../ui/dailyMenuV2.js";
 import { buildAchievementsV2Message } from "../ui/achievementsV2.js";
@@ -6580,7 +6580,7 @@ function buildCookMinigameScenePayload({
 } = {}) {
   const safeRecipeId = String(recipeId || "").trim();
   const safeQuantity = Math.max(1, Math.min(99, Math.floor(Number(quantity) || 1)));
-  const safeTotalTurns = Math.max(1, Math.min(20, Math.floor(Number(totalTurns) || 8)));
+  const safeTotalTurns = Math.max(1, Math.min(MAX_COOK_MINIGAME_TURNS, Math.floor(Number(totalTurns) || 8)));
   const safeRunToken = String(runToken || "").trim() || createCookRunToken({
     userId,
     recipeId: safeRecipeId,
@@ -10152,6 +10152,8 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
 
     const seasonSettings = buildSettingsMap(settingsCatalog, s.settings);
     syncServerSeasonFromSettings(s, seasonSettings);
+    // Shift earnings are priced from the market, so it must be today's before catch-up and quotes.
+    rollMarket({ serverId, content, serverState: s, eventEffects: getActiveEventEffects(eventsContent, s) });
     const takeoutCatchup = processTakeoutCatchupAroundQuestRotation(p, {
       now,
       recipes: content.recipes ?? {},
@@ -11460,6 +11462,10 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
     const lastActiveAt = db ? (getLastActiveAt(db, serverId, userId) || now) : now;
     activeEventEffects = getActiveEventEffects(eventsContent, s);
 
+    // Shift earnings are priced from the market, so it must be today's before catch-up.
+    rollMarket({ serverId, content, serverState: s, eventEffects: activeEventEffects });
+    if (!s.market_prices) s.market_prices = {};
+
     processTakeoutCatchupAroundQuestRotation(p, {
       now,
       recipes: content.recipes ?? {},
@@ -11472,9 +11478,6 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
     timeCatchup = applyTimeCatchup(p, s, set, content, lastActiveAt, now, effects);
 
     sweepExpiredAcceptedOrders(p, s, content, now);
-
-    rollMarket({ serverId, content, serverState: s, eventEffects: activeEventEffects });
-    if (!s.market_prices) s.market_prices = {};
 
     const baseOrders = Math.max(1, Number(set.ORDERS_BASE_COUNT ?? 100));
     const totalOrders = computeOrderCount(set, effects);
@@ -12226,8 +12229,6 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
 
   /* ---------------- DECOR ---------------- */
   if (sub === "decor" || sub === "decor_sets_spec") {
-    const p = ensurePlayer(serverId, userId);
-    const s = ensureServer(serverId);
     ensureDecorState(p);
     grantUnlockedDecor(p, decorContent, s);
 
@@ -12284,7 +12285,6 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
 
   /* ---------------- COLLECTIONS ---------------- */
   if (sub === "collections") {
-    const p = ensurePlayer(serverId, userId);
     ensureCollectionsState(p);
 
     const collectionsList = collectionsContent?.collections ?? [];
@@ -15899,7 +15899,7 @@ if (v2Parsed.isV2) {
     const action = String(v2Parsed.actionKey || "").trim();
     const recipeId = String(state.recipeId || "").trim();
     const quantity = Math.max(1, Math.min(99, Math.floor(Number(state.quantity) || 1)));
-    const totalTurns = Math.max(1, Math.min(20, Math.floor(Number(state.totalTurns) || 8)));
+    const totalTurns = Math.max(1, Math.min(MAX_COOK_MINIGAME_TURNS, Math.floor(Number(state.totalTurns) || 8)));
     const turnIndex = Math.max(0, Math.min(totalTurns - 1, Math.floor(Number(state.turnIndex) || 0)));
     const score = Math.max(0, Math.min(totalTurns, Math.floor(Number(state.score) || 0)));
     const misses = Math.max(0, Math.floor(Number(state.misses) || 0));

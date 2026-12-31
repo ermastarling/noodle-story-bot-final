@@ -29,7 +29,7 @@ For variables that accept file paths, absolute paths are honored, and relative p
 - `NOODLE_COMPONENTS_V2_MENU_IMAGE_URL` - optional HTTPS image URL prepended to V2 menu guide containers
 - `NOODLE_COMPONENTS_V2_MENU_SHOW_DIVIDER` - set `0`/`false` to disable automatic divider insertion before first action row (default enabled)
 - `NOODLE_V2_SCENE_MAX_ENTRIES` - maximum in-memory V2 scene-state entries before eviction guardrails apply (default `2000`)
-- `NOODLE_V2_SCENE_TTL_MS` - optional global TTL override (milliseconds) for V2 scene-state entries; when unset, per-scene defaults are used
+- `NOODLE_V2_SCENE_TTL_MS` - optional global TTL override (milliseconds) for V2 scene-state entries; when unset, per-scene defaults are used. Values above 6 hours (`21600000`) are treated as 6 hours, so that a cook minigame always ends before its replay record is pruned
 - `NOODLE_OFFICIAL_GUILD_ID` (falls back to `DISCORD_GUILD_ID`) - guild where alerts are sent
 - `NOODLE_DEV_ALERT_CHANNEL_ID` - channel ID in the official guild for alerts
 - `NOODLE_DEV_ALERT_USER_ID` - user ID that is required for alert mention/ping behavior

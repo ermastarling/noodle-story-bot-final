@@ -1552,6 +1552,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Fixed the second round of #270 review findings
+  - Date: 2026-12-31
+  - File(s): `src/commands/noodle.js`, `src/ui/sceneStateV2.js`, `src/ui/cookFlowV2.js`, `src/jobs/dbMaintenance.js`, `docs/ENVIRONMENT.md`, `test/locked-handler-fresh-state.test.js` (new), `test/db-maintenance.test.js`, this plan
+  - Change: Decor and Collections use the profile and server read inside the lock instead of reading cached copies again. The shared handler and the Takeout route roll today's market before Takeout catch-up. A V2 scene lives at most 6 hours, whatever `NOODLE_V2_SCENE_TTL_MS` says, so a 20-turn cook run (at most 5 days) ends before its replay rows are pruned at 7 days.
+  - Behavior impact: Opening Decor saves the items it unlocks. Takeout hours are paid at the prices of the day they are credited, also in a server without saved prices or before the daily reset has run. Default scene lifetimes are unchanged.
+  - Risk and mitigation: Hours from before midnight that are credited after it use the new day's prices, as they already did once the daily reset had run.
+  - Verification: On a clean checkout of the branch, 119 test files passed (816/816), with lint, syntax, action pinning and `review:guard`. The five new handler tests fail against the previous source. The workspace database checksum was unchanged.
+
 - [x] Fixed the #270 review findings and made Simple Broth rescue-only
   - Date: 2026-12-31
   - File(s): `src/game/` (`quests.js`, `inventory.js`, `updateGiftClaim.js`, `updateGiftCampaign.js`, `resilience.js`, `orders.js`, `discovery.js`), `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `src/constants.js`, `src/db/index.js`, `src/index.js`, 15 test files, this plan

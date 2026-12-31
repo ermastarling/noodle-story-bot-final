@@ -10,6 +10,7 @@ const {
   cleanupExpiredActionLedgers,
   startDbMaintenanceScheduler
 } = await import("../src/jobs/dbMaintenance.js");
+const { MAX_COOK_MINIGAME_TURNS, MAX_SCENE_TTL_MS, createSceneStateStore, getSceneTtlMs } = await import("../src/ui/sceneStateV2.js");
 
 const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
@@ -35,6 +36,17 @@ function insertLedgerRows(db, id, createdAt) {
 
 const LEDGER_TABLES = ["quest_producer_actions", "blessing_actions", "tip_actions"];
 const countRows = (db, table) => db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count;
+
+test("a cook run always expires before its replay rows are pruned, whatever the TTL setting", () => {
+  assert.ok(MAX_COOK_MINIGAME_TURNS * MAX_SCENE_TTL_MS < ACTION_LEDGER_RETENTION_MS);
+  const month = 30 * 24 * 60 * 60 * 1000;
+  assert.equal(getSceneTtlMs("cook.minigame", { NOODLE_V2_SCENE_TTL_MS: String(month) }), MAX_SCENE_TTL_MS);
+  assert.equal(getSceneTtlMs("cook.minigame", { NOODLE_V2_SCENE_TTL_MS: "60000" }), 60_000);
+  assert.equal(getSceneTtlMs("cook.minigame", {}), 3 * 60 * 1000);
+  const put = createSceneStateStore({ maxEntries: 10 })
+    .putState({ sceneKey: "cook.minigame", ownerId: "user", ttlMs: month, nowMs: 1000 });
+  assert.equal(put.expiresAt, 1000 + MAX_SCENE_TTL_MS);
+});
 
 test("replay ledgers keep every row inside the retention window", () => {
   const db = openLedgerDb();

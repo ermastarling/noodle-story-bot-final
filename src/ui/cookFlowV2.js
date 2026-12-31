@@ -1,3 +1,4 @@
+import { MAX_COOK_MINIGAME_TURNS } from "./sceneStateV2.js";
 import { buildComponentsV2MenuPayload } from "./componentsV2.js";
 import { applyStaffBonusesToMinigameOutcome } from "../game/cooking.js";
 import { getButtonEmoji, getIcon, normalizeComponentEmoji } from "./icons.js";
@@ -29,7 +30,7 @@ function clampQuantity(quantity) {
 
 export function deriveCookMinigameTotalTurns(quantity = 1) {
   const safeQuantity = clampQuantity(quantity);
-  return Math.max(4, Math.min(20, 3 + safeQuantity));
+  return Math.max(4, Math.min(MAX_COOK_MINIGAME_TURNS, 3 + safeQuantity));
 }
 
 function clampScore(score, totalTurns) {
