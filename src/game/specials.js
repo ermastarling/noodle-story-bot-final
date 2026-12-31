@@ -42,6 +42,10 @@ export function getSpecialRecipeIds(eligibleItemIds, recipeIds, bundle) {
     bundle.recipes?.[recipeId]?.ingredients?.some((ingredient) => eligibleItemIds.includes(ingredient.item_id)));
 }
 
+function announcedId(entry) {
+  return `${entry.event_id}:${String(entry.starts_at).slice(0, 10)}`;
+}
+
 export function validateSpecialsContent(specials, { bundle, marketItemIds, badges }) {
   if (specials?.version !== 1 || !Array.isArray(specials.specials) || !Array.isArray(specials.instances)) {
     throw new Error("Specials content must have version 1, specials and instances");
@@ -80,27 +84,34 @@ export function validateSpecialsContent(specials, { bundle, marketItemIds, badge
     for (const reward of specials.rewards?.ranks ?? []) assertReward(reward, special.bundles, `rank ${reward.from}`);
     byId.set(special.event_id, special);
   }
+  for (const entry of specials.announced ?? []) {
+    if (!["event_id", "name", "icon"].every((key) => typeof entry?.[key] === "string" && entry[key].trim())) {
+      throw new Error(`Announced Special needs an event ID, name and icon: ${entry?.event_id}`);
+    }
+  }
+  const announced = (specials.announced ?? []).map((entry) => ({ ...entry, instance_id: announcedId(entry), announced: true }));
   const instanceIds = new Set();
   let previousEnd = -Infinity;
-  const ordered = [...specials.instances].sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
+  const ordered = [...specials.instances, ...announced].sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
   for (const instance of ordered) {
     const startsAt = Date.parse(instance.starts_at);
     const endsAt = Date.parse(instance.ends_at);
     if (!instance.instance_id || instanceIds.has(instance.instance_id)) throw new Error("Special instance IDs must be unique");
-    if (!byId.has(instance.event_id)) throw new Error(`Unknown Special: ${instance.event_id}`);
+    if (!instance.announced && !byId.has(instance.event_id)) throw new Error(`Unknown Special: ${instance.event_id}`);
     if (!Number.isFinite(startsAt) || new Date(startsAt).toISOString() !== instance.starts_at
       || !Number.isFinite(endsAt) || new Date(endsAt).toISOString() !== instance.ends_at || endsAt <= startsAt) {
       throw new Error(`Special window must use absolute UTC timestamps: ${instance.instance_id}`);
     }
     if (startsAt < previousEnd) throw new Error(`Special windows overlap: ${instance.instance_id}`);
+    instanceIds.add(instance.instance_id);
+    previousEnd = endsAt;
+    if (instance.announced) continue;
     const eligible = instance.eligible_item_ids;
     if (!Array.isArray(eligible) || eligible.length !== 5 || new Set(eligible).size !== 5
       || eligible.some((itemId) => !market.has(itemId) || !bundle.items?.[itemId])) {
       throw new Error(`Special needs five distinct Market items: ${instance.instance_id}`);
     }
     assertScorableItems(eligible, bundle, instance.instance_id);
-    instanceIds.add(instance.instance_id);
-    previousEnd = endsAt;
   }
   return specials;
 }
@@ -111,6 +122,15 @@ export function buildSpecialsSchedule(specials, options) {
     ...special,
     badge: options.badges.badges.find((badge) => badge.badge_id === special.badge_id)
   }]));
+  // Announced dates only appear on the schedule. They cannot go live until the event is built and
+  // its dates move to `instances`.
+  const announced = (specials.announced ?? []).map((entry) => Object.freeze({
+    instanceId: announcedId(entry),
+    startsAt: Date.parse(entry.starts_at),
+    endsAt: Date.parse(entry.ends_at),
+    announced: true,
+    special: { event_id: entry.event_id, name: entry.name, icon: entry.icon }
+  }));
   return Object.freeze(specials.instances
     .filter((instance) => instance.enabled === true)
     .map((instance) => Object.freeze({
@@ -123,6 +143,7 @@ export function buildSpecialsSchedule(specials, options) {
       rewards: specials.rewards,
       special: byId.get(instance.event_id)
     }))
+    .concat(announced)
     .sort((a, b) => a.startsAt - b.startsAt));
 }
 
@@ -143,7 +164,7 @@ export function areSpecialsEnabled(env = process.env) {
 
 export function getLiveSpecial(schedule, now, env = process.env) {
   if (!areSpecialsEnabled(env)) return null;
-  return schedule.find((entry) => now >= entry.startsAt && now < entry.endsAt) ?? null;
+  return schedule.find((entry) => !entry.announced && now >= entry.startsAt && now < entry.endsAt) ?? null;
 }
 
 export function getUpcomingSpecials(schedule, now, env = process.env) {
