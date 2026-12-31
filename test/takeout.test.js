@@ -27,6 +27,7 @@ import {
   processTakeoutCatchupAroundQuestRotation
 } from "../src/game/takeout.js";
 import { getSeasonOccurrence } from "../src/game/seasons.js";
+import { buildQuestOptions, ensureQuests } from "../src/game/quests.js";
 
 const fixedSeasonOccurrenceAt = (ts) => getSeasonOccurrence({ SEASON_MODE: "fixed_dates" }, ts);
 
@@ -649,6 +650,55 @@ test("Takeout credits saved quest assignments for hours inside their cadence win
   assert.equal(player.quests.active[`weekly:${weeklyKey}`].progress, 8);
   assert.equal(player.quests.active["seasonal:winter"].progress, 4);
   assert.deepEqual(player.quests.completed, [`complete:${dailyKey}`]);
+});
+
+test("Takeout credits a shift that crossed into a new week, month and season, however late the player returns", (t) => {
+  const hour = 60 * 60 * 1000;
+  const start = Date.UTC(2027, 1, 28, 20); // Sunday; Monday is March 1, the first day of spring.
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const cadences = ["daily", "weekly", "monthly", "seasonal"];
+  const questsContent = {
+    counts: { daily: 1, weekly: 1, monthly: 1, seasonal: 1 },
+    quests: cadences.map((cadence) => ({ quest_id: cadence, name: cadence, cadence, type: "serve", target: 99, reward: {} }))
+  };
+  const recipes = { common: { tier: "common", ingredients: [{ item_id: "a", qty: 1 }] } };
+  const player = { shop_level: 1 };
+  const rotate = (now) => ensureQuests(player, questsContent, "late-player", now,
+    buildQuestOptions(fixedSeasonOccurrenceAt(now).season, null));
+  const progress = () => Object.fromEntries(Object.values(player.quests.active).map((quest) => [quest.cadence, quest.progress]));
+  const returnAt = (now) => {
+    t.mock.timers.setTime(now);
+    let beforeRotation;
+    processTakeoutCatchupAroundQuestRotation(player, { now, recipes, seasonOccurrenceAt: fixedSeasonOccurrenceAt }, () => {
+      beforeRotation = progress();
+      rotate(now);
+    });
+    return { beforeRotation, after: progress() };
+  };
+  rotate(start);
+  assert.deepEqual(progress(), { daily: 0, weekly: 0, monthly: 0, seasonal: 0 });
+  assert.equal(openTakeoutShift(player, {
+    now: start,
+    snapshot: [{ recipe_id: "common", visible_order_count: 12, total_orders: 12, hourly_order_counts: Array(12).fill(1) }],
+    coveredIngredients: { a: 12 }, recipes
+  }).ok, true);
+  const opened = structuredClone(player);
+
+  // Back on Tuesday: Monday's eight hours belong to the new week, month and season.
+  const tuesday = start + 40 * hour;
+  const late = returnAt(tuesday);
+  assert.deepEqual(late.beforeRotation, { daily: 4, weekly: 4, monthly: 4, seasonal: 4 });
+  assert.deepEqual(late.after, { daily: 0, weekly: 8, monthly: 8, seasonal: 8 });
+  assert.equal(player.lifetime.orders_served, 12);
+
+  // Seen on Monday at 02:00 first: the rest of Monday still counts for Monday's daily quest.
+  for (const key of Object.keys(player)) delete player[key];
+  Object.assign(player, opened);
+  assert.deepEqual(returnAt(start + 6 * hour).after, { daily: 2, weekly: 2, monthly: 2, seasonal: 2 });
+  const seenMonday = returnAt(tuesday);
+  assert.deepEqual(seenMonday.beforeRotation, { daily: 8, weekly: 8, monthly: 8, seasonal: 8 });
+  assert.deepEqual(seenMonday.after, { daily: 0, weekly: 8, monthly: 8, seasonal: 8 });
+  assert.equal(player.lifetime.orders_served, 12);
 });
 
 test("Takeout seasonal credit needs occurrence evidence and a current-occurrence assignment, including on replay", () => {

@@ -1351,6 +1351,14 @@ export function normalizePayloadForReply(interaction, payload = {}) {
   return convertPayloadToComponentsV2(interaction, payload);
 }
 
+// Returns whether the profile changed, so that callers save it.
+function refreshSocialProfile(player) {
+  const hadBlessing = Boolean(player.social?.active_blessing);
+  clearExpiredBlessings(player);
+  const grantedBadges = grantEventBadgesForKnownRecipes(player, content, badgesContent);
+  return grantedBadges.length > 0 || (hadBlessing && !player.social.active_blessing);
+}
+
 async function prepareSocialPayload(interaction, payload = {}) {
   const serverId = interaction?.guildId;
   const userId = interaction?.user?.id;
@@ -1359,10 +1367,9 @@ async function prepareSocialPayload(interaction, payload = {}) {
   if (db && serverId && userId) {
     try {
       const noticeState = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
-        clearExpiredBlessings(player);
-        grantEventBadgesForKnownRecipes(player, content, badgesContent);
+        const refreshed = refreshSocialProfile(player);
         const result = resolvePersistentV2NoticeCards(player, resolveSocialMenuKey(interaction));
-        return { result, save: result.changed || isNew };
+        return { result, save: result.changed || refreshed || isNew };
       });
       if (noticeState.notices.length > 0) {
         sourcePayload = applyPersistentNoticeCards(sourcePayload, noticeState.notices);
@@ -2177,10 +2184,9 @@ function applyPersistentNoticeCards(payload = {}, notices = []) {
 async function prepareSocialProfile(serverId, userId, channelId) {
   if (!db) return newPlayerProfile(userId);
   return mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true, retryBusy: true }, (player, { isNew }) => {
-    clearExpiredBlessings(player);
-    grantEventBadgesForKnownRecipes(player, content, badgesContent);
+    const refreshed = refreshSocialProfile(player);
     const touched = trackLastKitchen(player, serverId, channelId);
-    return { result: player, save: isNew || touched };
+    return { result: player, save: isNew || refreshed || touched };
   });
 }
 
@@ -4447,6 +4453,18 @@ async function handleComponent(interaction) {
         try {
           const contribute = db.transaction(() => {
             assertPlayerLocksHeld([userId], ownerLock, "Shared order contribution lock expired.");
+            const prior = db.prepare(`SELECT result_json FROM quest_producer_actions
+              WHERE server_id=? AND user_id=? AND interaction_id=? AND action='shared_order_contribute' AND step=''`)
+              .get(serverId, userId, interaction.id);
+            if (prior) return JSON.parse(prior.result_json);
+            const record = (payload) => {
+              const result = { ok: true, payload };
+              db.prepare(`INSERT INTO quest_producer_actions
+                (server_id,user_id,interaction_id,action,step,result_json,created_at)
+                VALUES (?,?,?,'shared_order_contribute','',?,?)`)
+                .run(serverId, userId, interaction.id, JSON.stringify(result), nowTs());
+              return result;
+            };
             const party = getUserActivePartyBridge(serverId, userId);
             if (!party) {
               return { ok: false, payload: { content: `${getIcon("error")} You're not in a party.`, ephemeral: true } };
@@ -4537,24 +4555,18 @@ async function handleComponent(interaction) {
                 .setColor(theme.colors.success);
               applyOwnerFooter(continueEmbed, interaction.member ?? interaction.user);
 
-              return {
-                ok: true,
-                payload: {
-                  mainComponents: cardSpecToTextComponents(continueEmbed),
-                  notices: [],
-                  components: [qtyRow, sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
-                }
-              };
+              return record({
+                mainComponents: cardSpecToTextComponents(continueEmbed),
+                notices: [],
+                components: [qtyRow, sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
+              });
             }
 
-            return {
-              ok: true,
-              payload: {
-                mainComponents: cardSpecToTextComponents(embed),
-                notices: [],
-                components: [sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
-              }
-            };
+            return record({
+              mainComponents: cardSpecToTextComponents(embed),
+              notices: [],
+              components: [sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
+            });
           });
           const result = contribute.immediate();
           invalidatePlayerCache(serverId, userId);
