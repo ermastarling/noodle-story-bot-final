@@ -31,7 +31,8 @@ test("Slash-command inventory frees a noodle slot for achievements and retains q
 
   assert.equal(serialized.some((command) => command.name === "achievements"), false);
   assert.equal(serialized.some((command) => command.name === "badges"), false);
-  assert.equal(noodle.options.length, 24);
+  // Discord allows at most 25, so the next command needs a free slot first.
+  assert.equal(noodle.options.length, 25);
   assert.ok(noodle.options.some((option) => option.type === 1 && option.name === "achievements"));
   assert.equal(noodle.options.some((option) => option.type === 1 && option.name === "badges"), false);
   assert.equal(noodle.options.some((option) => option.type === 1 && option.name === "quests_daily"), false);

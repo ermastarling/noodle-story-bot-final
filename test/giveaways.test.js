@@ -21,9 +21,12 @@ import {
   buildValorFulfillmentConfirmation,
   claimValorFulfillmentConfirmation,
   completeValorFulfillmentConfirmation,
-  markValorFulfillmentConfirmationUnknown,
+  markValorFulfillmentConfirmationFailed,
   buildGiveawayCanaryPreview,
   grantInGamePrize,
+  openGiveawayWinnerThread,
+  postGiveawayReminder,
+  settleExpiredGiveaways,
   resolveWeeklyGiveawaySettings
 } from "../src/jobs/weeklyGiveaways.js";
 
@@ -156,6 +159,7 @@ test("Giveaway posts and VALOR notices use the configured Giveaway scene banner"
   });
   assert.equal(post.components?.[0]?.components?.[0]?.type, 12);
   assert.equal(winner.components?.[0]?.components?.[0]?.type, 12);
+  assert.match(JSON.stringify(winner), /Congratulations, <@62345678901234567>! You won 250 VALOR \(server XP\)\./);
   assert.match(JSON.stringify(winner), /will reward \*\*250 VALOR\*\* within 48 hours/);
 });
 
@@ -324,11 +328,188 @@ test("manual VALOR confirmation is claim-once and uncertain sends are not retrie
 
   assert.equal(claimValorFulfillmentConfirmation(db, "valor-unknown", 1), true);
   assert.equal(claimValorFulfillmentConfirmation(db, "valor-unknown", 2), false);
-  assert.equal(markValorFulfillmentConfirmationUnknown(db, "valor-unknown"), true);
+  assert.equal(markValorFulfillmentConfirmationFailed(db, "valor-unknown", new Error("timeout")), true);
   assert.equal(claimValorFulfillmentConfirmation(db, "valor-unknown", 3), false);
 
   assert.equal(claimValorFulfillmentConfirmation(db, "valor-confirmed", 4), true);
   assert.equal(completeValorFulfillmentConfirmation(db, "valor-confirmed", "message-confirmed"), true);
   assert.equal(claimValorFulfillmentConfirmation(db, "valor-confirmed", 5), false);
   db.close();
+});
+
+test("Coin and VALOR prizes are drawn within their pool's range in the approved steps", () => {
+  const pool = content.prize_pools_by_contest_count;
+  const seen = { coins: new Set(), valor: new Set() };
+  for (let round = 0; round < 3000; round += 1) {
+    for (const count of [1, 2, 3]) {
+      const prizes = chooseWeeklyPrizes(count, content);
+      assert.equal(new Set(prizes.map((prize) => JSON.stringify(prize))).size, count);
+      for (const prize of prizes) {
+        if (!seen[prize.type]) continue;
+        const amounts = pool[count].filter((entry) => entry.type === prize.type).map((entry) => entry.amount);
+        assert.ok(prize.amount >= Math.min(...amounts) && prize.amount <= Math.max(...amounts), `${count}: ${prize.type} ${prize.amount}`);
+        assert.equal(prize.amount % (prize.type === "coins" ? 1000 : 5), 0);
+        seen[prize.type].add(prize.amount);
+      }
+    }
+  }
+  assert.ok([...seen.coins].some((amount) => amount % 5000 !== 0));
+  assert.ok([...seen.valor].some((amount) => amount % 50 !== 0));
+  for (const [prize, valid] of [
+    [{ type: "coins", amount: 6000 }, true], [{ type: "coins", amount: 5500 }, false], [{ type: "coins", amount: 4000 }, false],
+    [{ type: "valor", amount: 105 }, true], [{ type: "valor", amount: 102 }, false], [{ type: "valor", amount: 505 }, false]
+  ]) {
+    const check = () => validateGiveawayContent({ prize_pools_by_contest_count: { ...pool, 1: [prize] } });
+    if (valid) check(); else assert.throws(check, /invalid reward/);
+  }
+});
+
+const GUILD = "12345678901234567";
+const CHANNEL = "22345678901234567";
+const MESSAGE = "32345678901234567";
+const ROLE = "42345678901234567";
+const WINNER = "62345678901234567";
+const FULFILLER = "72345678901234567";
+const quiet = { info() {}, warn() {}, error() {} };
+
+function makeDb() {
+  const db = new Database(":memory:");
+  db.exec(fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8"));
+  return db;
+}
+
+function addGiveaway(db, { id, weekKey = "week", contest = 1, messageId = MESSAGE, closesAt, status = "open", award = "pending", winner = null, prize }) {
+  db.prepare(`INSERT INTO weekly_giveaways
+    (giveaway_id,guild_id,channel_id,week_key,contest_number,prize_json,closes_at,status,award_status,winner_user_id,message_id,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,1)`)
+    .run(id, GUILD, CHANNEL, weekKey, contest, JSON.stringify(prize ?? { type: "valor", amount: 250 }), closesAt, status, award, winner, messageId);
+}
+
+function makeClient({ onThread = () => ({ id: MESSAGE }), onSend = () => ({ id: "sent" }), onFetch = refuse(10003), threads = [] } = {}) {
+  const calls = { threads: [], sends: [] };
+  return {
+    calls,
+    channels: { fetch: async (id) => { return threads.includes(id) ? { id } : onFetch(); } },
+    api: {
+      channels: (channelId) => ({
+        messages: Object.assign((messageId) => ({
+          threads: { post: async ({ data }) => { calls.threads.push({ channelId, messageId, data }); return onThread(); } }
+        }), { post: async ({ data }) => { calls.sends.push({ channelId, data }); return onSend(); } })
+      })
+    }
+  };
+}
+const refuse = (code) => () => { throw Object.assign(new Error(`code ${code}`), { code }); };
+
+test("A VALOR winner is announced once, in the thread on the giveaway message", async () => {
+  const env = { NOODLE_GIVEAWAY_VALOR_FULFILLER_ID: FULFILLER };
+  const db = makeDb();
+  try {
+    addGiveaway(db, { id: "valor", closesAt: 10 });
+    db.prepare("INSERT INTO weekly_giveaway_entries (giveaway_id,user_id,entered_at) VALUES ('valor',?,1)").run(WINNER);
+    const settle = (client) => settleExpiredGiveaways({ db, client, env, logger: quiet, now: 20 });
+    const row = () => db.prepare("SELECT * FROM weekly_giveaways WHERE giveaway_id='valor'").get();
+
+    // Without thread permission nothing is posted, and the announcement stays due.
+    const blocked = makeClient({ onThread: refuse(50013) });
+    await settle(blocked);
+    assert.equal(blocked.calls.sends.length, 0);
+    assert.equal(row().confirmation_status, "pending");
+    assert.equal(row().winner_user_id, WINNER);
+
+    // The same when the thread opens but the bot may not write in it.
+    const readOnly = makeClient({ onSend: refuse(50013) });
+    await settle(readOnly);
+    assert.equal(readOnly.calls.sends.length, 1);
+    assert.equal(row().confirmation_status, "pending");
+
+    // The earlier attempt may have created the thread after all: it is reused.
+    const existing = makeClient({ onThread: refuse(160004) });
+    await settle(existing);
+    assert.deepEqual(existing.calls.sends.map((call) => call.channelId), [MESSAGE]);
+    assert.match(JSON.stringify(existing.calls.sends[0].data), /Congratulations, <@62345678901234567>! You won 250 VALOR/);
+    assert.equal(row().confirmation_status, "sent");
+    assert.equal(row().status, "closed");
+
+    const later = makeClient();
+    await settle(later);
+    assert.deepEqual(later.calls, { threads: [], sends: [] });
+  } finally {
+    db.close();
+  }
+});
+
+test("An uncertain winner announcement is not repeated, and in-game prizes stay in the channel", async () => {
+  const env = { NOODLE_GIVEAWAY_VALOR_FULFILLER_ID: FULFILLER };
+  const db = makeDb();
+  try {
+    addGiveaway(db, { id: "valor", closesAt: 10, status: "awarding", award: "awaiting_manual", winner: WINNER });
+    const lost = makeClient({ onSend: () => { throw new Error("timeout"); } });
+    await settleExpiredGiveaways({ db, client: lost, env, logger: quiet, now: 20 });
+    assert.equal(db.prepare("SELECT confirmation_status s FROM weekly_giveaways").get().s, "delivery_unknown");
+    const retry = makeClient();
+    await settleExpiredGiveaways({ db, client: retry, env, logger: quiet, now: 30 });
+    assert.equal(retry.calls.sends.length, 0);
+
+    addGiveaway(db, { id: "coins", contest: 2, closesAt: 10, status: "awarding", award: "granted", winner: WINNER, prize: { type: "coins", amount: 6000 } });
+    const channelPost = makeClient();
+    await settleExpiredGiveaways({ db, client: channelPost, env, logger: quiet, now: 40 });
+    assert.equal(channelPost.calls.threads.length, 0);
+    assert.deepEqual(channelPost.calls.sends.map((call) => call.channelId), [CHANNEL]);
+  } finally {
+    db.close();
+  }
+});
+
+test("The winner thread falls back to the channel only when there is no message to attach it to", async () => {
+  const giveaway = { channel_id: CHANNEL, message_id: MESSAGE, prize_json: JSON.stringify({ type: "valor", amount: 250 }) };
+  const created = makeClient();
+  assert.equal(await openGiveawayWinnerThread(created, giveaway, {}), MESSAGE);
+  assert.equal(created.calls.threads[0].channelId, CHANNEL);
+  assert.equal(created.calls.threads[0].messageId, MESSAGE);
+  assert.ok(created.calls.threads[0].data.name.length <= 100);
+  assert.equal(await openGiveawayWinnerThread(makeClient({ onThread: refuse(10008) }), giveaway, {}), CHANNEL);
+  assert.equal(await openGiveawayWinnerThread(makeClient({ onThread: refuse(10008), threads: [MESSAGE] }), giveaway, {}), MESSAGE);
+  // A timeout or missing access does not prove that the thread is gone: keep the notice due.
+  for (const code of [50001, 500]) {
+    await assert.rejects(openGiveawayWinnerThread(makeClient({ onThread: refuse(10008), onFetch: refuse(code) }), giveaway, {}), { code });
+  }
+  await assert.rejects(openGiveawayWinnerThread(makeClient({ onThread: refuse(50013) }), giveaway, {}), { code: 50013 });
+  const off = makeClient();
+  assert.equal(await openGiveawayWinnerThread(off, giveaway, { NOODLE_GIVEAWAY_WINNER_THREAD_ENABLED: "0" }), CHANNEL);
+  assert.equal(off.calls.threads.length, 0);
+});
+
+test("The giveaway reminder is posted once, on Sunday from 18:00 UTC", async () => {
+  const sunday = Date.UTC(2027, 0, 10, 18);
+  const weekStart = getGiveawayWeekStart(sunday);
+  const settings = { guildId: GUILD, channelId: CHANNEL, announcementsRoleId: ROLE };
+  const db = makeDb();
+  try {
+    const remind = async (now, client = makeClient(), env = {}) => {
+      await postGiveawayReminder({ db, client, settings, env, logger: quiet, now });
+      return client.calls.sends;
+    };
+    assert.equal((await remind(sunday)).length, 0, "no open giveaway");
+    addGiveaway(db, { id: "two", weekKey: String(weekStart), contest: 2, messageId: "33345678901234567", closesAt: weekStart + 7 * 86_400_000 });
+    addGiveaway(db, { id: "one", weekKey: String(weekStart), closesAt: weekStart + 7 * 86_400_000 });
+    assert.equal((await remind(sunday - 1)).length, 0, "too early");
+    assert.equal((await remind(Date.UTC(2027, 0, 11))).length, 0, "no longer Sunday");
+    assert.equal((await remind(sunday, makeClient(), { NOODLE_GIVEAWAY_REMINDER_ENABLED: "0" })).length, 0, "switched off");
+
+    const sends = await remind(sunday + 3_600_000);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].channelId, CHANNEL);
+    assert.match(JSON.stringify(sends[0].data), new RegExp(
+      `<@&${ROLE}> Reminder: this week’s Noodle Story giveaways are still open! Enter before Wednesday, January 13, 21:00 UTC: https://discord.com/channels/${GUILD}/${CHANNEL}/${MESSAGE}. Good luck!`
+    ));
+    assert.deepEqual(sends[0].data.allowed_mentions, { parse: [], roles: [ROLE] });
+    assert.equal((await remind(sunday + 3_900_000)).length, 0, "already posted");
+
+    db.exec("DELETE FROM scheduled_message_delivery");
+    assert.equal((await remind(sunday, makeClient({ onSend: () => { throw new Error("timeout"); } }))).length, 1);
+    assert.equal((await remind(sunday + 300_000)).length, 0, "uncertain posts are not repeated");
+  } finally {
+    db.close();
+  }
 });

@@ -1,5 +1,7 @@
 export function ensureRuntimeSchemaColumns(db) {
   const additions = [
+    ["guild_parties", "members_can_start_orders", "INTEGER NOT NULL DEFAULT 0 CHECK (members_can_start_orders IN (0, 1))"],
+    ["shared_orders", "started_by", "TEXT"],
     ["weekly_giveaways", "confirmation_status", "TEXT NOT NULL DEFAULT 'pending'"],
     ["weekly_giveaways", "confirmation_started_at", "INTEGER"],
     ["weekly_giveaways", "valor_confirmation_status", "TEXT NOT NULL DEFAULT 'pending'"],
@@ -28,4 +30,40 @@ export function ensureRuntimeSchemaColumns(db) {
     }
   });
   migrate();
+  keyCountingRewardsByMessage(db);
+}
+
+// A restarted count can reach a milestone again, so each reward belongs to the message that
+// reached it. SQLite cannot change a primary key in place; existing rows are copied unchanged.
+function keyCountingRewardsByMessage(db) {
+  const needsRebuild = () => {
+    const columns = db.prepare("PRAGMA table_info(counting_milestone_rewards)").all();
+    return columns.length > 0 && !columns.some((entry) => entry.name === "message_id");
+  };
+  if (!needsRebuild()) return;
+  db.transaction(() => {
+    if (!needsRebuild()) return;
+    db.exec(`
+      CREATE TABLE counting_milestone_rewards_next (
+        guild_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        milestone INTEGER NOT NULL,
+        message_id TEXT NOT NULL DEFAULT '',
+        user_id TEXT NOT NULL,
+        reward_json TEXT NOT NULL,
+        result_json TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        granted_at INTEGER,
+        notice_sent_at INTEGER,
+        PRIMARY KEY (guild_id, channel_id, milestone, message_id)
+      );
+      INSERT INTO counting_milestone_rewards_next
+        (guild_id, channel_id, milestone, user_id, reward_json, result_json, status, created_at, granted_at, notice_sent_at)
+        SELECT guild_id, channel_id, milestone, user_id, reward_json, result_json, status, created_at, granted_at, notice_sent_at
+        FROM counting_milestone_rewards;
+      DROP TABLE counting_milestone_rewards;
+      ALTER TABLE counting_milestone_rewards_next RENAME TO counting_milestone_rewards;
+    `);
+  }).immediate();
 }

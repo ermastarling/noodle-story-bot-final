@@ -285,3 +285,26 @@ test("Shared order creation commits notices atomically using fresh member profil
     assert.equal(saved.notifications.pending_v2_notice_cards.filter((notice) => notice.title.includes("Party Shared Order Started")).length, 1);
   });
 });
+
+test("Shared order view and refresh show the same order, and the empty view says who can start one", async () => {
+  const { serverId, leaderId, memberId, sharedOrderId } = setupParty();
+  const open = async (action, userId) => {
+    const { interaction, calls } = buildInteraction({ serverId, userId, customId: `noodle-social:action:${action}:${userId}` });
+    interaction.message = action === "shared_order_refresh" ? undefined : interaction.message;
+    await noodleSocialCommand.handleComponent(interaction);
+    assert.equal(calls.some(({ payload }) => payload?.embeds), false);
+    return calls.flatMap(({ payload }) => payload.components[0].components)
+      .filter((part) => part.type === 10)
+      .map((part) => part.content)
+      .join("\n");
+  };
+  const view = await open("shared_order", leaderId);
+  assert.match(view, /\*\*Servings\*\*: 5/);
+  assert.match(view, /\[0\/15\]/);
+  assert.match(view, /\*\*Status\*\*/);
+  assert.equal(await open("shared_order_refresh", leaderId), view);
+
+  db.prepare("UPDATE shared_orders SET status='cancelled' WHERE shared_order_id=?").run(sharedOrderId);
+  assert.match(await open("shared_order", leaderId), /Click \*\*Create Shared Order\*\* to start one/);
+  assert.match(await open("shared_order", memberId), /Ask your party leader to create one/);
+});

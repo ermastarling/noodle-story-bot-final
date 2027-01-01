@@ -392,7 +392,8 @@ CREATE TABLE IF NOT EXISTS guild_parties (
   created_at INTEGER NOT NULL,
   disbanded_at INTEGER,
   max_members INTEGER NOT NULL DEFAULT 4,
-  status TEXT NOT NULL DEFAULT 'active'
+  status TEXT NOT NULL DEFAULT 'active',
+  members_can_start_orders INTEGER NOT NULL DEFAULT 0 CHECK (members_can_start_orders IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS party_members (
@@ -412,7 +413,8 @@ CREATE TABLE IF NOT EXISTS shared_orders (
   servings INTEGER NOT NULL DEFAULT 5,
   created_at INTEGER NOT NULL,
   completed_at INTEGER,
-  status TEXT NOT NULL DEFAULT 'active'
+  status TEXT NOT NULL DEFAULT 'active',
+  started_by TEXT
 );
 
 CREATE TABLE IF NOT EXISTS shared_order_contributions (
@@ -434,10 +436,26 @@ CREATE TABLE IF NOT EXISTS counting_state (
   PRIMARY KEY (guild_id, channel_id)
 );
 
+-- One row per campaign and environment, so a changed channel can never cause a second post.
+CREATE TABLE IF NOT EXISTS counting_overview_posts (
+  campaign_id TEXT NOT NULL,
+  environment TEXT NOT NULL CHECK (environment IN ('production', 'canary')),
+  channel_id TEXT NOT NULL,
+  message_id TEXT,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'complete', 'failed', 'unknown')),
+  attempts INTEGER NOT NULL DEFAULT 1,
+  attempt_started_at INTEGER NOT NULL,
+  pinned_at INTEGER,
+  last_error TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (campaign_id, environment)
+);
+
 CREATE TABLE IF NOT EXISTS counting_milestone_rewards (
   guild_id TEXT NOT NULL,
   channel_id TEXT NOT NULL,
   milestone INTEGER NOT NULL,
+  message_id TEXT NOT NULL DEFAULT '',
   user_id TEXT NOT NULL,
   reward_json TEXT NOT NULL,
   result_json TEXT,
@@ -445,7 +463,7 @@ CREATE TABLE IF NOT EXISTS counting_milestone_rewards (
   created_at INTEGER NOT NULL,
   granted_at INTEGER,
   notice_sent_at INTEGER,
-  PRIMARY KEY (guild_id, channel_id, milestone)
+  PRIMARY KEY (guild_id, channel_id, milestone, message_id)
 );
 
 CREATE TABLE IF NOT EXISTS tips (

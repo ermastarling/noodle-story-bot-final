@@ -1,24 +1,11 @@
 import { MAX_COOK_MINIGAME_TURNS } from "./sceneStateV2.js";
 import { buildComponentsV2MenuPayload } from "./componentsV2.js";
+import { sceneButton as button } from "./sceneButton.js";
 import { applyStaffBonusesToMinigameOutcome } from "../game/cooking.js";
 import { getButtonEmoji, getIcon, normalizeComponentEmoji } from "./icons.js";
 
 function text(content) {
   return { type: 10, content: String(content ?? "").trim() || "-" };
-}
-
-function button({ sceneKey, actionKey, userId, token, arg, label, style = 2, disabled = false, emoji = null } = {}) {
-  const customId = arg
-    ? `noodle:v2:${sceneKey}:${actionKey}:${userId}:${token}:${arg}`
-    : `noodle:v2:${sceneKey}:${actionKey}:${userId}:${token}`;
-  return {
-    type: 2,
-    style,
-    label,
-    custom_id: customId,
-    disabled: Boolean(disabled),
-    ...(emoji ? { emoji } : {})
-  };
 }
 
 function clampQuantity(quantity) {
@@ -312,10 +299,10 @@ export function buildCookRecipePickerV2Message({
     components.push({
       type: 1,
       components: [
-        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "m5", label: "-5" }),
-        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "m1", label: "-1" }),
-        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "p1", label: "+1" }),
-        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "p5", label: "+5" })
+        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "m5", label: "-5", icon: "minus5", iconOnly: true }),
+        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "m1", label: "-1", icon: "minus1", iconOnly: true }),
+        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "p1", label: "+1", icon: "plus1", iconOnly: true }),
+        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "p5", label: "+5", icon: "plus5", iconOnly: true })
       ]
     });
 
@@ -323,8 +310,8 @@ export function buildCookRecipePickerV2Message({
       components.push({
         type: 1,
         components: [
-          button({ sceneKey, actionKey: "pg", userId: safeUserId, token: safeToken, arg: "prev", label: "Prev", style: 2, emoji: normalizeComponentEmoji(getButtonEmoji("back")) }),
-          button({ sceneKey, actionKey: "pg", userId: safeUserId, token: safeToken, arg: "next", label: "Next", style: 2, emoji: normalizeComponentEmoji(getButtonEmoji("next")) })
+          button({ sceneKey, actionKey: "pg", userId: safeUserId, token: safeToken, arg: "prev", label: "Prev", icon: "back", style: 2 }),
+          button({ sceneKey, actionKey: "pg", userId: safeUserId, token: safeToken, arg: "next", label: "Next", icon: "next", style: 2 })
         ]
       });
     }
@@ -339,6 +326,7 @@ export function buildCookRecipePickerV2Message({
         userId: safeUserId,
         token: safeToken,
         label: selectedEntry ? "Cook" : "Select Recipe First",
+        icon: "cook",
         style: 3,
         disabled: !selectedEntry
       }),
@@ -348,10 +336,11 @@ export function buildCookRecipePickerV2Message({
         userId: safeUserId,
         token: safeToken,
         label: safeCookAllQuantity > 0 ? `Cook All (${safeCookAllQuantity})` : "Cook All",
+        icon: "cook",
         style: safeCanCookAll ? 3 : 2,
         disabled: !safeCanCookAll
       }),
-      button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", style: 2 })
+      button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", icon: "back", style: 2 })
     ]
   });
 
@@ -426,16 +415,16 @@ export function buildCookMinigameV2Message({
       {
         type: 1,
         components: [
-          button({ sceneKey, actionKey: "prep", userId: safeUserId, token: safeToken, label: "Prep", style: buttonStyle("prep") }),
-          button({ sceneKey, actionKey: "heat", userId: safeUserId, token: safeToken, label: "Heat", style: buttonStyle("heat") }),
-          button({ sceneKey, actionKey: "plate", userId: safeUserId, token: safeToken, label: "Plate", style: buttonStyle("plate") }),
-          button({ sceneKey, actionKey: "serve", userId: safeUserId, token: safeToken, label: "Serve", style: buttonStyle("serve") })
+          button({ sceneKey, actionKey: "prep", userId: safeUserId, token: safeToken, label: "Prep", icon: "minigame_prep", style: buttonStyle("prep") }),
+          button({ sceneKey, actionKey: "heat", userId: safeUserId, token: safeToken, label: "Heat", icon: "minigame_heat", style: buttonStyle("heat") }),
+          button({ sceneKey, actionKey: "plate", userId: safeUserId, token: safeToken, label: "Plate", icon: "minigame_plate", style: buttonStyle("plate") }),
+          button({ sceneKey, actionKey: "serve", userId: safeUserId, token: safeToken, label: "Serve", icon: "minigame_serve", style: buttonStyle("serve") })
         ]
       },
       {
         type: 1,
         components: [
-          button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", style: 2 })
+          button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", icon: "back", style: 2 })
         ]
       }
     ]
@@ -508,11 +497,11 @@ export function buildCookResultV2Message({
   const nextLabel = String(tutorialNextLabel || "").trim() || "Next Tutorial Step";
   const safePreferServe = Boolean(preferServe);
   const actionButtons = nextOnly
-    ? [button({ sceneKey, actionKey: "nxt", userId: safeUserId, token: safeToken, label: nextLabel, style: 3 })]
+    ? [button({ sceneKey, actionKey: "nxt", userId: safeUserId, token: safeToken, label: nextLabel, icon: "next", style: 3 })]
     : [
-      button({ sceneKey, actionKey: "ord", userId: safeUserId, token: safeToken, label: "Orders", style: 1 }),
-      button({ sceneKey, actionKey: "cook", userId: safeUserId, token: safeToken, label: "Cook Again", style: safePreferServe ? 2 : 3 }),
-      button({ sceneKey, actionKey: "serve", userId: safeUserId, token: safeToken, label: "Serve", style: safePreferServe ? 3 : 2 })
+      button({ sceneKey, actionKey: "ord", userId: safeUserId, token: safeToken, label: "Orders", icon: "orders", style: 1 }),
+      button({ sceneKey, actionKey: "cook", userId: safeUserId, token: safeToken, label: "Cook Again", icon: "cook", style: safePreferServe ? 2 : 3 }),
+      button({ sceneKey, actionKey: "serve", userId: safeUserId, token: safeToken, label: "Serve", icon: "serve", style: safePreferServe ? 3 : 2 })
     ];
 
   return buildComponentsV2MenuPayload({

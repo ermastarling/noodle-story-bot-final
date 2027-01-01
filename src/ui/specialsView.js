@@ -1,8 +1,5 @@
+import { SCORE_SOURCES } from "../game/specials.js";
 import { getButtonEmoji, getIcon } from "./icons.js";
-
-const DATE_FORMAT = new Intl.DateTimeFormat("en-US", {
-  timeZone: "UTC", month: "long", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
-});
 
 const text = (content) => ({ type: 10, content });
 
@@ -18,7 +15,7 @@ function button({ label, customId, icon, style = 2 }) {
 }
 
 export function formatSpecialDate(timestamp) {
-  return DATE_FORMAT.format(new Date(timestamp));
+  return `<t:${Math.floor(timestamp / 1000)}:f>`;
 }
 
 export function formatRank(rank) {
@@ -76,7 +73,22 @@ function buildScoringHelp({ recipeNames, stock, bundle }) {
   ].filter(Boolean).join("\n");
 }
 
+function buildForageHelp({ live, forageableIds, bundle }) {
+  const names = live.eligibleItemIds.filter((itemId) => forageableIds.includes(itemId)).map((itemId) => bundle.items[itemId].name);
+  return [
+    names.length ? `You can forage: ${names.join(", ")}` : "",
+    names.length < live.eligibleItemIds.length ? "Learn recipes that use the other eligible ingredients to forage them too." : ""
+  ].filter(Boolean).join("\n");
+}
+
+// The menu where a player earns points.
+const SOURCE_BUTTONS = {
+  [SCORE_SOURCES.MARKET_BOWLS]: { label: "Buy", sub: "buy", icon: "cart" },
+  [SCORE_SOURCES.FORAGE_GATHERS]: { label: "Forage", sub: "forage", icon: "forage" }
+};
+
 function actionRow({ userId, showLeaderboard, claimableCount, live }) {
+  const source = SOURCE_BUTTONS[live?.special.score_source];
   return {
     type: 1,
     components: [
@@ -88,7 +100,7 @@ function actionRow({ userId, showLeaderboard, claimableCount, live }) {
             style: 3
           })]
         : []),
-      ...(live ? [button({ label: "Buy", customId: `noodle:nav:buy:${userId}`, icon: "cart" })] : []),
+      ...(source ? [button({ label: source.label, customId: `noodle:nav:${source.sub}:${userId}`, icon: source.icon })] : []),
       button({ label: "Specials Schedule", customId: `noodle:nav:event_schedule:${userId}`, icon: "calendar" }),
       ...(showLeaderboard
         ? [button({ label: "Leaderboard", customId: `noodle:nav:event_leaderboard:${userId}`, icon: "leaderboard" })]
@@ -97,14 +109,14 @@ function actionRow({ userId, showLeaderboard, claimableCount, live }) {
   };
 }
 
-export function buildSpecialsPage({ userId, live = null, next = null, standing = null, claimableCount = 0, showLeaderboard = false, recipeNames = [], stock = null, bundle }) {
+export function buildSpecialsPage({ userId, live = null, next = null, standing = null, claimableCount = 0, showLeaderboard = false, recipeNames = [], stock = null, forageableIds = [], bundle }) {
   const row = actionRow({ userId, showLeaderboard, claimableCount, live });
   if (!live) {
     return [
       text(`## ${getIcon("event")} Event`),
       text([
         "No Story Special is live right now.",
-        next ? `Next up: ${next.special.name} begins ${formatSpecialDate(next.startsAt)} UTC.` : ""
+        next ? `Next up: ${next.special.name} begins ${formatSpecialDate(next.startsAt)}.` : ""
       ].filter(Boolean).join("\n")),
       row
     ];
@@ -114,9 +126,11 @@ export function buildSpecialsPage({ userId, live = null, next = null, standing =
   const nextMilestone = live.milestones.find((milestone) => milestone > (standing?.score ?? 0));
   return [
     text(`## Live Story Special: ${special.name}`),
-    text(`✨ **${special.name} is live!**\n*${special.tagline}*\n${special.description}\nEnds ${formatSpecialDate(live.endsAt)} UTC.`),
+    text(`✨ **${special.name} is live!**\n*${special.tagline}*\n${special.description}\nEnds ${formatSpecialDate(live.endsAt)}.`),
     text(`Scoring rules: ${special.scoring_rule}\nPoints eligible: ${eligible}`),
-    text(buildScoringHelp({ recipeNames, stock, bundle })),
+    text(special.score_source === SCORE_SOURCES.FORAGE_GATHERS
+      ? buildForageHelp({ live, forageableIds, bundle })
+      : buildScoringHelp({ recipeNames, stock, bundle })),
     text([
       `Your score: **${standing?.score ?? 0}${nextMilestone ? `/${nextMilestone}` : ""}**`,
       standing?.rank ? `Your rank: **${formatRank(standing.rank)}**` : ""
@@ -129,7 +143,7 @@ export function buildSpecialsSchedulePage({ userId, upcoming = [] }) {
   return [
     text("## Upcoming Story Specials"),
     text(upcoming.length
-      ? upcoming.map((entry) => `${getIcon(entry.special.icon)} **${entry.special.name}**\n${formatSpecialDate(entry.startsAt)} UTC to ${formatSpecialDate(entry.endsAt)} UTC`).join("\n\n")
+      ? upcoming.map((entry) => `${getIcon(entry.special.icon)} **${entry.special.name}**\n${formatSpecialDate(entry.startsAt)} - ${formatSpecialDate(entry.endsAt)}`).join("\n\n")
       : "No Story Specials are scheduled yet. Check back soon!"),
     { type: 1, components: [button({ label: "Back", customId: `noodle:nav:event:${userId}`, icon: "back" })] }
   ];

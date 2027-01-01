@@ -12,6 +12,7 @@ import { getIcon } from "./ui/icons.js";
 import { COUNTING_RESET_NOTICE, handleCountingMessage, resolveCountingSettings } from "./game/counting.js";
 import { theme } from "./ui/theme.js";
 import { deferComponentUpdateOrRespond, sendInteractionErrorWithFallback } from "./infra/interactionErrorResponse.js";
+import { createPublicStats } from "./infra/publicStats.js";
 import { sendComponentInteractionPayload } from "./infra/slashInteractionResponse.js";
 
 console.log(`[startup] Node.js ${process.version}`);
@@ -64,6 +65,7 @@ console.log(`[startup] Node.js ${process.version}`);
   const { commandMap, commands } = await import("./commands/index.js");
   const { startDailyResetScheduler } = await import("./jobs/dailyReset.js");
   const { startDailyRewardReminderScheduler } = await import("./jobs/dailyRewardReminders.js");
+  const { startHouseVoteReminderScheduler } = await import("./jobs/houseVoteReminders.js");
   const { startEventSyncScheduler } = await import("./jobs/eventSync.js");
   const { startGameUpdateScheduler } = await import("./jobs/gameUpdates.js");
   const { startWorkPingScheduler } = await import("./jobs/workPings.js");
@@ -90,7 +92,7 @@ console.log(`[startup] Node.js ${process.version}`);
     getAllTimeStorePurchaseCount
   } = await import("./db/index.js");
   const { checkRateLimit } = await import("./infra/rateLimit.js");
-  const { emitTelemetry, runWithTelemetry } = await import("./infra/telemetry.js");
+  const { combineJobResults, emitTelemetry, runWithTelemetry } = await import("./infra/telemetry.js");
   emitTelemetry("process_start", { nodeVersion: process.version });
   const { withInteractionPerf, getInteractionPerfSnapshot } = await import("./infra/perfMetrics.js");
   const { getIdempotentResult } = await import("./infra/idempotency.js");
@@ -135,6 +137,8 @@ console.log(`[startup] Node.js ${process.version}`);
     isClientTokenUnavailableError
   } = await import("./ui/componentsV2.js");
   const { buildCountingNoticePayload } = await import("./ui/countingNotices.js");
+  const { deliverCountingOverview } = await import("./jobs/countingOverview.js");
+  const { getHealthSnapshot } = await import("./infra/healthSnapshot.js");
   const { noodleCommand } = await import("./commands/noodle.js");
   const { noodleDevCommand } = await import("./commands/noodleDev.js");
   const { noodleSocialCommand } = await import("./commands/noodleSocial.js");
@@ -682,6 +686,7 @@ console.log(`[startup] Node.js ${process.version}`);
     ? Math.floor(officialStatsMinIntervalRaw)
     : officialStatsChannelRefreshIntervalMs;
   let officialStatsChannelRefreshHandle = null;
+  const publicStats = createPublicStats();
   const devAlertChannelId = process.env.NOODLE_DEV_ALERT_CHANNEL_ID || "";
   const telemetryAlertChannelId = String(process.env.NOODLE_TELEMETRY_ALERT_CHANNEL_ID || "").trim();
   const devAlertUserId = process.env.NOODLE_DEV_ALERT_USER_ID || "";
@@ -967,7 +972,7 @@ console.log(`[startup] Node.js ${process.version}`);
     console.error(`Counting is disabled because required configuration is missing: ${missing.join(", ")}.`);
   }
   // Serialize with player commands that hold the same per-user lock so a stale profile snapshot cannot overwrite the reward.
-  const grantCountingMilestoneRewardLocked = async ({ guildId, channelId, userId, milestone }) => {
+  const grantCountingMilestoneRewardLocked = async ({ guildId, channelId, userId, milestone, messageId }) => {
     const owner = `counting-milestone:${crypto.randomUUID()}`;
     for (let attempt = 1; ; attempt += 1) {
       try {
@@ -976,6 +981,7 @@ console.log(`[startup] Node.js ${process.version}`);
           channelId,
           userId,
           milestone,
+          messageId,
           content,
           lockOwner: owner
         }));
@@ -1000,12 +1006,12 @@ console.log(`[startup] Node.js ${process.version}`);
         { botToken: token || "" }
       ),
       milestoneRewards: countingMilestoneRewards,
-      onMilestone: async ({ guildId, channelId, userId, milestone }) => {
-        const granted = await grantCountingMilestoneRewardLocked({ guildId, channelId, userId, milestone });
+      onMilestone: async ({ guildId, channelId, userId, milestone, messageId }) => {
+        const granted = await grantCountingMilestoneRewardLocked({ guildId, channelId, userId, milestone, messageId });
         if (granted.status !== "granted") return granted;
         const payload = buildCountingNoticePayload(buildCountingRewardNotice(granted), [userId]);
         await rawChannelSendMessage(client, channelId, payload, { botToken: token || "" });
-        if (!markCountingMilestoneNoticeSent(db, { guildId, channelId, milestone })) {
+        if (!markCountingMilestoneNoticeSent(db, { guildId, channelId, milestone, messageId })) {
           throw new Error(`Counting milestone notice state changed before acknowledgment: ${milestone}`);
         }
         return granted;
@@ -1765,17 +1771,19 @@ console.log(`[startup] Node.js ${process.version}`);
     const serverCount = guilds.length;
     let userCount = guilds.reduce((sum, guild) => sum + Math.max(0, Number(guild?.memberCount || 0)), 0);
 
+    let shopCount = null;
     // Match About embed user metric: global unique players from the DB.
     if (db) {
       try {
         const row = db.prepare("SELECT COUNT(DISTINCT user_id) AS count FROM players").get();
         userCount = Math.max(0, Number(row?.count || 0));
+        shopCount = userCount;
       } catch (error) {
         console.error("❌ Failed to query global unique user count:", error?.stack ?? error);
       }
     }
 
-    return { serverCount, userCount };
+    return { serverCount, userCount, shopCount };
   }
 
   function buildStatsBody(config, serverCount, userCount) {
@@ -1950,13 +1958,14 @@ console.log(`[startup] Node.js ${process.version}`);
     return headers;
   }
 
+  // Returns true after an update, "skipped" when there was nothing to send, and false on a failure.
   async function updateSingleBotListServerCount(config, serverCount, userCount, { reason = "event" } = {}) {
     if (config?.enabled === false) {
       if (!disabledStatsSyncLogged.has(config.source)) {
         disabledStatsSyncLogged.add(config.source);
         console.log(`INFO: ${config.label} server count sync disabled (paused by env).`);
       }
-      return false;
+      return "skipped";
     }
 
     const endpoint = String(config?.endpoint || "").trim();
@@ -1967,7 +1976,7 @@ console.log(`[startup] Node.js ${process.version}`);
         disabledStatsSyncLogged.add(config.source);
         console.log(`INFO: ${config.label} server count sync disabled (missing URL or token).`);
       }
-      return false;
+      return "skipped";
     }
 
     const resolvedBotId = String(client.user?.id || sharedBotId || BOT_ID_FALLBACK || "").trim();
@@ -1995,15 +2004,15 @@ console.log(`[startup] Node.js ${process.version}`);
       : botListStatsMinIntervalMs;
     const nextAllowedAt = Number(nextStatsSyncAllowedAtBySource.get(sourceKey) || 0);
     if (nextAllowedAt > nowMs) {
-      return false;
+      return "skipped";
     }
 
     const previous = lastBotListStatsPushBySource.get(sourceKey) || null;
     if (previous && previous.serverCount === Number(serverCount) && previous.userCount === Number(userCount)) {
-      return false;
+      return "skipped";
     }
     if (previous && nowMs - Number(previous.sentAt || 0) < minIntervalMs) {
-      return false;
+      return "skipped";
     }
 
     try {
@@ -2061,12 +2070,11 @@ console.log(`[startup] Node.js ${process.version}`);
     const serverCount = Number(counts?.serverCount) || 0;
     const userCount = Number(counts?.userCount);
 
-    let anyUpdated = false;
+    const results = [];
     for (const config of botListStatsConfigs) {
-      const updated = await updateSingleBotListServerCount(config, serverCount, userCount, { reason });
-      anyUpdated = anyUpdated || updated;
+      results.push(await updateSingleBotListServerCount(config, serverCount, userCount, { reason }));
     }
-    return anyUpdated;
+    return combineJobResults(results);
   }
 
   function buildStatChannelName(label, count) {
@@ -2209,37 +2217,46 @@ console.log(`[startup] Node.js ${process.version}`);
     return { channel, synchronized: !hadSyncError };
   }
 
+  // Also refreshes the public snapshot, but only from a fresh Discord answer and a real shop count.
+  async function readOfficialCounts(precomputedCounts = null) {
+    const freshGuild = await client.guilds.fetch({ guild: officialGuildId, force: true }).catch(() => null);
+    const officialGuild = freshGuild || client.guilds.cache.get(officialGuildId);
+    if (!officialGuild) return null;
+    const counts = precomputedCounts && typeof precomputedCounts === "object"
+      ? precomputedCounts
+      : getCurrentBotListCounts();
+    const serverCount = Math.max(0, Number(counts?.serverCount) || 0);
+    const shopsCount = Math.max(0, Number(counts?.userCount) || 0);
+    // A fetched server carries approximateMemberCount but no memberCount, which can stay at its startup value.
+    const officialMemberCount = Math.max(
+      0,
+      Number(officialGuild.approximateMemberCount ?? officialGuild.memberCount ?? 0)
+    );
+    if (freshGuild) publicStats.update({ servers: serverCount, shops: counts?.shopCount, members: officialMemberCount });
+    return { officialGuild, serverCount, shopsCount, officialMemberCount };
+  }
+
   async function updateOfficialStatsChannels(precomputedCounts = null, { reason = "event" } = {}) {
-    if (!officialStatsChannelsEnabled || !officialGuildId) return false;
+    if (!officialStatsChannelsEnabled || !officialGuildId) return "skipped";
     const isIntervalReason = reason === "interval";
 
     if (isIntervalReason && officialStatsUpdateInFlight) {
-      return false;
+      return "skipped";
     }
 
     const runUpdate = async () => {
       const nowMs = Date.now();
       if (isIntervalReason && nextOfficialStatsSyncAllowedAt > nowMs) {
-        return false;
+        return "skipped";
       }
       if (isIntervalReason) {
         nextOfficialStatsSyncAllowedAt = nowMs + officialStatsMinIntervalMs;
       }
 
       try {
-        const officialGuild = await client.guilds.fetch(officialGuildId, { force: true }).catch(() => null)
-          || client.guilds.cache.get(officialGuildId);
-        if (!officialGuild) return false;
-
-        const counts = precomputedCounts && typeof precomputedCounts === "object"
-          ? precomputedCounts
-          : getCurrentBotListCounts();
-        const serverCount = Math.max(0, Number(counts?.serverCount) || 0);
-        const shopsCount = Math.max(0, Number(counts?.userCount) || 0);
-        const officialMemberCount = Math.max(
-          0,
-          Number(officialGuild?.memberCount ?? 0)
-        );
+        const current = await readOfficialCounts(precomputedCounts);
+        if (!current) return false;
+        const { officialGuild, serverCount, shopsCount, officialMemberCount } = current;
 
         if (
           isIntervalReason
@@ -2249,7 +2266,7 @@ console.log(`[startup] Node.js ${process.version}`);
           && lastOfficialStatsPush.shopsCount === shopsCount
           && lastOfficialStatsPush.officialMemberCount === officialMemberCount
         ) {
-          return false;
+          return "skipped";
         }
 
         const serverResult = await ensureOfficialReadonlyStatsChannel(
@@ -2953,6 +2970,7 @@ console.log(`[startup] Node.js ${process.version}`);
     const server = http.createServer(async (req, res) => {
       const requestUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
       const urlPath = requestUrl.pathname;
+      if (publicStats.handle(req, res, urlPath)) return;
       if (req.method === "GET" && urlPath === stripePrecheckPath) {
         if (!stripePrecheckSecret) {
           res.writeHead(500, { "content-type": "application/json" });
@@ -3614,6 +3632,11 @@ console.log(`[startup] Node.js ${process.version}`);
     console.log(`✅ Logged in as ${c.user.tag}`);
     logRankTopEnvDiagnostics({ clientUserId: c.user?.id || "" });
     await deliverPendingCountingMilestoneNotices();
+    void runWithTelemetry("counting_overview", "startup", () => deliverCountingOverview({
+      db, client: c, settings: officialCountingSettings
+    })).catch((error) => {
+      console.error("Counting overview failed:", error?.stack ?? error);
+    });
 
     await applyStartupAvatarIfConfigured(c.user);
 
@@ -3674,6 +3697,9 @@ console.log(`[startup] Node.js ${process.version}`);
     startBotListStatsHeartbeat();
 
     if (officialStatsChannelsEnabled && officialGuildId && !officialStatsChannelRefreshHandle) {
+      void readOfficialCounts(startupCounts).catch((error) => {
+        console.error("❌ Failed to read the official counts at startup:", error?.stack ?? error);
+      });
       officialStatsChannelRefreshHandle = setInterval(() => {
         updateOfficialStatsChannels(null, { reason: "interval" });
       }, officialStatsChannelRefreshIntervalMs);
@@ -3682,6 +3708,7 @@ console.log(`[startup] Node.js ${process.version}`);
 
     startDailyResetScheduler(getKnownServerIds);
     startDailyRewardReminderScheduler(client, getKnownServerIds);
+    startHouseVoteReminderScheduler(client);
     startEventSyncScheduler(getKnownServerIds);
     startGameUpdateScheduler({ client: c });
     startWorkPingScheduler({ client: c });
@@ -3694,6 +3721,7 @@ console.log(`[startup] Node.js ${process.version}`);
       console.error(`Bot health reports are enabled but the alert channel is invalid (${telemetryRoute.reason}); reports will not start.`);
     } else if (telemetryReportsEnabled) {
       startV2TelemetryAlertScheduler({
+        getHealth: () => getHealthSnapshot({ db, client: c }),
         sendAlert: (alert) => sendDevAlert({ ...alert, targetChannelId: telemetryRoute.channelId })
       });
     }
@@ -3929,7 +3957,7 @@ console.log(`[startup] Node.js ${process.version}`);
         // Buttons that update message immediately without database operations
         const skipDeferButtons = cid?.includes("action:shared_order_confirm_complete");
         
-        if (!willShowModal && !skipDeferButtons && !isNoodleStaff) {
+        if (!willShowModal && !skipDeferButtons) {
           const deferStart = performance.now();
           const acknowledged = await deferComponentUpdateOrRespond(interaction, { isMissingAccessError, sendMissingAccessDm });
           deferMs = performance.now() - deferStart;
@@ -4081,6 +4109,8 @@ console.log(`[startup] Node.js ${process.version}`);
         // ✅ Fishing autocomplete (fishing table items)
         if (sub === "fishing" && focused.name === "item") {
           telemetryRoute = "autocomplete:fishing";
+          const serverId = interaction.guildId;
+          if (!serverId || !isFishingUnlocked(getPlayerLiteOrDefault(serverId, interaction.user.id))) return interaction.respond([]);
           const results = (FISHING_ITEM_IDS ?? [])
             .map(id => ({ id, name: content.items?.[id]?.name ?? id }))
             .filter(x =>

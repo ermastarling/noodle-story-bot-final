@@ -117,6 +117,8 @@ Counting rewards are configured in `content/counting.rewards.json`; these enviro
 | `NOODLE_GIVEAWAY_CHANNEL_ID` | Required for production delivery | Production giveaway channel. Contests begin Wednesday at 21:00 UTC and close seven days later. |
 | `NOODLE_ROLLOUT_ANNOUNCEMENTS_ROLE_ID` | Required for production giveaways and game updates | Shared role tagged by live giveaways and every production game-update post, including season/event updates; ignored in private canaries. |
 | `NOODLE_GIVEAWAY_VALOR_FULFILLER_ID` | Required for manual VALOR fulfillment | Discord user allowed to confirm that a manually sent VALOR prize was fulfilled. |
+| `NOODLE_GIVEAWAY_WINNER_THREAD_ENABLED` | Defaults enabled; set `0` to post in the channel | Announces VALOR winners in a thread on the giveaway post. Needs Create Public Threads and Send Messages in Threads. |
+| `NOODLE_GIVEAWAY_REMINDER_ENABLED` | Defaults enabled; set `0` to stop it | One reminder per week, Sunday from 18:00 UTC. |
 
 Private canaries have no entry button or reward side effects. Prize definitions are in `content/giveaways.json`.
 

@@ -63,6 +63,19 @@
         "order_quality_bonus": 0.015625
       }
     },
+    "noodle_courier": {
+      "staff_id": "noodle_courier",
+      "name": "Noodle Courier",
+      "description": "Carries prepared bowls from your kitchen to hungry regulars, automatically fulfilling matching orders.",
+      "category": "service",
+      "rarity": "rare",
+      "max_level": 10,
+      "base_cost": 6500,
+      "cost_scaling": 1.55,
+      "effects_per_level": {
+        "courier_orders_per_trip": 50
+      }
+    },
     "manager": {
       "staff_id": "manager",
       "name": "Forage Manager",

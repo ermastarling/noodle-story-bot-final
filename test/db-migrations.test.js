@@ -86,6 +86,10 @@ test("runtime schema migration adds giveaway delivery fields idempotently", () =
       created_at INTEGER NOT NULL
     )
   `);
+  db.exec("CREATE TABLE guild_parties (party_id TEXT PRIMARY KEY)");
+  db.exec("INSERT INTO guild_parties (party_id) VALUES ('existing')");
+  db.exec("CREATE TABLE shared_orders (shared_order_id TEXT PRIMARY KEY)");
+  db.exec("INSERT INTO shared_orders (shared_order_id) VALUES ('existing')");
   db.exec("CREATE TABLE scheduled_game_updates (schedule_id TEXT PRIMARY KEY)");
   db.exec("CREATE TABLE update_gift_campaigns (update_id TEXT PRIMARY KEY, production_delivered_at INTEGER)");
   db.exec("CREATE TABLE scheduled_message_delivery (job_id TEXT PRIMARY KEY)");
@@ -93,6 +97,10 @@ test("runtime schema migration adds giveaway delivery fields idempotently", () =
   ensureRuntimeSchemaColumns(db);
   ensureRuntimeSchemaColumns(db);
   const columns = db.prepare("PRAGMA table_info(weekly_giveaways)").all();
+  // Parties created before the setting existed stay leader-only.
+  assert.equal(db.prepare("SELECT members_can_start_orders FROM guild_parties").pluck().get(), 0);
+  // Orders started before the starter was recorded can be cancelled only by the leader.
+  assert.equal(db.prepare("SELECT started_by FROM shared_orders").pluck().get(), null);
   assert.equal(columns.some((column) => column.name === "confirmation_status"), true);
   assert.equal(columns.some((column) => column.name === "confirmation_started_at"), true);
   assert.equal(columns.some((column) => column.name === "valor_confirmation_status"), true);
@@ -119,5 +127,34 @@ test("runtime schema migration adds giveaway delivery fields idempotently", () =
   assert.equal(formatFixColumn?.dflt_value, "0");
   db.prepare("INSERT INTO weekly_giveaways (giveaway_id, status, created_at) VALUES ('legacy', 'open', 1)").run();
   assert.equal(db.prepare("SELECT confirmation_status FROM weekly_giveaways WHERE giveaway_id='legacy'").get().confirmation_status, "pending");
+  db.close();
+});
+
+test("existing counting rewards keep their rows when milestones become repeatable", () => {
+  const db = new Database(":memory:");
+  const schema = fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8");
+  db.exec(schema);
+  db.exec(`DROP TABLE counting_milestone_rewards;
+    CREATE TABLE counting_milestone_rewards (
+      guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, milestone INTEGER NOT NULL, user_id TEXT NOT NULL,
+      reward_json TEXT NOT NULL, result_json TEXT, status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL, granted_at INTEGER, notice_sent_at INTEGER,
+      PRIMARY KEY (guild_id, channel_id, milestone)
+    );
+    INSERT INTO counting_milestone_rewards VALUES ('g', 'c', 10, 'winner', '{"a":1}', '{"b":2}', 'granted', 1, 2, 3);
+    INSERT INTO counting_milestone_rewards VALUES ('g', 'c', 25, 'waiting', '{"a":1}', NULL, 'pending', 4, NULL, NULL);`);
+  const rows = () => db.prepare(`SELECT guild_id, channel_id, milestone, user_id, reward_json, result_json, status,
+    created_at, granted_at, notice_sent_at FROM counting_milestone_rewards ORDER BY milestone`).all();
+  const before = rows();
+  db.exec(schema);
+  ensureRuntimeSchemaColumns(db);
+  ensureRuntimeSchemaColumns(db);
+  assert.deepEqual(rows(), before);
+  // The upgraded table is the same as a new one.
+  const columns = () => db.prepare("PRAGMA table_info(counting_milestone_rewards)").all();
+  const upgraded = columns();
+  db.exec("DROP TABLE counting_milestone_rewards");
+  db.exec(schema);
+  assert.deepEqual(upgraded, columns());
   db.close();
 });

@@ -19,8 +19,8 @@ fs.copyFileSync(path.join(root, "package.json"), path.join(fixture, "package.jso
 fs.symlinkSync(path.join(root, "node_modules"), path.join(fixture, "node_modules"), "dir");
 const load = (relativePath) => import(pathToFileURL(path.join(fixture, relativePath)).href);
 
-const START = Date.UTC(2027, 0, 2);
-const END = Date.UTC(2027, 0, 4);
+const START = Date.UTC(2027, 0, 2, 8);
+const END = Date.UTC(2027, 0, 4, 8);
 const HOUR = 60 * 60 * 1000;
 mock.timers.enable({ apis: ["Date"], now: START - HOUR });
 
@@ -95,7 +95,10 @@ test("a bowl scores only when its featured ingredient was bought during the even
   await run(userId, "buy", { strings: { item: "broth_rich_stock" }, integers: { quantity: 2 } });
   assert.equal(profile(userId).inv_ingredients.broth_rich_stock, 2);
   assert.equal(profile(userId).specials, undefined);
-  assert.match(await run(userId, "event"), /Next up: Moonlit Night Market begins January 2, 2027/);
+  assert.match(await run(userId, "event"), /Next up: Moonlit Night Market begins <t:1798876800:f>\./);
+  const schedulePage = await run(userId, "event_schedule");
+  assert.match(schedulePage, /Garden Bloom Festival/);
+  assert.doesNotMatch(schedulePage, /Brothmaker/);
 
   mock.timers.setTime(START);
   await run(userId, "buy", { strings: { item: "broth_rich_stock" }, integers: { quantity: 1 } });
@@ -184,11 +187,12 @@ test("a bowl with two featured ingredients counts once", async () => {
   const userId = "double";
   save(userId, (player) => {
     player.known_recipes = ["brisket_rich_ramen"];
-    player.inv_ingredients = { broth_rich_stock: 2, noodles_ramen: 2, topping_brisket: 2 };
-    player.specials = { instance_id: instanceId, ingredients: { broth_rich_stock: 2, noodles_ramen: 2 } };
+    player.inv_ingredients = { broth_rich_stock: 4, noodles_ramen: 4, topping_brisket: 4 };
+    player.specials = { instance_id: instanceId, ingredients: { broth_rich_stock: 4, noodles_ramen: 4 } };
   });
-  accept(userId, 2, "brisket_rich_ramen");
-  await run(userId, "cook", { strings: { recipe: "brisket_rich_ramen" }, integers: { quantity: 2 } });
+  // Failed bowls keep a quarter of the batch: with four, at least one always remains.
+  accept(userId, 4, "brisket_rich_ramen");
+  await run(userId, "cook", { strings: { recipe: "brisket_rich_ramen" }, integers: { quantity: 4 } });
   const bowls = Object.values(profile(userId).inv_bowls);
   assert.ok(bowls.length > 0);
   for (const bowl of bowls) assert.equal(bowl.special.qty, bowl.qty);
@@ -342,6 +346,9 @@ test("first place gets the event badge once through the claim button", async () 
   assert.ok(replies.findIndex((payload) => /reward has been claimed!/.test(JSON.stringify(payload))) > refreshed);
   const after = profile("leader");
   assert.equal(after.coins, before.coins + 5750);
+  const gained = (itemId) => (after.inv_ingredients[itemId] ?? 0) - (before.inv_ingredients[itemId] ?? 0);
+  for (const itemId of ["broth_black_garlic", "broth_fire", "broth_floral", "topping_brisket"]) assert.equal(gained(itemId), 10, itemId);
+  for (const recipeId of ["spicy_black_garlic_ramen", "ember_spice_ramen", "mist_garden_udon", "brisket_rich_ramen"]) assert.ok(after.known_recipes.includes(recipeId));
   assert.equal(after.rep, before.rep + 500);
   assert.deepEqual(after.profile.badges, ["event_moonlit_night_market"]);
   assert.equal(Object.keys(after.clues_owned ?? {}).length, 0);

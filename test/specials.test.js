@@ -5,12 +5,17 @@ import { loadBadgesContent, loadContentBundle, loadSpecialsContent } from "../sr
 import { STARTER_PROFILE } from "../src/constants.js";
 import { MARKET_ITEM_IDS } from "../src/game/market.js";
 import { FISHING_ITEM_IDS } from "../src/game/fishing.js";
+import { FORAGE_ITEM_IDS } from "../src/game/forage.js";
+import { getDiscoverableRecipes, rollRecipeDiscovery, unlockRecipeForPlayer } from "../src/game/discovery.js";
+import { resolveCollectionEntries } from "../src/game/collections.js";
 import { limitIngredientsToCapacity } from "../src/game/inventory.js";
 import {
   allocateSpecialBowls,
   buildSpecialsSchedule,
   capSpecialStock,
+  getForagePoints,
   getLiveSpecial,
+  getNextMonthSpecials,
   getSpecialBowlCount,
   getSpecialIngredientCount,
   getSpecialRecipeIds,
@@ -33,20 +38,76 @@ import { buildComponentsV2PayloadWithNoticeCards } from "../src/ui/componentsV2.
 
 const bundle = loadContentBundle(1);
 const badges = loadBadgesContent();
-const options = { bundle, marketItemIds: MARKET_ITEM_IDS, badges };
+const options = { bundle, marketItemIds: MARKET_ITEM_IDS, forageItemIds: FORAGE_ITEM_IDS, badges };
 const schedule = buildSpecialsSchedule(loadSpecialsContent(), options);
-const [first, second] = schedule;
+const playable = schedule.filter((entry) => !entry.announced);
+const [first, second] = playable.filter((entry) => entry.special.event_id === "moonlit_night_market");
+const foragers = playable.filter((entry) => entry.special.event_id === "foragers_moon");
 const DAY = 24 * 60 * 60 * 1000;
 
 test("Moonlit runs for its approved UTC weekend and returns after 56 days", () => {
-  assert.equal(first.startsAt, Date.UTC(2027, 0, 2));
-  assert.equal(first.endsAt, Date.UTC(2027, 0, 4));
+  assert.equal(first.startsAt, Date.UTC(2027, 0, 2, 8));
+  assert.equal(first.endsAt, Date.UTC(2027, 0, 4, 8));
   assert.equal(second.startsAt - first.startsAt, 56 * DAY);
   assert.equal(getLiveSpecial(schedule, first.startsAt - 1, {}), null);
   assert.equal(getLiveSpecial(schedule, first.startsAt, {}), first);
   assert.equal(getLiveSpecial(schedule, first.endsAt - 1, {}), first);
   assert.equal(getLiveSpecial(schedule, first.endsAt, {}), null);
-  assert.deepEqual(getUpcomingSpecials(schedule, first.startsAt, {}), [second]);
+  assert.ok(!getUpcomingSpecials(playable, first.startsAt, {}).includes(first));
+});
+
+test("the schedule lists every approved event weekend, and an announced event never goes live", () => {
+  const names = [
+    "Moonlit Night Market", "Forager’s Moon", "Community Cook-Off", "Golden Ladle Rush",
+    "Garden Bloom Festival", "Brothmaker’s Weekend", "Shared Table Relay", "Dockside Derby"
+  ];
+  const upcoming = getUpcomingSpecials(schedule, first.startsAt - 1, {});
+  assert.deepEqual(upcoming.map((entry) => entry.special.name), [...names, ...names]);
+  for (const [index, entry] of upcoming.entries()) {
+    assert.equal(entry.startsAt, first.startsAt + index * 7 * DAY);
+    assert.equal(entry.endsAt - entry.startsAt, (entry.special.name === "Community Cook-Off" ? 3 : 2) * DAY);
+    assert.equal(getLiveSpecial(schedule, entry.startsAt, {}), entry.announced ? null : entry);
+  }
+  const page = buildComponentsV2PayloadWithNoticeCards({
+    mainComponents: buildSpecialsSchedulePage({ userId: "1".repeat(20), upcoming }), notices: [], ownerId: "1".repeat(20)
+  });
+  const rendered = JSON.stringify(page);
+  for (const entry of upcoming) assert.ok(rendered.includes(`<t:${entry.startsAt / 1000}:f> - <t:${entry.endsAt / 1000}:f>`));
+  assert.equal(rendered.match(/<:event_[a-z_]+:\d+>/g)?.length, 16);
+  let characters = 0;
+  JSON.stringify(page, (key, value) => { if (key === "content") characters += value.length; return value; });
+  assert.ok(characters < 4000, String(characters));
+});
+
+test("the schedule page lists only events that start in the next 31 days", () => {
+  const names = (now) => getNextMonthSpecials(schedule, now, {}).map((entry) => entry.special.name);
+  assert.deepEqual(names(first.startsAt - 1), [
+    "Moonlit Night Market", "Forager’s Moon", "Community Cook-Off", "Golden Ladle Rush", "Garden Bloom Festival"
+  ]);
+  const last = schedule.at(-1);
+  assert.deepEqual(names(last.startsAt - 31 * DAY - 1).includes("Dockside Derby"), false);
+  assert.deepEqual(names(last.startsAt - 31 * DAY).at(-1), "Dockside Derby");
+  assert.deepEqual(getNextMonthSpecials(schedule, first.startsAt - 1, { NOODLE_SPECIALS_ENABLED: "0" }), []);
+});
+
+test("every event starts on its approved date from Pacific time to Tokyo", () => {
+  for (const entry of schedule) {
+    for (const timeZone of ["America/Los_Angeles", "America/New_York", "Europe/London", "Asia/Tokyo"]) {
+      for (const timestamp of [entry.startsAt, entry.endsAt]) {
+        const local = new Intl.DateTimeFormat("en-CA", { timeZone, dateStyle: "short" }).format(timestamp);
+        assert.equal(local, new Date(timestamp).toISOString().slice(0, 10), `${entry.instanceId} ${timeZone}`);
+      }
+    }
+  }
+});
+
+test("an announced event needs a name and must not overlap another event", () => {
+  const content = loadSpecialsContent();
+  const build = (entry) => () => buildSpecialsSchedule({ ...content, announced: [entry] }, options);
+  const [entry] = content.announced;
+  assert.doesNotThrow(build(entry));
+  assert.throws(build({ ...entry, name: "" }), /needs an event ID, name and icon/);
+  assert.throws(build({ ...entry, starts_at: "2027-01-03T00:00:00.000Z", ends_at: "2027-01-05T00:00:00.000Z" }), /overlap/);
 });
 
 test("NOODLE_SPECIALS_ENABLED=0 stops the schedule", () => {
@@ -56,7 +117,7 @@ test("NOODLE_SPECIALS_ENABLED=0 stops the schedule", () => {
 });
 
 test("every occurrence features mixed Market items that a new player can score with", () => {
-  for (const { eligibleItemIds } of schedule) {
+  for (const { eligibleItemIds } of [first, second]) {
     const categories = new Set(eligibleItemIds.map((itemId) => bundle.items[itemId].category));
     assert.deepEqual([...categories].sort(), ["broth", "noodles", "spice", "topping"]);
     assert.deepEqual(getSpecialRecipeIds(eligibleItemIds, STARTER_PROFILE.known_recipes, bundle), ["classic_soy_ramen"]);
@@ -84,7 +145,7 @@ test("every event badge icon has a badge, and first place in every Special award
     const badge = badges.badges.find((entry) => entry.badge_id === icon);
     assert.deepEqual([badge?.icon, badge?.condition], [icon, { type: "event_only" }], icon);
   }
-  for (const { special } of schedule) assert.equal(special.badge.badge_id, `event_${special.event_id}`);
+  for (const { special } of playable) assert.equal(special.badge.badge_id, `event_${special.event_id}`);
   const unknown = loadSpecialsContent();
   unknown.specials[0].badge_id = "event_missing";
   assert.throws(() => buildSpecialsSchedule(unknown, options), /Missing Special badge/);
@@ -105,10 +166,20 @@ test("bundles hold the approved counts of rare Market items", () => {
   }
 });
 
+test("first place gets the badge, its own higher amounts and the second-place bundle in every Special", () => {
+  for (const { rewards } of playable) {
+    const [winner, second] = rewards.ranks;
+    assert.deepEqual([winner.from, winner.to, second.from], [1, 1, 2]);
+    assert.deepEqual([winner.coins, winner.sxp, winner.rep, winner.badge], [5000, 7500, 500, true]);
+    assert.equal(winner.bundle, second.bundle);
+    assert.equal(winner.bundle, "standard");
+  }
+});
+
 test("invalid content leaves Specials off instead of stopping the bot", (t) => {
   const broken = loadSpecialsContent();
   broken.instances[0].eligible_item_ids = ["broth_rich_stock"];
-  assert.throws(() => buildSpecialsSchedule(broken, options), /five distinct Market items/);
+  assert.throws(() => buildSpecialsSchedule(broken, options), /five distinct items from its source/);
   const error = t.mock.method(console, "error", () => {});
   assert.deepEqual([...loadSpecialsSchedule(() => broken, options)], []);
   assert.equal(error.mock.callCount(), 1);
@@ -207,13 +278,13 @@ test("event pages use the event banner and the approved states", () => {
   const render = (mainComponents) => JSON.stringify(buildComponentsV2PayloadWithNoticeCards({ mainComponents, notices: [], ownerId: "1" }));
   const live = render(buildSpecialsPage({ userId: "1", live: first, standing: { score: 6, rank: 2 }, claimableCount: 1, showLeaderboard: true, bundle }));
   assert.match(live, /scene_banner_event_moonlit_night_market\.png/);
-  assert.match(live, /Ends January 4, 2027 at 00:00 UTC\./);
+  assert.match(live, /Ends <t:1799049600:f>\./);
   assert.match(live, /Points eligible: Wheat Noodles, Ramen Noodles, Rich Stock, Grilled Chicken, Sesame Oil/);
   assert.match(live, /You don't have any event ingredients yet\./);
   assert.match(live, /"style":3,"label":"Claim Reward"/);
   assert.doesNotMatch(render(buildSpecialsPage({ userId: "1", live: first, standing: { score: 4, rank: 2 }, bundle })), /Claim Reward/);
   const idle = render(buildSpecialsPage({ userId: "1", next: first, bundle }));
-  assert.match(idle, /No Story Special is live right now\.\\nNext up: Moonlit Night Market begins January 2, 2027 at 00:00 UTC\./);
+  assert.match(idle, /No Story Special is live right now\.\\nNext up: Moonlit Night Market begins <t:1798876800:f>\./);
   assert.doesNotMatch(idle, /Claim Reward|"label":"Leaderboard"/);
   assert.match(render(buildSpecialsSchedulePage({ userId: "1" })), /No Story Specials are scheduled yet\. Check back soon!/);
   assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 112].map(formatRank), ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "112th"]);
@@ -256,4 +327,95 @@ test("the fullest event message stays inside Discord's limits", () => {
     if (component.type === 1) assert.ok(component.components.length <= 5);
     if (component.type === 2) assert.ok(component.label.length <= 80 && component.custom_id.length <= 100);
   }
+});
+
+test("Forager's Moon lets every player score and uses only Forage items", () => {
+  assert.deepEqual(foragers.map((entry) => new Date(entry.startsAt).toISOString()), ["2027-01-09T08:00:00.000Z", "2027-03-06T08:00:00.000Z"]);
+  for (const { eligibleItemIds } of foragers) {
+    assert.ok(eligibleItemIds.every((itemId) => FORAGE_ITEM_IDS.includes(itemId)));
+    // A new player can only forage what Classic Soy Ramen uses.
+    assert.ok(eligibleItemIds.includes("scallions"));
+  }
+  const withItems = (items) => {
+    const content = loadSpecialsContent();
+    content.instances.find((entry) => entry.event_id === "foragers_moon").eligible_item_ids = items;
+    return () => buildSpecialsSchedule(content, options);
+  };
+  assert.throws(withItems(["black_garlic", "carrots", "citrus_peels", "citrus_slices", "dew_greens"]), /starter recipe/);
+  assert.throws(withItems(["scallions", "carrots", "citrus_peels", "citrus_slices", "night_spices"]), /no year-round recipe/);
+  assert.throws(withItems(["scallions", "carrots", "citrus_peels", "citrus_slices", "broth_soy"]), /from its source/);
+});
+
+test("a forage scores once when it brings home an eligible ingredient", () => {
+  const [live] = foragers;
+  assert.equal(getForagePoints(live, { scallions: 5, carrots: 2 }), 1);
+  assert.equal(getForagePoints(live, { wild_greens: 3 }), 0);
+  assert.equal(getForagePoints(live, {}), 0);
+  assert.equal(getForagePoints(first, { scallions: 1 }), 0);
+  assert.equal(getForagePoints(null, { scallions: 1 }), 0);
+  const player = { inv_ingredients: { scallions: 5 } };
+  recordSpecialPurchase(player, live, { scallions: 5 });
+  assert.equal(player.specials, undefined, "buying never earns points in a forage event");
+});
+
+test("Forager's Moon bundles hold the approved items and never give the exclusive recipe away", () => {
+  const { small, standard } = foragers[0].special.bundles;
+  // Only ranks 1 to 5 receive Star Anise and with it the exclusive recipe.
+  assert.deepEqual(Object.keys(small.items).sort(), ["ember_peppers", "night_herbs"]);
+  assert.equal(small.recipes_with_item, undefined);
+  assert.deepEqual(standard.recipes_with_item, { star_anise: "starfall_grove_noodles" });
+  assert.deepEqual(foragers[0].rewards.ranks.filter((rank) => rank.bundle === "standard").map((rank) => rank.from), [1, 2, 3, 4, 5]);
+  assert.deepEqual([...Object.keys(small.items), ...Object.keys(standard.items)].sort(),
+    ["black_garlic", "dew_greens", "ember_peppers", "night_herbs", "petal_garnish", "star_anise"]);
+  assert.ok([...Object.values(small.items), ...Object.values(standard.items)].every((quantity) => quantity === 10));
+  const content = loadSpecialsContent();
+  const special = content.specials.find((entry) => entry.event_id === "foragers_moon");
+  delete special.bundles.standard.recipes_with_item;
+  assert.throws(() => buildSpecialsSchedule(content, options), /no recipe for star_anise/);
+  special.bundles.standard.recipes.push("starfall_grove_noodles");
+  assert.throws(() => buildSpecialsSchedule(content, options), /must be tied to its item/);
+});
+
+test("Starfall Grove Noodles comes only from an event reward", () => {
+  const id = "starfall_grove_noodles";
+  const player = {
+    shop_level: 100, rep: 1e6, known_recipes: Object.keys(bundle.recipes).filter((recipeId) => recipeId !== id), clues_owned: {}, scrolls_owned: {}
+  };
+  assert.deepEqual(getDiscoverableRecipes({ ...player, known_recipes: [] }, bundle).filter((recipe) => recipe.recipe_id === id), []);
+  assert.deepEqual(getDiscoverableRecipes(player, bundle, { activeSeason: "winter" }), []);
+  let roll = 0;
+  for (let attempt = 0; attempt < 300; attempt += 1) {
+    const found = rollRecipeDiscovery({ player, content: bundle, npcArchetype: "sleepy_traveler", tier: "rare", rng: () => (roll = (roll * 16807 + 11) % 2147483647) / 2147483647 });
+    assert.ok(![found].flat().some((entry) => entry?.recipeId === id));
+  }
+  assert.equal(unlockRecipeForPlayer(player, bundle, id).ok, false);
+  for (const collection of [{ entry_source: "recipes" }, { entry_source: "recipes", tier: "rare" }, { collection_id: "recipe_codex_seasonal", entry_source: "recipes" }]) {
+    assert.ok(!resolveCollectionEntries(collection, bundle).includes(id));
+  }
+  assert.equal(unlockRecipeForPlayer(player, bundle, id, { asEventReward: true }).added, true);
+});
+
+test("the page and the result card of every event use that event's own banner", () => {
+  for (const { special } of schedule) {
+    const shown = JSON.stringify(buildComponentsV2PayloadWithNoticeCards({
+      mainComponents: [{ type: 10, content: `## Live Story Special: ${special.name}` }, { type: 10, content: "Body" }],
+      notices: [buildSpecialEndedCard({ eventName: special.name, scoreName: "points", score: 3, rank: 12, rewards: [] }, bundle)],
+      ownerId: "1"
+    }));
+    assert.equal(shown.split(`scene_banner_event_${special.event_id}.png`).length - 1, 2, special.name);
+  }
+});
+
+test("the Forager's Moon page shows what the player can forage", () => {
+  const [live] = foragers;
+  const render = (forageableIds) => JSON.stringify(buildComponentsV2PayloadWithNoticeCards({
+    mainComponents: buildSpecialsPage({ userId: "1", live, standing: { score: 2, rank: 1 }, showLeaderboard: true, forageableIds, bundle }), notices: [], ownerId: "1"
+  }));
+  const starter = render(["scallions"]);
+  assert.match(starter, /scene_banner_event_foragers_moon\.png/);
+  assert.match(starter, /Scoring rules: One point each time you forage and find an eligible ingredient\.\\nPoints eligible: Scallions, Carrots, Citrus Slices, Dew Greens, Black Garlic/);
+  assert.match(starter, /You can forage: Scallions\\nLearn recipes that use the other eligible ingredients/);
+  assert.match(starter, /"label":"Forage","custom_id":"noodle:nav:forage:1"/);
+  assert.doesNotMatch(starter, /"label":"Buy"|event ingredients yet/);
+  assert.doesNotMatch(render(live.eligibleItemIds), /Learn recipes/);
 });

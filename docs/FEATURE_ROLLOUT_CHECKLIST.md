@@ -54,7 +54,7 @@ Order
 2. [x] Game update — `/noodle-dev admin game_update_preview update_id:v0-6-0-first-update` (from `content/game-updates.md`) renders correctly (banner, bullets, length).
 3. [x] Season notice preview renders (dates, bonuses, recipes).
 4. [x] Giveaway preview — shows "Private preview only"; entries/rewards are disabled.
-5. [ ] Counting — requires Message Content intent enabled in the Developer Portal, `NOODLE_OFFICIAL_ENABLE_MESSAGE_CONTENT_INTENT=1`, bot can read/manage messages in the channel. Valid count, repeat-user, and wrong-number reset behave; reaction emojis display; milestone reward grants once and is confirmed.
+5. [ ] Counting — requires Message Content intent enabled in the Developer Portal, `NOODLE_OFFICIAL_ENABLE_MESSAGE_CONTENT_INTENT=1`, bot can read/manage messages and has Pin Messages in the channel (for the one-time rules post). Valid count, repeat-user, and wrong-number reset behave; reaction emojis display; milestone reward grants once per time it is reached, also after a reset, and is confirmed.
 6. [ ] Reconciliation rehearsal — resolve a forced `delivery_unknown` with `/noodle-dev admin delivery_reconcile` (delivered needs a message ID; not-delivered needs `verified_absent`).
 
 ## E. Production enablement
@@ -63,6 +63,7 @@ Order
 - [x] Set `NOODLE_OFFICIAL_FEATURE_CANARY=0`; restart.
 - [x] **First**: schedule the comprehensive update (`v0-6-0-first-update`) with `/noodle-dev admin game_update_schedule`; confirm it posts once and mentions the roles. Other updates and season notices are held until it is sent.
 - [x] Enable `*_PRODUCTION_ENABLED` for one feature, wait one full job cycle, verify, then the next (work ping → giveaways → counting).
+- [x] Giveaways: the bot has Create Public Threads and Send Messages in Threads in the giveaway channel. Covered: the bot is an Administrator in the official server (confirmed 2027-01-01).
 - [x] Giveaways: configure `NOODLE_GIVEAWAY_CHANNEL_ID` and `NOODLE_GIVEAWAY_VALOR_FULFILLER_ID`; after manually sending a VALOR prize, run `/noodle-dev admin giveaway_valor_fulfilled`.
 
 ## F. Monitoring (first 24 hours)
