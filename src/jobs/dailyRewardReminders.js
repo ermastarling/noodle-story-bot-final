@@ -166,7 +166,8 @@ async function trySendReminderForUser(client, userId, {
   }
 
   try {
-    await mutatePlayerWithLock(db, { serverId: resolvedServerId, userId }, (current) => {
+    // A reminder is not play. If it counted, the inactivity limit could never stop the reminders.
+    await mutatePlayerWithLock(db, { serverId: resolvedServerId, userId, countsAsActivity: false }, (current) => {
       normalizeNotifications(current);
       delete current.notifications.dm_undeliverable_at;
       if (!current.notifications.last_daily_reminder_day || current.notifications.last_daily_reminder_day < todayKey) {

@@ -76,6 +76,25 @@ test("a player who cannot receive DMs is skipped until they play again, without 
   assert.equal(profile().notifications.dm_undeliverable_at, undefined);
 });
 
+test("sent reminders do not count as play, so they stop after the inactivity limit", async () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const setLastActive = (time) => db.prepare("UPDATE players SET last_active_at = ?").run(time);
+  const fresh = profile();
+  fresh.notifications.last_daily_reminder_day = null;
+  upsertPlayer(db, serverId, userId, fresh, null, fresh.schema_version);
+  const played = Date.now() - 29 * DAY;
+  setLastActive(played);
+  assert.deepEqual(await run(), [true, 1]);
+  assert.equal(getLastActiveAt(db, serverId, userId), played);
+  assert.notEqual(profile().notifications.last_daily_reminder_day, null);
+
+  const nextDay = profile();
+  nextDay.notifications.last_daily_reminder_day = null;
+  upsertPlayer(db, serverId, userId, nextDay, null, nextDay.schema_version);
+  setLastActive(Date.now() - 31 * DAY);
+  assert.deepEqual(await run(), [true, 0]);
+});
+
 test("a forced reminder test still tries a player marked as undeliverable", async () => {
   const marked = profile();
   marked.notifications.dm_undeliverable_at = Date.now() + 60000;
