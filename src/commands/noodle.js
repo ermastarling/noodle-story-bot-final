@@ -11331,7 +11331,9 @@ if (sub === "season") {
   const p = ensurePlayer(serverId, userId);
   const availableRecipes = getAvailableRecipes(p);
   const seasonalRecipes = Object.values(content.recipes ?? {})
-    .filter((recipe) => recipe?.tier === "seasonal" && recipe?.season === server.season);
+    .filter((recipe) => recipe?.tier === "seasonal" && recipe?.season === server.season)
+    // Recipes of the active event are listed under Special Event Recipes.
+    .filter((recipe) => !recipe.event_id || recipe.event_id !== server.active_event_id);
   const seasonalLine = seasonalRecipes.length
     ? seasonalRecipes
         .map((recipe) => {
@@ -11397,12 +11399,12 @@ if (sub === "season") {
       `The world is currently in **${server.season}**.`,
       seasonCard.lore,
       "",
-      ...(randomFlavorLine ? ["**Today's Flavor**", randomFlavorLine, ""] : []),
+      ...(randomFlavorLine ? ["**Today's Flavor**", randomFlavorLine] : []),
       seasonCard.chefNote,
+      ...(seasonalEventSection ? ["", seasonalEventSection] : []),
       "",
       "**Seasonal Recipes**",
-      seasonalLine,
-      ...(seasonalEventSection ? ["", seasonalEventSection] : [])
+      seasonalLine
     ].join("\n"),
     user: interaction.member ?? interaction.user
   });
