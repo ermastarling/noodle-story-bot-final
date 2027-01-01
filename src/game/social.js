@@ -296,6 +296,12 @@ export function canStartSharedOrder(party, userId) {
   return party.leader_user_id === userId || Number(party.members_can_start_orders) === 1;
 }
 
+// Orders saved before `started_by` existed have no starter, so only the leader can cancel those.
+export function canCancelSharedOrder(party, sharedOrder, userId) {
+  if (!party || !sharedOrder) return false;
+  return party.leader_user_id === userId || sharedOrder.started_by === userId;
+}
+
 // The leader and the party are checked in the same statement that saves, so an old menu cannot change
 // a party that was disbanded, left or handed over. Returns whether the setting was saved.
 export function setPartyMembersCanStartOrders(db, partyId, leaderUserId, enabled) {
@@ -718,14 +724,14 @@ export function checkEventMilestones(serverState, eventId, milestones) {
 /**
  * Create a shared order for a party
  */
-export function createSharedOrder(db, partyId, recipeId, serverId, servings = 5) {
+export function createSharedOrder(db, partyId, recipeId, serverId, servings = 5, startedBy = null) {
   const sharedOrderId = crypto.randomUUID();
   const now = nowTs();
   
   db.prepare(`
-    INSERT INTO shared_orders (shared_order_id, party_id, order_id, server_id, created_at, status, servings)
-    VALUES (?, ?, ?, ?, ?, 'active', ?)
-  `).run(sharedOrderId, partyId, recipeId, serverId, now, servings);
+    INSERT INTO shared_orders (shared_order_id, party_id, order_id, server_id, created_at, status, servings, started_by)
+    VALUES (?, ?, ?, ?, ?, 'active', ?, ?)
+  `).run(sharedOrderId, partyId, recipeId, serverId, now, servings, startedBy);
   
   return { sharedOrderId, servings };
 }

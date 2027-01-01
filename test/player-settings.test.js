@@ -23,7 +23,9 @@ const load = (relativePath) => import(pathToFileURL(path.join(fixture, relativeP
 const { openDb, getPlayer, upsertPlayer } = await load("src/db/index.js");
 const { newPlayerProfile } = await load("src/game/player.js");
 const { TUTORIAL_QUESTS } = await load("src/constants.js");
-const { createParty, joinParty, getActiveSharedOrderByParty, transferPartyLeadership } = await load("src/game/social.js");
+const {
+  createParty, joinParty, createSharedOrder, contributeToSharedOrder, getActiveSharedOrderByParty, transferPartyLeadership
+} = await load("src/game/social.js");
 const { getPlayerSettings, shouldHideAdditionalButtons } = await load("src/game/playerSettings.js");
 const { hideAdditionalButtons, isAdditionalButton } = await load("src/ui/menuPreference.js");
 const { buildComponentsV2MenuPayload } = await load("src/ui/componentsV2.js");
@@ -34,9 +36,11 @@ db = openDb();
 const GUILD = "70000000000000001";
 const LEADER = "10000000000000001";
 const MEMBER = "10000000000000002";
+const OTHER = "10000000000000003";
+const bundle = JSON.parse(fs.readFileSync(path.join(root, "content/bundle.v1.json"), "utf8"));
 const saved = (userId = LEADER) => getPlayer(db, GUILD, userId, { fresh: true });
 const save = (player, userId = LEADER) => upsertPlayer(db, GUILD, userId, player, null, player.schema_version);
-for (const userId of [LEADER, MEMBER]) {
+for (const userId of [LEADER, MEMBER, OTHER]) {
   const player = newPlayerProfile(userId);
   player.tutorial = { active: false, queue: [], completed: [...TUTORIAL_QUESTS] };
   player.shop_level = 70;
@@ -172,7 +176,7 @@ test("the last way on stays, and the green-button tip leaves with the last green
   assert.deepEqual(hideAdditionalButtons({ content: "Notice" }), { content: "Notice" });
 });
 
-test("only the party leader can let members start shared orders, and it is checked again when saving", async () => {
+test("only the party leader can let members start shared orders, and members can cancel only their own", async () => {
   const { partyId } = createParty(db, GUILD, LEADER, "Broth Buddies");
   joinParty(db, GUILD, partyId, MEMBER);
   const allowed = () => db.prepare("SELECT members_can_start_orders FROM guild_parties WHERE party_id=?").pluck().get(partyId);
@@ -200,8 +204,53 @@ test("only the party leader can let members start shared orders, and it is check
   assert.match(text(await press(noodleSocialCommand, create, MEMBER)), /Step 1/);
   assert.match(text(await confirm()), /Ingredients Needed/);
   assert.ok(getActiveSharedOrderByParty(db, partyId));
-  // Starting an order does not hand over the leader's other controls.
-  assert.match(text(await press(noodleSocialCommand, `noodle-social:action:shared_order_cancel:${MEMBER}`, MEMBER)), /Only the party leader/);
+
+  // The member may cancel the order they started, but completing and refreshing stay with the leader.
+  const orderButtons = async (userId) => controls(await press(noodleSocialCommand, `noodle-social:action:shared_order:${userId}`, userId))
+    .map((entry) => entry.custom_id.split(":")[2]).filter((action) => action.startsWith("shared_order"));
+  const order = getActiveSharedOrderByParty(db, partyId);
+  const { item_id: ingredient, qty } = bundle.recipes.classic_soy_ramen.ingredients[0];
+  contributeToSharedOrder(db, order.shared_order_id, MEMBER, ingredient, qty);
+  for (const needed of bundle.recipes.classic_soy_ramen.ingredients) {
+    contributeToSharedOrder(db, order.shared_order_id, LEADER, needed.item_id, needed.qty * 5);
+  }
+  assert.deepEqual(await orderButtons(MEMBER), ["shared_order_contribute", "shared_order_cancel"]);
+  assert.deepEqual(await orderButtons(LEADER), ["shared_order_contribute", "shared_order_cancel", "shared_order_refresh", "shared_order_complete"]);
+  const act = (action, userId) => press(noodleSocialCommand, `noodle-social:action:${action}:${userId}`, userId);
+  for (const action of ["shared_order_complete", "shared_order_confirm_complete", "shared_order_refresh"]) {
+    assert.match(text(await act(action, MEMBER)), /Only the party leader can/);
+  }
+  assert.equal(getActiveSharedOrderByParty(db, partyId).shared_order_id, order.shared_order_id);
+
+  // Another member may not cancel it, not even with an old confirmation button.
+  joinParty(db, GUILD, partyId, OTHER);
+  assert.deepEqual(await orderButtons(OTHER), ["shared_order_contribute"]);
+  for (const action of ["shared_order_cancel", "shared_order_confirm_cancel"]) {
+    assert.match(text(await act(action, OTHER)), /Only the party leader or the member who started this order can cancel it/);
+  }
+  assert.ok(getActiveSharedOrderByParty(db, partyId));
+
+  // Turning the setting off stops new orders; the member can still cancel their own and ingredients go back.
+  await setting("party_orders", 0, LEADER, `:${partyId}`);
+  const stock = (userId) => saved(userId).inv_ingredients?.[ingredient] ?? 0;
+  const before = { [MEMBER]: stock(MEMBER), [LEADER]: stock(LEADER) };
+  assert.match(text(await act("shared_order_cancel", MEMBER)), /Confirm Cancel/);
+  const cancelled = await act("shared_order_confirm_cancel", MEMBER);
+  assert.match(text(cancelled), /Contributions have been returned/);
+  assert.ok(!text(cancelled).includes("shared_order_create"));
+  assert.ok(!text(cancelled).includes('"components":[]'));
+  assert.equal(getActiveSharedOrderByParty(db, partyId), undefined);
+  assert.equal(stock(MEMBER), before[MEMBER] + qty);
+  assert.equal(stock(LEADER), before[LEADER] + qty * 5);
+  assert.match(text(await act("shared_order_confirm_cancel", MEMBER)), /No active shared order to cancel/);
+  assert.equal(stock(MEMBER), before[MEMBER] + qty);
+
+  // An order saved before the starter was recorded stays with the leader.
+  createSharedOrder(db, partyId, "classic_soy_ramen", GUILD, 5);
+  assert.deepEqual(await orderButtons(MEMBER), ["shared_order_contribute"]);
+  assert.match(text(await act("shared_order_confirm_cancel", MEMBER)), /Only the party leader or the member/);
+  assert.match(text(await act("shared_order_confirm_cancel", LEADER)), /Contributions have been returned/);
+  await setting("party_orders", 1, LEADER, `:${partyId}`);
 
   transferPartyLeadership(db, partyId, MEMBER);
   assert.match(text(await setting("party_orders", 0, LEADER, `:${partyId}`)), /isn’t available anymore/);

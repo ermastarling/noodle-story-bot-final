@@ -155,7 +155,7 @@ test("the button sits right of Takeout, keeps its label, and is green only while
   assert.equal(labels[labels.indexOf("Takeout") + 1], "Courier");
   // The button of a board that was open during a restart still works.
   const stale = button.custom_id.replace(/[^:]+$/, "gone");
-  assert.match(text((await press(noodleCommand, stale, userId)).payload), /## Courier Complete/);
+  assert.match(text((await press(noodleCommand, stale, userId)).payload), /^Noodle Courier Served bowls to \d+ regulars\./);
 });
 
 test("accepted orders go by expiry, then acceptance, then ID", () => {
@@ -183,13 +183,15 @@ const serve = (userId, ids) => noodleCommandServe(userId, ids, "serve");
 async function noodleCommandServe(userId, ids, sub) {
   const { runNoodle } = await load("src/commands/noodle.js");
   const user = { id: userId, username: "tester" };
-  const respond = async () => ({ id: "message" });
+  const responses = [];
+  const respond = async (payload) => { responses.push(payload?.data ?? payload); return { id: "message" }; };
   await runNoodle({
     guildId: GUILD, channelId: "channel", user, member: { id: userId, user, displayName: "tester" }, id: `manual-${calls += 1}`,
     options: { getSubcommand: () => sub, getSubcommandGroup: () => null, getString: (key) => (key === "order_id" ? ids.join(",") : null), getInteger: () => null, getBoolean: () => null, getUser: () => null, getChannel: () => null },
     isButton: () => false, isSelectMenu: () => false, isModalSubmit: () => false, isChatInputCommand: () => true,
     deferred: true, replied: false, editReply: respond, followUp: respond, reply: respond, channel: {}, client: {}
   }, { sub, group: null, overrides: { strings: { order_id: ids.join(",") } } });
+  return responses.at(-1);
 }
 
 test("the Courier leaves the same profile as accepting and serving by hand", async () => {
@@ -219,6 +221,26 @@ test("the Courier leaves the same profile as accepting and serving by hand", asy
   assert.ok(fresh.actual.coins !== accepted.actual.coins);
 });
 
+test("the result looks like a normal serve, with one line for all regulars", async () => {
+  const userId = addPlayer();
+  await board(userId);
+  const accept = (...ids) => change(userId, (player) => {
+    player.orders.accepted = Object.fromEntries(ids.map((id, index) => [id, acceptedOrder("classic_soy_ramen", index + 1)]));
+    player.inv_bowls = bowl("classic_soy_ramen", ids.length);
+  });
+  const banners = (payload) => nodes(payload, (node) => node.type === 12).map((node) => node.items[0].media.url);
+  accept("by-hand");
+  const manual = await serve(userId, ["by-hand"]);
+  assert.match(text(manual), /Served \*\*Classic Soy Ramen\*\*/);
+  accept("one");
+  const single = (await deliver(userId)).payload;
+  assert.match(text(single), /^Noodle Courier Served a bowl to 1 regular\.\n/);
+  assert.match(banners(single)[0], /Serve\.png$/);
+  assert.deepEqual(banners(single), banners(manual));
+  accept("one", "two");
+  assert.match(text((await deliver(userId)).payload), /^Noodle Courier Served bowls to 2 regulars\.\n/);
+});
+
 async function firstBoardOrder(userId, recipeId) {
   return (await boardOrders(userId)).find((order) => order.recipe_id === recipeId).order_id;
 }
@@ -242,8 +264,9 @@ test("one use serves at most 50 per level, reuses freed slots and leaves other b
   const response = await deliver(userId);
   const shown = text(response.payload);
   assert.equal(isPrivate(response), false);
-  assert.match(shown, /^## Courier Complete\n+Rewards total: \*\*\+\d+c\*\*, \*\*\+\d+ SXP\*\*, \*\*\+\d+ REP\*\*/m);
-  assert.doesNotMatch(shown, /Served \*\*|remaining/i);
+  assert.match(shown, /^Noodle Courier Served bowls to 50 regulars\./);
+  assert.match(shown, /\n\nRewards total: \*\*\+\d+c\*\*, \*\*\+\d+ SXP\*\*, \*\*\+\d+ REP\*\*/);
+  assert.doesNotMatch(shown, /Served \*\*|remaining|Courier Complete/i);
   const player = saved(userId);
   assert.equal(player.lifetime.orders_served, 50);
   assert.equal(player.lifetime.bowls_served_total, 50);
@@ -343,13 +366,13 @@ test("the same click is delivered once, and a failed save undoes the whole deliv
   const failed = await deliver(userId, { id: "courier-once" });
   db.exec("DROP TRIGGER fail_courier");
   assert.equal(progress(), start);
-  assert.doesNotMatch(text(failed.payload), /Courier Complete|Could Not Be Confirmed/);
+  assert.doesNotMatch(text(failed.payload), /Courier Served|Could Not Be Confirmed/);
 
   const first = await deliver(userId, { id: "courier-once" });
   const after = progress();
   const again = await deliver(userId, { id: "courier-once" });
-  assert.match(text(first.payload), /Courier Complete/);
-  assert.match(text(again.payload), /Courier Complete/);
+  assert.match(text(first.payload), /Courier Served bowls/);
+  assert.equal(text(again.payload), text(first.payload));
   assert.equal(progress(), after);
 });
 

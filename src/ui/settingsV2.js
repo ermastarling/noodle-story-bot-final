@@ -35,7 +35,7 @@ export function buildPlayerSettingsV2Message({ userId, settings, party = null })
       userId,
       key: "party_orders",
       label: "Party shared orders",
-      description: `Lets members of **${party.name}** start shared orders.`,
+      description: `Lets members of **${party.name}** start shared orders and cancel the ones they started.`,
       enabled: party.membersCanStartOrders,
       suffix: `:${party.partyId}`
     }));
