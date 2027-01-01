@@ -63,6 +63,7 @@ Order
 - [x] Set `NOODLE_OFFICIAL_FEATURE_CANARY=0`; restart.
 - [x] **First**: schedule the comprehensive update (`v0-6-0-first-update`) with `/noodle-dev admin game_update_schedule`; confirm it posts once and mentions the roles. Other updates and season notices are held until it is sent.
 - [x] Enable `*_PRODUCTION_ENABLED` for one feature, wait one full job cycle, verify, then the next (work ping → giveaways → counting).
+- [ ] Giveaways: the bot has Create Public Threads and Send Messages in Threads in the giveaway channel.
 - [x] Giveaways: configure `NOODLE_GIVEAWAY_CHANNEL_ID` and `NOODLE_GIVEAWAY_VALOR_FULFILLER_ID`; after manually sending a VALOR prize, run `/noodle-dev admin giveaway_valor_fulfilled`.
 
 ## F. Monitoring (first 24 hours)

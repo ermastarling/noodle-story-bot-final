@@ -125,7 +125,8 @@ import {
   buildValorFulfillmentConfirmation,
   claimValorFulfillmentConfirmation,
   completeValorFulfillmentConfirmation,
-  markValorFulfillmentConfirmationUnknown
+  markValorFulfillmentConfirmationUnknown,
+  openGiveawayWinnerThread
 } from "../jobs/weeklyGiveaways.js";
 import {
   buildGameUpdatePayload,
@@ -7547,7 +7548,7 @@ let unlockNoticePlayer = null;
 
 let seasonRolloverNotice = null;
 
-const shouldDeferEphemeral = group === "dev" && (sub === "admin_giveaway_entries" || !isDevAdmin(userId));
+const shouldDeferEphemeral = group === "dev" && (["admin_giveaway_entries", "admin_giveaway_valor_fulfilled"].includes(sub) || !isDevAdmin(userId));
 
 // Defer immediately for slash commands (chat input) to prevent timeout
 // DON'T defer for components - they're already deferred in index.js
@@ -8954,6 +8955,17 @@ if (inDevPath && sub === "admin_giveaway_valor_fulfilled") {
       ephemeral: true
     });
   }
+  let confirmationChannelId;
+  try {
+    confirmationChannelId = await openGiveawayWinnerThread(interaction.client, giveaway);
+  } catch (error) {
+    console.error(`Giveaway ${giveawayId}: the winner thread could not be opened.`, error);
+    return commit({
+      content: " ",
+      ...buildDevMessageV2Payload({ message: "The winner thread could not be opened, so nothing was posted. Check the bot's thread permissions, then run this command again.", isError: true }),
+      ephemeral: true
+    });
+  }
   return await withLock(db, `lock:giveaway:${giveawayId}`, owner, 8000, async () => {
     if (!claimValorFulfillmentConfirmation(db, giveawayId, nowTs())) {
       return commit({
@@ -8965,7 +8977,7 @@ if (inDevPath && sub === "admin_giveaway_valor_fulfilled") {
     try {
       const sent = await rawChannelSendMessage(
         interaction.client,
-        giveaway.channel_id,
+        confirmationChannelId,
         buildValorFulfillmentConfirmation({
           giveaway,
           playerId: giveaway.winner_user_id,
