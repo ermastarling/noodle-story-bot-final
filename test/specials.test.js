@@ -161,6 +161,16 @@ test("bundles hold the approved counts of rare Market items", () => {
   }
 });
 
+test("first place gets the badge, its own higher amounts and the second-place bundle in every Special", () => {
+  for (const { rewards } of playable) {
+    const [winner, second] = rewards.ranks;
+    assert.deepEqual([winner.from, winner.to, second.from], [1, 1, 2]);
+    assert.deepEqual([winner.coins, winner.sxp, winner.rep, winner.badge], [5000, 7500, 500, true]);
+    assert.equal(winner.bundle, second.bundle);
+    assert.equal(winner.bundle, "standard");
+  }
+});
+
 test("invalid content leaves Specials off instead of stopping the bot", (t) => {
   const broken = loadSpecialsContent();
   broken.instances[0].eligible_item_ids = ["broth_rich_stock"];

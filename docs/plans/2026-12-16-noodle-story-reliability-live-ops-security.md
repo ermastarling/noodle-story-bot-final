@@ -804,7 +804,7 @@ The reminder buttons were listed twice with different icons. The rows naming bot
 - Current themes: Moonlit Night Market, Forager’s Moon, Community Cook-Off, Golden Ladle Rush, Garden Bloom Festival, Brothmaker’s Weekend, Shared Table Relay, Dockside Derby.
 - Scoring: only successful committed actions; stable action/id dedupe; 5/15/30 point framework; 15/30 are progress notices unless per-event approval says otherwise.
 - Participation: five qualifying actions; 750 coins + 1,500 SXP + small themed bundle.
-- Rank 1: 5,000 coins + 7,500 SXP + 500 REP + the event's own badge, in every Special. A winner who already owns that badge receives a recipe clue instead (maintainer decision 2026-12-31).
+- Rank 1: 5,000 coins + 7,500 SXP + 500 REP + the event's own badge + the same bundle as rank 2, in every Special. A winner who already owns that badge receives a recipe clue instead of the badge (maintainer decisions 2026-12-31 and 2027-01-01).
 - Rank 2: 3,000 coins + 5,000 SXP + 300 REP + bundle.
 - Rank 3: 1,500 coins + 2,500 SXP + 100 REP + bundle.
 - Rank 4: 1,500 coins + 1,500 SXP + 75 REP + bundle.
@@ -1608,6 +1608,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] First place also receives the second-place bundle in every Special, and two more #275 findings are fixed
+  - Date: 2027-01-01
+  - File(s): `content/specials.json`, `src/commands/noodle.js`, `test/specials.test.js`, `test/specials-integration.test.js`, `test/courier.test.js`, `test/menu-pickers.test.js`, this plan
+  - Change: First place keeps its own coins, SXP, REP and badge, and adds the items and recipes of second place. Shopping lists leave out accepted orders that have run out. Courier also delivers an older accepted order that was saved without its details.
+  - Behavior impact: Applies to Moonlit Night Market only if this is live before its first point, because an event's rewards are fixed then (2027-01-02 08:00 UTC at the earliest).
+  - Risk and mitigation: Claims and pantry limits work as for the other ranks; items that do not fit stay claimable.
+  - Verification: New and extended tests fail against the previous source. The full suite result is recorded in #275.
 
 - [x] Fixed the findings from the #275 review
   - Date: 2027-01-01

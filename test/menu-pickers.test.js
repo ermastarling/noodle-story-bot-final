@@ -184,6 +184,18 @@ test("Forage and Fishing list what active orders still need, and only what they 
   ready.inv_ingredients = Object.fromEntries(fishRecipe.ingredients.map((ing) => [ing.item_id, ing.qty]));
   save(ready, userId);
   for (const menuName of ["forage", "fishing"]) assert.match(text(await nav(menuName, userId)), /All ingredients ready for accepted orders/);
+
+  // An order that ran out can no longer be served, so nothing is gathered for it.
+  const late = saved(userId);
+  late.inv_ingredients = {};
+  late.orders.accepted = { ord_d: { ...acceptedOrder(forageRecipe.recipe_id), expires_at: Date.now() - 1000 } };
+  save(late, userId);
+  // Picking an ingredient redraws the menu without first removing expired orders.
+  const pick = () => press(noodleCommand, `noodle:pick:forage_item_select:${userId}:0`, userId, [forageItem.item_id]);
+  assert.doesNotMatch(text(await pick()), /Shopping List/);
+  late.orders.accepted.ord_e = acceptedOrder(forageRecipe.recipe_id);
+  save(late, userId);
+  assert.ok(text(await pick()).includes(`${name} — need **${forageItem.qty}**`));
 });
 
 test("Recipes has a Broths section with the Kitchen ingredients of each known broth", async () => {
