@@ -35,7 +35,8 @@ const bundle = loadContentBundle(1);
 const badges = loadBadgesContent();
 const options = { bundle, marketItemIds: MARKET_ITEM_IDS, badges };
 const schedule = buildSpecialsSchedule(loadSpecialsContent(), options);
-const [first, second] = schedule;
+const playable = schedule.filter((entry) => !entry.announced);
+const [first, second] = playable;
 const DAY = 24 * 60 * 60 * 1000;
 
 test("Moonlit runs for its approved UTC weekend and returns after 56 days", () => {
@@ -46,7 +47,39 @@ test("Moonlit runs for its approved UTC weekend and returns after 56 days", () =
   assert.equal(getLiveSpecial(schedule, first.startsAt, {}), first);
   assert.equal(getLiveSpecial(schedule, first.endsAt - 1, {}), first);
   assert.equal(getLiveSpecial(schedule, first.endsAt, {}), null);
-  assert.deepEqual(getUpcomingSpecials(schedule, first.startsAt, {}), [second]);
+  assert.deepEqual(getUpcomingSpecials(playable, first.startsAt, {}), [second]);
+});
+
+test("the schedule lists every approved event weekend, and an announced event never goes live", () => {
+  const names = [
+    "Moonlit Night Market", "Forager’s Moon", "Community Cook-Off", "Golden Ladle Rush",
+    "Garden Bloom Festival", "Brothmaker’s Weekend", "Shared Table Relay", "Dockside Derby"
+  ];
+  const upcoming = getUpcomingSpecials(schedule, first.startsAt - 1, {});
+  assert.deepEqual(upcoming.map((entry) => entry.special.name), [...names, ...names]);
+  for (const [index, entry] of upcoming.entries()) {
+    assert.equal(entry.startsAt, first.startsAt + index * 7 * DAY);
+    assert.equal(entry.endsAt - entry.startsAt, (entry.special.name === "Community Cook-Off" ? 3 : 2) * DAY);
+    assert.equal(getLiveSpecial(schedule, entry.startsAt, {}), entry.announced ? null : entry);
+  }
+  const page = buildComponentsV2PayloadWithNoticeCards({
+    mainComponents: buildSpecialsSchedulePage({ userId: "1".repeat(20), upcoming }), notices: [], ownerId: "1".repeat(20)
+  });
+  const rendered = JSON.stringify(page);
+  for (const entry of upcoming) assert.ok(rendered.includes(`<t:${entry.startsAt / 1000}:f> - <t:${entry.endsAt / 1000}:f>`));
+  assert.equal(rendered.match(/<:event_[a-z_]+:\d+>/g)?.length, 16);
+  let characters = 0;
+  JSON.stringify(page, (key, value) => { if (key === "content") characters += value.length; return value; });
+  assert.ok(characters < 4000, String(characters));
+});
+
+test("an announced event needs a name and must not overlap another event", () => {
+  const content = loadSpecialsContent();
+  const build = (entry) => () => buildSpecialsSchedule({ ...content, announced: [entry] }, options);
+  const [entry] = content.announced;
+  assert.doesNotThrow(build(entry));
+  assert.throws(build({ ...entry, name: "" }), /needs an event ID, name and icon/);
+  assert.throws(build({ ...entry, starts_at: "2027-01-03T00:00:00.000Z", ends_at: "2027-01-05T00:00:00.000Z" }), /overlap/);
 });
 
 test("NOODLE_SPECIALS_ENABLED=0 stops the schedule", () => {
@@ -56,7 +89,7 @@ test("NOODLE_SPECIALS_ENABLED=0 stops the schedule", () => {
 });
 
 test("every occurrence features mixed Market items that a new player can score with", () => {
-  for (const { eligibleItemIds } of schedule) {
+  for (const { eligibleItemIds } of playable) {
     const categories = new Set(eligibleItemIds.map((itemId) => bundle.items[itemId].category));
     assert.deepEqual([...categories].sort(), ["broth", "noodles", "spice", "topping"]);
     assert.deepEqual(getSpecialRecipeIds(eligibleItemIds, STARTER_PROFILE.known_recipes, bundle), ["classic_soy_ramen"]);
@@ -84,7 +117,7 @@ test("every event badge icon has a badge, and first place in every Special award
     const badge = badges.badges.find((entry) => entry.badge_id === icon);
     assert.deepEqual([badge?.icon, badge?.condition], [icon, { type: "event_only" }], icon);
   }
-  for (const { special } of schedule) assert.equal(special.badge.badge_id, `event_${special.event_id}`);
+  for (const { special } of playable) assert.equal(special.badge.badge_id, `event_${special.event_id}`);
   const unknown = loadSpecialsContent();
   unknown.specials[0].badge_id = "event_missing";
   assert.throws(() => buildSpecialsSchedule(unknown, options), /Missing Special badge/);
@@ -207,13 +240,13 @@ test("event pages use the event banner and the approved states", () => {
   const render = (mainComponents) => JSON.stringify(buildComponentsV2PayloadWithNoticeCards({ mainComponents, notices: [], ownerId: "1" }));
   const live = render(buildSpecialsPage({ userId: "1", live: first, standing: { score: 6, rank: 2 }, claimableCount: 1, showLeaderboard: true, bundle }));
   assert.match(live, /scene_banner_event_moonlit_night_market\.png/);
-  assert.match(live, /Ends January 4, 2027 at 00:00 UTC\./);
+  assert.match(live, /Ends <t:1799020800:f>\./);
   assert.match(live, /Points eligible: Wheat Noodles, Ramen Noodles, Rich Stock, Grilled Chicken, Sesame Oil/);
   assert.match(live, /You don't have any event ingredients yet\./);
   assert.match(live, /"style":3,"label":"Claim Reward"/);
   assert.doesNotMatch(render(buildSpecialsPage({ userId: "1", live: first, standing: { score: 4, rank: 2 }, bundle })), /Claim Reward/);
   const idle = render(buildSpecialsPage({ userId: "1", next: first, bundle }));
-  assert.match(idle, /No Story Special is live right now\.\\nNext up: Moonlit Night Market begins January 2, 2027 at 00:00 UTC\./);
+  assert.match(idle, /No Story Special is live right now\.\\nNext up: Moonlit Night Market begins <t:1798848000:f>\./);
   assert.doesNotMatch(idle, /Claim Reward|"label":"Leaderboard"/);
   assert.match(render(buildSpecialsSchedulePage({ userId: "1" })), /No Story Specials are scheduled yet\. Check back soon!/);
   assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 112].map(formatRank), ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "112th"]);

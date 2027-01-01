@@ -95,7 +95,7 @@ test("a bowl scores only when its featured ingredient was bought during the even
   await run(userId, "buy", { strings: { item: "broth_rich_stock" }, integers: { quantity: 2 } });
   assert.equal(profile(userId).inv_ingredients.broth_rich_stock, 2);
   assert.equal(profile(userId).specials, undefined);
-  assert.match(await run(userId, "event"), /Next up: Moonlit Night Market begins January 2, 2027/);
+  assert.match(await run(userId, "event"), /Next up: Moonlit Night Market begins <t:1798848000:f>\./);
 
   mock.timers.setTime(START);
   await run(userId, "buy", { strings: { item: "broth_rich_stock" }, integers: { quantity: 1 } });

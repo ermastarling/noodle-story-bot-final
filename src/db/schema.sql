@@ -438,6 +438,7 @@ CREATE TABLE IF NOT EXISTS counting_milestone_rewards (
   guild_id TEXT NOT NULL,
   channel_id TEXT NOT NULL,
   milestone INTEGER NOT NULL,
+  message_id TEXT NOT NULL DEFAULT '',
   user_id TEXT NOT NULL,
   reward_json TEXT NOT NULL,
   result_json TEXT,
@@ -445,7 +446,7 @@ CREATE TABLE IF NOT EXISTS counting_milestone_rewards (
   created_at INTEGER NOT NULL,
   granted_at INTEGER,
   notice_sent_at INTEGER,
-  PRIMARY KEY (guild_id, channel_id, milestone)
+  PRIMARY KEY (guild_id, channel_id, milestone, message_id)
 );
 
 CREATE TABLE IF NOT EXISTS tips (

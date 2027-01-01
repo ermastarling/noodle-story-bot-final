@@ -5090,6 +5090,14 @@ async function rawChannelEditMessage(interaction, channelId, messageId, payload)
   }
 }
 
+function hasMessageControls(components) {
+  return (components ?? []).some((component) => {
+    const node = component?.toJSON?.() ?? component;
+    if (!node) return false;
+    return node.type === 1 || node.type === "ACTION_ROW" || node.accessory?.type === 2 || hasMessageControls(node.components);
+  });
+}
+
 async function componentCommit(interaction, payload) {
 let sourcePayload = payload ?? {};
 const sourceMessageFlags = Number(interaction?.message?.flags?.bitfield ?? interaction?.message?.flags ?? 0);
@@ -5117,7 +5125,13 @@ if (rest.embeds) {
 }
 rest = normalizePayloadContent(rest);
 rest = normalizeComponentsV2Payload(rest);
-const shouldBeEphemeral = ephemeral === true || (Number(rest.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0;
+const isMarkedPrivate = ephemeral === true || (Number(rest.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0;
+// A click never opens a private copy of a menu: a view with its own controls replaces the clicked
+// message, and only notices without controls are sent privately.
+const shouldBeEphemeral = isMarkedPrivate && (interaction.isModalSubmit?.() || !hasMessageControls(rest.components));
+if (isMarkedPrivate && !shouldBeEphemeral && rest.flags) {
+  rest.flags = Number(rest.flags) & ~MESSAGE_FLAG_EPHEMERAL;
+}
 if (isComponentsV2Payload(rest) && Array.isArray(rest.embeds) && rest.embeds.length > 0) {
   const { embeds, ...restWithoutEmbeds } = rest;
   rest = restWithoutEmbeds;
@@ -5129,7 +5143,7 @@ if (interaction.isModalSubmit?.() && shouldBeEphemeral) {
 }
 
 // If targetMessageId is provided and not ephemeral, edit that message instead
-if (targetMessageId && !shouldBeEphemeral) {
+if (targetMessageId && !isMarkedPrivate) {
   try {
     let target = null;
 
@@ -11331,7 +11345,9 @@ if (sub === "season") {
   const p = ensurePlayer(serverId, userId);
   const availableRecipes = getAvailableRecipes(p);
   const seasonalRecipes = Object.values(content.recipes ?? {})
-    .filter((recipe) => recipe?.tier === "seasonal" && recipe?.season === server.season);
+    .filter((recipe) => recipe?.tier === "seasonal" && recipe?.season === server.season)
+    // Recipes of the active event are listed under Special Event Recipes.
+    .filter((recipe) => !recipe.event_id || recipe.event_id !== server.active_event_id);
   const seasonalLine = seasonalRecipes.length
     ? seasonalRecipes
         .map((recipe) => {
@@ -11397,12 +11413,12 @@ if (sub === "season") {
       `The world is currently in **${server.season}**.`,
       seasonCard.lore,
       "",
-      ...(randomFlavorLine ? ["**Today's Flavor**", randomFlavorLine, ""] : []),
+      ...(randomFlavorLine ? ["**Today's Flavor**", randomFlavorLine] : []),
       seasonCard.chefNote,
+      ...(seasonalEventSection ? ["", seasonalEventSection] : []),
       "",
       "**Seasonal Recipes**",
-      seasonalLine,
-      ...(seasonalEventSection ? ["", seasonalEventSection] : [])
+      seasonalLine
     ].join("\n"),
     user: interaction.member ?? interaction.user
   });

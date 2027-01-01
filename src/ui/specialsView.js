@@ -1,9 +1,5 @@
 import { getButtonEmoji, getIcon } from "./icons.js";
 
-const DATE_FORMAT = new Intl.DateTimeFormat("en-US", {
-  timeZone: "UTC", month: "long", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
-});
-
 const text = (content) => ({ type: 10, content });
 
 function button({ label, customId, icon, style = 2 }) {
@@ -18,7 +14,7 @@ function button({ label, customId, icon, style = 2 }) {
 }
 
 export function formatSpecialDate(timestamp) {
-  return DATE_FORMAT.format(new Date(timestamp));
+  return `<t:${Math.floor(timestamp / 1000)}:f>`;
 }
 
 export function formatRank(rank) {
@@ -104,7 +100,7 @@ export function buildSpecialsPage({ userId, live = null, next = null, standing =
       text(`## ${getIcon("event")} Event`),
       text([
         "No Story Special is live right now.",
-        next ? `Next up: ${next.special.name} begins ${formatSpecialDate(next.startsAt)} UTC.` : ""
+        next ? `Next up: ${next.special.name} begins ${formatSpecialDate(next.startsAt)}.` : ""
       ].filter(Boolean).join("\n")),
       row
     ];
@@ -114,7 +110,7 @@ export function buildSpecialsPage({ userId, live = null, next = null, standing =
   const nextMilestone = live.milestones.find((milestone) => milestone > (standing?.score ?? 0));
   return [
     text(`## Live Story Special: ${special.name}`),
-    text(`✨ **${special.name} is live!**\n*${special.tagline}*\n${special.description}\nEnds ${formatSpecialDate(live.endsAt)} UTC.`),
+    text(`✨ **${special.name} is live!**\n*${special.tagline}*\n${special.description}\nEnds ${formatSpecialDate(live.endsAt)}.`),
     text(`Scoring rules: ${special.scoring_rule}\nPoints eligible: ${eligible}`),
     text(buildScoringHelp({ recipeNames, stock, bundle })),
     text([
@@ -129,7 +125,7 @@ export function buildSpecialsSchedulePage({ userId, upcoming = [] }) {
   return [
     text("## Upcoming Story Specials"),
     text(upcoming.length
-      ? upcoming.map((entry) => `${getIcon(entry.special.icon)} **${entry.special.name}**\n${formatSpecialDate(entry.startsAt)} UTC to ${formatSpecialDate(entry.endsAt)} UTC`).join("\n\n")
+      ? upcoming.map((entry) => `${getIcon(entry.special.icon)} **${entry.special.name}**\n${formatSpecialDate(entry.startsAt)} - ${formatSpecialDate(entry.endsAt)}`).join("\n\n")
       : "No Story Specials are scheduled yet. Check back soon!"),
     { type: 1, components: [button({ label: "Back", customId: `noodle:nav:event:${userId}`, icon: "back" })] }
   ];

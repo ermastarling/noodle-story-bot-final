@@ -212,6 +212,36 @@ test("Counting milestone configuration is recorded atomically with valid count",
   }
 });
 
+test("a restarted count rewards its milestones again, and a repeated message does not", async () => {
+  const db = setupDb();
+  const milestoneRewards = [{ count: 2, reward: { type: "coins", amount: 100 } }];
+  const users = ["count-user-a", "count-user-b"];
+  let nextMessage = 1000;
+  const submit = (userId, number, messageId = String(nextMessage += 1)) => {
+    const input = { guildId: "guild", channelId: "counting", userId, messageId, number, milestoneRewards };
+    const result = applyCountingSubmission(db, input);
+    if (result.milestone == null) return result.kind;
+    return grantCountingMilestoneReward(db, { ...input, milestone: result.milestone, content: { recipes: {} } }).status;
+  };
+  try {
+    for (const userId of users) upsertPlayer(db, "guild", userId, newPlayerProfile(userId), null, 1);
+    const coins = (userId) => getPlayer(db, "guild", userId, { fresh: true }).coins - newPlayerProfile(userId).coins;
+    assert.deepEqual([submit(users[0], 1), submit(users[1], 2, "5000")], ["valid", "granted"]);
+    nextMessage = 5000;
+    assert.equal(submit(users[1], 2, "5000"), "duplicate");
+    assert.equal(submit(users[0], 9), "broken");
+    assert.deepEqual([submit(users[1], 1), submit(users[0], 2)], ["valid", "granted"]);
+    assert.deepEqual(users.map(coins), [100, 100]);
+
+    const notices = getPendingCountingMilestoneNotices(db);
+    assert.deepEqual(notices.map((notice) => notice.userId).sort(), users);
+    assert.equal(markCountingMilestoneNoticeSent(db, notices[0]), true);
+    assert.deepEqual(getPendingCountingMilestoneNotices(db).map((notice) => notice.userId), [notices[1].userId]);
+  } finally {
+    db.close();
+  }
+});
+
 test("Counting milestone config rejects duplicate and invalid reward entries", () => {
   assert.throws(() => validateCountingMilestoneConfig({ milestones: [
     { count: 10, reward: { type: "coins", amount: 10 } },
