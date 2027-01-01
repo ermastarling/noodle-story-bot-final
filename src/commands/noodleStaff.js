@@ -448,7 +448,7 @@ export async function noodleStaffInteractionHandler(interaction) {
         ownerId: userId,
         actionRows,
         statusLine: result.message,
-        ephemeral: !result.success
+        ephemeral: false
       });
     }
 

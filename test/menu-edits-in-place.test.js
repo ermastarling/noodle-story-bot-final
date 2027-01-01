@@ -24,6 +24,9 @@ const { newServerState } = await load("src/game/server.js");
 const { SUBSCRIPTION_PERKS, ensureSubscriptionState } = await load("src/game/subscriptions.js");
 const { TUTORIAL_QUESTS } = await load("src/constants.js");
 const { noodleCommand } = await load("src/commands/noodle.js");
+const { noodleStaffInteractionHandler } = await load("src/commands/noodleStaff.js");
+const { noodleUpgradesInteractionHandler } = await load("src/commands/noodleUpgrades.js");
+const { sendComponentInteractionPayload } = await load("src/infra/slashInteractionResponse.js");
 db = openDb();
 
 const guildId = "menu-guild";
@@ -80,6 +83,31 @@ test("starting a takeout shift edits the clicked message, and so does a warning 
   upsertPlayer(db, guildId, userId, ready, null, ready.schema_version);
   assertEditedInPlace(await click(`noodle:nav:takeout_open:${userId}`), /Shift started for/);
   assert.equal(getPlayer(db, guildId, userId, { fresh: true }).takeout.shift.status, "active");
+});
+
+test("a staff level-up the player cannot afford edits the clicked menu", async () => {
+  const staffUserId = "30000000000000003";
+  const poor = newPlayerProfile(staffUserId);
+  poor.shop_level = 25;
+  poor.coins = 0;
+  upsertPlayer(db, guildId, staffUserId, poor, null, poor.schema_version);
+  for (const [customId, handler] of [
+    [`noodle-staff:levelup:${staffUserId}`, noodleStaffInteractionHandler],
+    [`noodle-upgrades:staff:${staffUserId}:common`, noodleUpgradesInteractionHandler]
+  ]) {
+    const responses = [];
+    const respond = (method) => async (payload) => { responses.push({ method, payload }); };
+    const interaction = {
+      id: `staff-${sequence += 1}`, guildId, guild: { id: guildId }, channelId: "channel", customId,
+      user: { id: staffUserId }, values: ["prep_chef"], deferred: true, replied: false,
+      isButton: () => false, isSelectMenu: () => true,
+      reply: respond("reply"), editReply: respond("editReply"), followUp: respond("followUp"), update: respond("update")
+    };
+    await sendComponentInteractionPayload(interaction, await handler(interaction));
+    assertEditedInPlace(responses, /Not enough coins/);
+    assert.match(JSON.stringify(responses[0].payload), new RegExp(customId.split(":").slice(0, 2).join(":")));
+  }
+  assert.equal(getPlayer(db, guildId, staffUserId, { fresh: true }).staff_levels?.prep_chef ?? 0, 0);
 });
 
 test("a notice without controls stays private and leaves the clicked message alone", async () => {

@@ -935,7 +935,7 @@ export async function noodleUpgradesInteractionHandler(interaction) {
         ownerId: userId,
         bodyComponents: buildUpgradesCategoryComponents(p, "staff", { staffRarity }),
         actionRows: buildUpgradesComponents(userId, p, { categoryId: "staff", staffRarity, source }),
-        ephemeral: !result.success
+        ephemeral: false
       });
     }
 
