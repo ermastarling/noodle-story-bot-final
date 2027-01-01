@@ -1237,7 +1237,8 @@ console.log(`[startup] Node.js ${process.version}`);
       known_recipes: [...(STARTER_PROFILE.known_recipes ?? [])],
       resilience: {},
       profile: { badges: [] },
-      shop_level: STARTER_PROFILE.shop_level ?? 1
+      shop_level: STARTER_PROFILE.shop_level ?? 1,
+      tutorial: { active: true }
     };
   }
 

@@ -2015,7 +2015,7 @@ function catchUpTakeout(player, { userId, serverId, server, now = nowTs() }) {
 // Points for emptied plots, and the trial record of what was picked.
 function creditHarvest(player, harvest, { serverId, userId, now }) {
   const live = getLiveSpecial(specialsSchedule, now);
-  recordTrialItems(player, live, harvest.added);
+  recordTrialItems(player, live, "garden", harvest.added);
   awardSpecial(player, { live, serverId, userId, points: getHarvestPoints(live, harvest.completedYields), now });
 }
 
@@ -9918,7 +9918,7 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
       });
       const liveSpecial = getLiveSpecial(specialsSchedule, now);
       recordSpecialBroths(p, liveSpecial, collectedBatches);
-      recordTrialItems(p, liveSpecial, accepted);
+      recordTrialItems(p, liveSpecial, "kitchen", accepted);
 
       const collectedLines = Object.entries(accepted)
         .map(([id, qty]) => `**${qty}× ${displayItemName(id)}**`)
@@ -12925,7 +12925,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
       applyQuestProgress(p, questsContent, userId, { type: "fishing_catch", amount: totalCaught }, now);
     }
     const liveSpecial = getLiveSpecial(specialsSchedule, now);
-    recordTrialItems(p, liveSpecial, inventoryResult.added);
+    recordTrialItems(p, liveSpecial, "fishing", inventoryResult.added);
     awardSpecial(p, {
       live: liveSpecial, serverId, userId, points: getGatherPoints(liveSpecial, SCORE_SOURCES.FISHING_CATCHES, inventoryResult.added), now
     });

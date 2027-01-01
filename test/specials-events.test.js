@@ -25,11 +25,12 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 10) });
 
-const { openDb, getPlayer, upsertPlayer } = await load("src/db/index.js");
+const { openDb, getPlayer, getPlayerLite, upsertPlayer } = await load("src/db/index.js");
 const { newPlayerProfile } = await load("src/game/player.js");
 const { noodleCommand } = await load("src/commands/noodle.js");
 const { noodleSocialCommand } = await load("src/commands/noodleSocial.js");
 const { claimSpecialRewards, listClaimableSpecialRewards } = await load("src/game/specialsLedger.js");
+const { hasSkillAccess } = await load("src/game/specialTrial.js");
 const { specialsSchedule, getSpecialsOptions } = await load("src/game/specialsSchedule.js");
 const { createParty, createSharedOrder, joinParty, contributeToSharedOrder } = await load("src/game/social.js");
 const { purchaseUpgrade } = await load("src/game/upgrades.js");
@@ -415,4 +416,61 @@ test("the first catch of a new event is recorded when an older trial was still o
   assert.equal(after.inv_ingredients.crab, undefined);
   assert.ok(after.coins >= coins && after.coins <= coins + oldCrab * 100);
   assert.equal(score("drifter", april), 1);
+});
+
+test("a Fishing trial never takes what the player made with a garden and kitchen they own", async () => {
+  const live = event("dockside_derby");
+  mock.timers.setTime(live.startsAt);
+  save("islander", (player) => {
+    player.shop_level = 50;
+    player.garden = { seeds: { scallions: 1 }, spoiled: {}, compost_bags: 1, plots: [] };
+    player.inv_ingredients = { scallions: 2, carrots: 2, citrus_peels: 1 };
+  });
+  await run("islander", "kitchen_start", { strings: { broth_id: "broth_soy" } });
+  await run("islander", "plant", { strings: { seed: "scallions" } });
+  mock.timers.setTime(live.startsAt + 2 * HOUR);
+  await run("islander", "harvest");
+  await run("islander", "kitchen_collect");
+  await run("islander", "fishing", { strings: { item: "crab" }, integers: { quantity: 2 } });
+  const before = profile("islander");
+  assert.ok(before.inv_ingredients.scallions > 0 && before.inv_ingredients.broth_soy > 0);
+  assert.deepEqual(Object.keys(before.special_trial.items), ["crab"]);
+
+  mock.timers.setTime(live.endsAt);
+  await run("islander", "help");
+  const after = profile("islander");
+  assert.equal(after.inv_ingredients.broth_soy, before.inv_ingredients.broth_soy);
+  assert.equal(after.inv_ingredients.scallions, before.inv_ingredients.scallions);
+  assert.equal(after.inv_ingredients.crab, undefined);
+});
+
+test("the short profile used for suggestions knows that a tutorial player has no temporary access", () => {
+  const live = event("dockside_derby");
+  save("learner", (player) => { player.tutorial = { active: true, queue: ["intro_order"], completed: [] }; });
+  save("graduate");
+  const canFish = (userId) => hasSkillAccess(getPlayerLite(db, home, userId), "fishing", { schedule: specialsSchedule, now: live.startsAt });
+  assert.deepEqual([canFish("learner"), canFish("graduate")], [false, true]);
+});
+
+test("trial harvests do not spoil at the end of the event, however late the player returns", async () => {
+  const live = event("garden_bloom_festival");
+  mock.timers.setTime(live.startsAt);
+  save("latecomer");
+  await run("latecomer", "garden");
+  for (let plot = 0; plot < 4; plot += 1) await run("latecomer", "plant", { strings: { seed: "scallions" } });
+  mock.timers.setTime(live.startsAt + 2 * HOUR);
+  await run("latecomer", "harvest");
+  const { coins, inv_ingredients: pantry } = profile("latecomer");
+  assert.equal(pantry.scallions, 20);
+  save("owner-latecomer", (player) => { player.shop_level = 30; player.inv_ingredients = { scallions: 20 }; });
+  await run("owner-latecomer", "pantry");
+
+  mock.timers.setTime(live.endsAt + 3 * DAY);
+  const random = mock.method(Math, "random", () => 0); // every spoilage roll fails the item
+  const reply = await run("latecomer", "pantry");
+  await run("owner-latecomer", "pantry");
+  random.mock.restore();
+  assert.ok((profile("owner-latecomer").inv_ingredients.scallions ?? 0) < 20, "the same stock spoils for a Garden owner");
+  assert.match(reply, /Garden Bloom Festival has ended!/);
+  assert.equal(profile("latecomer").coins, coins + 4 * 25);
 });

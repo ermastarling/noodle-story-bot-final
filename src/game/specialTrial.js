@@ -55,10 +55,11 @@ export function takeTrialStart(player, live) {
   return { eventName: trial.event_name, skill: trial.skill };
 }
 
-// Call after the gathered items are in `inv_ingredients`.
-export function recordTrialItems(player, live, added) {
+// Call after the gathered items are in `inv_ingredients`. `skill` is the one that produced them: a player
+// who owns the Garden keeps those harvests during a Fishing trial.
+export function recordTrialItems(player, live, skill, added) {
   const trial = player.special_trial;
-  if (!trial || trial.instance_id !== live?.instanceId || !needsTrial(player, live)) return;
+  if (!trial || trial.skill !== skill || trial.instance_id !== live?.instanceId || !needsTrial(player, live)) return;
   for (const [itemId, quantity] of Object.entries(added ?? {})) {
     if (quantity > 0) trial.items[itemId] = (trial.items[itemId] ?? 0) + quantity;
   }
@@ -68,7 +69,8 @@ function addItems(total, items) {
   for (const [itemId, quantity] of Object.entries(items ?? {})) total[itemId] = (total[itemId] ?? 0) + quantity;
 }
 
-// Ends a finished trial: gathered items still in the pantry and everything that was ready to collect
+// Ends a finished trial. Spoilage that has not been applied yet is not deducted, so staying away after the
+// event costs nothing: gathered items still in the pantry and everything that was ready to collect
 // become coins, and the trial's garden or kitchen is emptied. A player who reached the permanent unlock
 // keeps it all instead. Returns null while there is nothing to settle.
 function settleSpecialTrial(player, { now, bundle }) {
