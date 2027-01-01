@@ -5,6 +5,7 @@
 import { STARTER_PROFILE } from "../constants.js";
 
 const EMPTY_SCHEDULE = Object.freeze([]);
+const SCHEDULE_PAGE_WINDOW_MS = 31 * 24 * 60 * 60 * 1000;
 
 function wholeNumber(value) {
   const number = Math.floor(Number(value));
@@ -170,6 +171,11 @@ export function getLiveSpecial(schedule, now, env = process.env) {
 export function getUpcomingSpecials(schedule, now, env = process.env) {
   if (!areSpecialsEnabled(env)) return [];
   return schedule.filter((entry) => entry.startsAt > now);
+}
+
+// The schedule page lists only the next month, so it stays short as more events are added.
+export function getNextMonthSpecials(schedule, now, env = process.env) {
+  return getUpcomingSpecials(schedule, now, env).filter((entry) => entry.startsAt <= now + SCHEDULE_PAGE_WINDOW_MS);
 }
 
 /* ---------------- Provenance ---------------- */

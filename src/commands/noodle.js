@@ -83,6 +83,7 @@ import {
   getLiveSpecial,
   getSpecialRecipeIds,
   getSpecialStock,
+  getNextMonthSpecials,
   getUpcomingSpecials,
   loadSpecialsSchedule,
   markSpecialBowls,
@@ -11486,7 +11487,8 @@ if (sub === "event" || sub === "event_schedule" || sub === "event_leaderboard") 
   const live = getLiveSpecial(specialsSchedule, now);
   const upcoming = getUpcomingSpecials(specialsSchedule, now);
   if (sub === "event_schedule") {
-    return commit({ content: " ", mainComponents: buildSpecialsSchedulePage({ userId, upcoming }), notices: [] });
+    const nextMonth = getNextMonthSpecials(specialsSchedule, now);
+    return commit({ content: " ", mainComponents: buildSpecialsSchedulePage({ userId, upcoming: nextMonth }), notices: [] });
   }
   finalizeDueSpecials(db, now);
   const ranked = live ? { instanceId: live.instanceId, name: live.special.name } : getLatestEndedSpecial(db, now);
