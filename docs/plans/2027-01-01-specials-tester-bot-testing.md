@@ -58,7 +58,7 @@ For every event:
 - [ ] The Events page shows the name, banner, rule, time left, score and rank. There is no claim button yet.
 - [ ] Five points bring one milestone card. The claim button appears, is green, and disappears after the claim.
 - [ ] The five-point reward is 750c, 1,500 SXP and two items, ten of each.
-- [ ] After the end, the next command shows one result card. First place, with at least five points, can claim 5,000c, 7,500 SXP, 500 REP, the event's emblem badge and four items, ten of each.
+- [ ] After the end, the next command shows one result card. First place, which needs only one point if nobody else plays, can claim 5,000c, 7,500 SXP, 500 REP, the event's emblem badge and four items, ten of each.
 
 Each event:
 - [ ] **Moonlit Night Market:** buy a marked item, cook with it, serve it: one point. A bowl made only from older stock gives none.
@@ -75,7 +75,7 @@ Each event:
 
 Exit criteria: all items [x]
 
-- [ ] The **News** button, on the profile and the help page, opens on 0.7.1, and the Upcoming section is the new one.
+- [ ] The **News** button on the profile page opens on 0.7.1, and the Upcoming section is the new one.
 - [ ] `/noodle-dev admin game_update_preview` with `v0-7-1` shows the approved post. It is only visible to the maintainer.
 
 ## Phase 3 - Final Validation and Release Readiness
