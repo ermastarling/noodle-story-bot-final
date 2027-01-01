@@ -1,0 +1,137 @@
+# Test the Story Specials on the tester bot
+
+Goal: play all eight Specials on the tester bot before #280 goes live. Follows [CHANGE_PLAN_TEMPLATE.md](../CHANGE_PLAN_TEMPLATE.md); the coding phases are replaced by test phases, because nothing is built here.
+
+Progress: `[ ]` not started, `[~]` in progress, `[x]` complete, `[!]` blocked.
+
+## Plan Metadata
+
+- Title: Test the Story Specials on the tester bot
+- Branch: `feature/release-e`
+- PR: #280
+- Owner: Repository maintainer
+- Start date: 2027-01-01, 8:00 am Pacific (16:00 UTC)
+- Target merge date: #280 merges after Phase 3, before Community Cook-Off on 2027-01-16
+- Scope summary: the eight Specials, temporary skill access, rewards, and the 0.7.1 News entry and post preview
+- Non-goals summary: no test on the live bot, no balance changes, no new features
+
+## Pre-Implementation Checklist
+
+- [ ] The tester bot has its own Discord token and its own empty or test database. It never opens the production database.
+- [ ] The test calendar is only on the tester bot. On the live bot it would give real players real rewards every day.
+- [ ] `NOODLE_RELEASE_RESTART_UPDATE_ID` is not set on the tester bot.
+
+## Test calendar
+
+The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the repository on purpose. It is the real content with other dates: every event runs once a day, in this order, on January 1, 2 and 3. A missed event comes back at the same time the next day.
+
+| Pacific | UTC | Event |
+|---|---|---|
+| 8:00–9:30 am | 16:00–17:30 | Moonlit Night Market |
+| 9:30–10:30 am | 17:30–18:30 | Forager's Moon |
+| 10:30–11:30 am | 18:30–19:30 | Community Cook-Off |
+| 11:30 am–12:30 pm | 19:30–20:30 | Golden Ladle Rush |
+| 12:30–3:00 pm | 20:30–23:00 | Garden Bloom Festival |
+| 3:00–4:30 pm | 23:00–00:30 | Brothmaker's Weekend |
+| 4:30–5:30 pm | 00:30–01:30 | Shared Table Relay |
+| 5:30–6:30 pm | 01:30–02:30 | Dockside Derby |
+
+## Phase 0 - Set up the tester bot
+
+Exit criteria: all items [x]
+
+- [ ] Deploy the branch `feature/release-e` to the tester bot.
+- [ ] Replace `content/specials.json` on the tester bot with the test calendar.
+- [ ] Settings on the tester bot: its own `DISCORD_TOKEN`, `NOODLE_COMPONENTS_V2_ENABLED=1`, and `NOODLE_OFFICIAL_GUILD_ID` set to the test server, so `/noodle-dev` works there. Leave counting, work pings, giveaways and game updates off. Set `NOODLE_FORCE_UNICODE_EMOJI=1` only if icons show as text.
+- [ ] Run the **Register Slash Commands** action: branch `feature/release-e`, bot `tester`, mode `guild`, and the test server's ID.
+- [ ] Restart the tester bot. The log must not contain `Specials are unavailable`.
+- [ ] `/noodle event`, then **Specials Schedule**, lists the events in the order above.
+- [ ] Account A finishes the tutorial. Temporary access stays off until then.
+- [ ] Account B, for the Shared Table Relay, finishes the tutorial and joins A's party.
+- [ ] Account A stays below level 25. `/noodle-dev admin stat` can set the level; only the maintainer's account may use it.
+
+## Phase 1 - Check every event
+
+Exit criteria: every event has its items [x], or an entry under Findings
+
+For every event:
+- [ ] The Events page shows the name, banner, rule, time left, score and rank. There is no claim button yet.
+- [ ] Five points bring one milestone card. The claim button appears, is green, and disappears after the claim.
+- [ ] The five-point reward is 750c, 1,500 SXP and two items, ten of each.
+- [ ] After the end, the next command shows one result card. First place, with at least five points, can claim 5,000c, 7,500 SXP, 500 REP, the event's emblem badge and four items, ten of each.
+
+Each event:
+- [ ] **Moonlit Night Market:** buy a marked item, cook with it, serve it: one point. A bowl made only from older stock gives none.
+- [ ] **Forager's Moon:** forage a marked item: one point per trip. There is a five-minute wait between trips.
+- [ ] **Community Cook-Off:** the goal starts at 0/25. Every bowl served adds one. At 25 the goal card appears, and the community reward is 2,000c, 3,000 SXP, 200 REP and six items.
+- [ ] **Golden Ladle Rush:** each accepted order served gives one point. An expired order gives none.
+- [ ] **Garden Bloom Festival:** below level 25 a card says that the Garden is unlocked for now, with five Scallion seeds and five compost bags. Plant all five early; they take one hour. Each emptied plot gives one point. Garden upgrades stay locked.
+  - [ ] After the end, the harvested Scallions are paid out at 25c per five, even some hours later, and the Garden is locked again.
+- [ ] **Brothmaker's Weekend:** below level 45 the Kitchen is unlocked for now. A broth takes 15 minutes. Cooking with it and serving the bowl gives one point. At least one broth is paid out after the end.
+- [ ] **Shared Table Relay:** A starts a shared order, A and B both add ingredients, A completes it: one point for each. Claiming the five-point reward needs five orders; one or two are enough to check the score.
+- [ ] **Dockside Derby:** below level 65 Fishing is unlocked for now. Each trip with a marked catch gives one point. No fish recipe is learned, and the reward has no fish. Caught fish are paid out after the end.
+
+## Phase 2 - News and the update post
+
+Exit criteria: all items [x]
+
+- [ ] The **News** button, on the profile and the help page, opens on 0.7.1, and the Upcoming section is the new one.
+- [ ] `/noodle-dev admin game_update_preview` with `v0-7-1` shows the approved post. It is only visible to the maintainer.
+
+## Phase 3 - Final Validation and Release Readiness
+
+Exit criteria: all items [x]
+
+- [ ] Every finding is fixed in #280 with a test, or accepted below.
+- [ ] #280 has no open review comments, and its checks pass.
+- [ ] `content/specials.json` in #280 still has the real dates. The first is 2027-01-02 08:00 UTC.
+- [ ] Merge #280 into `main`.
+- [ ] On the live bot, set `NOODLE_RELEASE_RESTART_UPDATE_ID=v0-7-1`, then deploy and restart.
+- [ ] The log line `[startup] Release restart:` shows the compensation as `complete`. Then remove the setting.
+- [ ] Schedule the post with `/noodle-dev admin game_update_schedule`. The update gift opens once the post is delivered.
+- [ ] Turn the tester bot off, or put the real `content/specials.json` back.
+
+No slash command changes in #280, so the live bot needs no new registration.
+
+## Findings
+
+Write down the time, the account, what you pressed and what you saw.
+
+- None yet.
+
+## Change Log (update after every code change)
+
+- [x] Created the plan and the test calendar
+  - Timestamp: 2027-01-01
+  - File(s): this plan
+  - Checklist item(s) updated: none
+  - Behavior impact statement: No gameplay behavior change
+  - Verification run: the calendar was loaded with the code of #280, including content validation
+  - Result: 24 occurrences in the right order, no overlap, each event live in its window
+  - Next step: Phase 0
+
+## Risk Controls
+
+- [ ] If the calendar has to change, use a new file instead of editing dates of an event that already has points. The bot keeps the window it saved with the first point.
+- [ ] If the tester bot fails to start, compare its log with the live bot before changing code.
+
+## Non-Goals
+
+- [ ] No gameplay rebalance unless explicitly in scope.
+- [ ] No content changes unless explicitly in scope.
+- [ ] No unrelated refactors.
+
+## Final Self-Audit
+
+Fill in after Phase 2.
+
+- Security and auth:
+- Data integrity and idempotency:
+- Behavior regressions:
+- Reliability and runtime safety:
+- Test coverage gaps:
+- Docs-runtime parity checks:
+
+## Validation Commands and Outcomes
+
+- The automated results for #280 are in section 13 of [the main plan](2026-12-16-noodle-story-reliability-live-ops-security.md).

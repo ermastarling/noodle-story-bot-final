@@ -1617,7 +1617,7 @@ Exit: full readiness checklist passes or the unresolved item is explicitly block
 Status on 2027-01-01, for the six remaining Specials:
 
 - [x] Full test suite, lint, guard scripts, residual scan.
-- [~] Manual canary for critical flows. Releases A–D were checked live by the maintainer. Open: each Special at its start.
+- [~] Manual canary for critical flows. Releases A–D were checked live by the maintainer. Open: all eight Specials on the tester bot, before #280 is merged ([testing plan](2027-01-01-specials-tester-bot-testing.md)), and each Special live at its start.
 - [~] No historical serve credit is reconstructed. Open: the assignment-based compensation runs with the `v0-7-1` release restart, which is the restart that deploys #280, and is checked against Contract 1 then.
 - [x] Migration: the three new tables are created with `CREATE TABLE IF NOT EXISTS`, so a second start changes nothing. `NOODLE_SPECIALS_ENABLED=0` turns Specials off and keeps saved scores and rewards. A restore from a production backup has not been tested.
 - [x] PR validation evidence recorded.
@@ -1662,6 +1662,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] Fixed two more #280 review findings and planned the tester bot phase
+  - Date: 2027-01-01
+  - File(s): `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `src/game/specials.js`, `test/specials.test.js`, `test/specials-events.test.js`, `docs/plans/2027-01-01-specials-tester-bot-testing.md` (new), this plan
+  - Change: In Brothmaker's Weekend a bonus bowl no longer scores when the bowl that used the broth failed. Adding ingredients to a shared order pays out a finished skill trial first.
+  - Behavior impact: One point per broth that became a bowl. Items of a finished trial are always converted to coins, also when the player's first action is an old contribution button.
+  - Risk and mitigation: Both contribution paths use the same helper; the test covers the button, not the typed quantity.
+  - Verification: The contribution test fails against the previous source, and the bowl cases are in `test/specials.test.js`. On a clean clone, 979 tests passed and 0 failed, with lint, syntax, action pinning and `review:guard`.
 
 - [x] Kept a trial apart from skills the player owns (#280 review findings)
   - Date: 2027-01-01
@@ -2047,7 +2055,7 @@ Done on 2027-01-01 for everything built under this plan. Repeat it only for late
 Result for the last release, on a clean clone on 2027-01-01. Earlier results are in the Change Log.
 
 - [x] `npm run lint`: passed.
-- [x] `npm test`, run in three parts: 978 passed, 0 failed.
+- [x] `npm test`, run in three parts: 979 passed, 0 failed.
 - [x] `npm run review:guard`: passed.
 - [x] `npm run check:syntax` and `npm run check:actions-pinned`: passed.
 - [ ] Manual canary for touched critical flows: open until each Special starts.
