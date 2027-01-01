@@ -1326,9 +1326,9 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
 - [ ] 2C menus and order controls completed and verified.
 - [ ] 2D giveaways completed and verified.
 - [ ] 2E Specials completed and verified under its activation gates.
-- [ ] 2G runtime health and counting completed and verified.
+- [~] 2G runtime health and counting completed and verified. Done: false job failures. Open: health snapshot, remaining failure causes, counting overview.
 - [ ] 2H Courier completed and verified.
-- [ ] 2I Clear Menu completed and verified.
+- [x] 2I Clear Menu completed and verified.
 - [ ] 2J native social containers completed and verified.
 - [ ] Focused tests, routing/fallback checks and rendered-copy review recorded for each active slice; 2F is covered by 1E.
 
@@ -1485,7 +1485,7 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
 #### 2I Clear the daily order board menu — added 2026-12-31
 
 - Add a `Clear Menu` button to the Daily Order Board Menu, shown only when a saved menu or draft exists.
-- Clearing empties the saved menu and the draft. `getPlayerRecipePool` already treats an empty menu as "use every discovered recipe", so only the board seed needs restoring: if `orders_day` is today, set it back to the day's normal seed. Export that seed from `orders.js` instead of writing the string twice.
+- Clearing empties the saved menu and the draft. `getPlayerRecipePool` already treats an empty menu as "use every discovered recipe", so only the board seed needs restoring: if `orders_day` is today, set it back to the day's normal seed. Revised 2027-01-01: remove the menu part from the saved seed instead of rebuilding it. Profiles are shared between servers, and rebuilding it would give a different board in each one.
 - Keep accepted orders and already used board positions, exactly as saving a menu does.
 - Approved limit: clearing is always allowed and neither uses nor resets the once-a-day change. A player can then see at most two boards a day, the normal one and one menu, so clearing cannot be used to reroll orders. After using today's change they can clear, but cannot set a new menu until the reset.
 - During rescue the board stays on the rescue recipes; the cleared menu applies after recovery.
@@ -1575,6 +1575,22 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] Added Clear Menu to the daily order board menu (2I)
+  - Date: 2027-01-01
+  - File(s): `src/game/dailyMenu.js`, `src/ui/dailyMenuV2.js`, `src/commands/noodle.js`, `test/daily-menu-clear.test.js` (new), this plan
+  - Change: The daily order board menu has a Clear Menu button while a saved menu or draft exists. It empties both and restores the board the player had before the menu. Opening, saving and clearing the menu now use `mutatePlayerWithLock`, and Discord is answered after the lock is released.
+  - Behavior impact: Players can go back to all discovered recipes at any time. Clearing does not use or return the daily change. Accepted orders and used board positions stay.
+  - Risk and mitigation: The saved board seed is restored exactly, so clearing cannot be used to reroll orders, also not from another server. During rescue the board stays on the rescue recipe.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 127 test files passed (875/875), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Stopped two jobs from reporting failures that were not failures (2G, part 1)
+  - Date: 2027-01-01
+  - File(s): `src/infra/telemetry.js`, `src/infra/playerMutation.js`, `src/index.js`, `src/jobs/dailyRewardReminders.js`, `test/daily-reminder-undeliverable.test.js` (new), this plan
+  - Change: The bot-list heartbeat and the official counters return `skipped` when nothing was due, and `false` only for a failure. A daily reminder that Discord refuses with `50007` or `50278` marks the player as undeliverable instead of failing the job.
+  - Behavior impact: A player who cannot receive DMs is skipped until they play again. Other DM errors still fail the job and are tried again the next day.
+  - Risk and mitigation: Recording the marker does not change the player's last active time; `mutatePlayerWithLock` has a new `countsAsActivity` option for this. Sent reminders still update that time, as before, so the 30-day inactivity limit does not stop them. That is a separate open question for the maintainer.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 127 test files passed (875/875), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
 
 - [x] Moved Specials to 08:00 UTC and shortened the schedule page to one month
   - Date: 2027-01-01
