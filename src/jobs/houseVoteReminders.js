@@ -1,5 +1,5 @@
 import cron from "node-cron";
-import { getLastActiveAt, getLatestServerIdForUser, openDb } from "../db/index.js";
+import { getLastActiveAt, openDb } from "../db/index.js";
 import { getHouse247VoteExpiry, hasUnlimitedMarketStock } from "../game/subscriptions.js";
 import { getPlayerSettings } from "../game/playerSettings.js";
 import { mutatePlayerWithLock } from "../infra/playerMutation.js";
@@ -54,8 +54,9 @@ function claimReminder(player, { now, lastActiveAt }) {
   return { result: { state: "sending", expiry } };
 }
 
-async function remindUser(client, userId, now) {
-  const serverId = getLatestServerIdForUser(db, userId) ?? "global";
+// `serverId` is the one the expiring profile is stored under. Without global profiles a player has one
+// profile per server, and another one may have no House time.
+async function remindProfile(client, { userId, serverId, now }) {
   const mutate = (callback) => mutatePlayerWithLock(db, { serverId, userId, countsAsActivity: false }, callback);
   const fail = (stage, error = null) => emitTelemetry("hard_failure_dm_send", {
     route: ROUTE, stage, userId, guildId: serverId, errorCode: error?.code ?? null, errorName: error?.name ?? null
@@ -109,15 +110,14 @@ export async function sendHouseVoteReminders(client, { now = nowTs() } = {}) {
   isRunning = true;
   try {
     const rows = db.prepare(`
-      SELECT user_id FROM players
+      SELECT user_id AS userId, server_id AS serverId FROM players
       WHERE last_active_at >= ?
         AND json_extract(data_json, '$.vote_rewards.house_247_expires_at') BETWEEN ? AND ?
-      GROUP BY user_id
     `).all(getReminderActivityCutoff(now), now - MAX_LATE_MS, now);
     const results = [];
-    for (const { user_id: userId } of rows) {
+    for (const row of rows) {
       try {
-        results.push(await remindUser(client, userId, now));
+        results.push(await remindProfile(client, { ...row, now }));
       } catch (error) {
         console.error("House vote reminder failed:", error?.code ?? error?.message ?? error);
         results.push(false);

@@ -1625,6 +1625,14 @@ Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliabil
   - Risk and mitigation: An unearned exclusive recipe does not count in the recipe total or in collections, so no player's progress goes backwards. `NOODLE_SPECIALS_ENABLED=0` still turns all Specials off.
   - Verification: Tests run the January 9 schedule from the first forage to cooking the recipe after the event. Full suite 947 of 947 and lint passed on 2027-01-01. Not checked in live Discord.
 
+- [x] Fixed the finding from the #275 review
+  - Date: 2027-01-01
+  - File(s): `src/jobs/houseVoteReminders.js`, `test/house-vote-reminders-per-server.test.js`, this plan
+  - Change: The 24/7 House reminder uses the profile whose time ended, instead of the player's most recently active one.
+  - Behavior impact: Only with `NOODLE_GLOBAL_PLAYER_DATA=0`, where a player has one profile per server. Production uses global profiles and behaves as before.
+  - Risk and mitigation: Each profile's expiry is still saved before its DM is sent.
+  - Verification: The new test fails against the previous source. The full suite result is recorded in #275.
+
 - [x] Added Noodle Courier (2H) and fixed three display problems found while testing it
   - Date: 2027-01-01
   - File(s): `content/staff.json`, `src/game/courier.js`, `src/game/social.js`, `src/commands/noodle.js`, `src/commands/noodleStaff.js`, `src/commands/noodleUpgrades.js`, `src/ui/componentsV2.js`, `src/ui/sceneRoutingV2.js`, `test/courier.test.js`, `test/menu-pickers.test.js`, `test/profile-persistent-notice-v2-merge.test.js`, this plan
