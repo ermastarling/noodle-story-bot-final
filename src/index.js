@@ -12,6 +12,7 @@ import { getIcon } from "./ui/icons.js";
 import { COUNTING_RESET_NOTICE, handleCountingMessage, resolveCountingSettings } from "./game/counting.js";
 import { theme } from "./ui/theme.js";
 import { deferComponentUpdateOrRespond, sendInteractionErrorWithFallback } from "./infra/interactionErrorResponse.js";
+import { createPublicStats } from "./infra/publicStats.js";
 import { sendComponentInteractionPayload } from "./infra/slashInteractionResponse.js";
 
 console.log(`[startup] Node.js ${process.version}`);
@@ -684,6 +685,7 @@ console.log(`[startup] Node.js ${process.version}`);
     ? Math.floor(officialStatsMinIntervalRaw)
     : officialStatsChannelRefreshIntervalMs;
   let officialStatsChannelRefreshHandle = null;
+  const publicStats = createPublicStats();
   const devAlertChannelId = process.env.NOODLE_DEV_ALERT_CHANNEL_ID || "";
   const telemetryAlertChannelId = String(process.env.NOODLE_TELEMETRY_ALERT_CHANNEL_ID || "").trim();
   const devAlertUserId = process.env.NOODLE_DEV_ALERT_USER_ID || "";
@@ -1768,17 +1770,19 @@ console.log(`[startup] Node.js ${process.version}`);
     const serverCount = guilds.length;
     let userCount = guilds.reduce((sum, guild) => sum + Math.max(0, Number(guild?.memberCount || 0)), 0);
 
+    let shopCount = null;
     // Match About embed user metric: global unique players from the DB.
     if (db) {
       try {
         const row = db.prepare("SELECT COUNT(DISTINCT user_id) AS count FROM players").get();
         userCount = Math.max(0, Number(row?.count || 0));
+        shopCount = userCount;
       } catch (error) {
         console.error("❌ Failed to query global unique user count:", error?.stack ?? error);
       }
     }
 
-    return { serverCount, userCount };
+    return { serverCount, userCount, shopCount };
   }
 
   function buildStatsBody(config, serverCount, userCount) {
@@ -2212,6 +2216,25 @@ console.log(`[startup] Node.js ${process.version}`);
     return { channel, synchronized: !hadSyncError };
   }
 
+  // Also refreshes the public snapshot, but only from a fresh Discord answer and a real shop count.
+  async function readOfficialCounts(precomputedCounts = null) {
+    const freshGuild = await client.guilds.fetch(officialGuildId, { force: true }).catch(() => null);
+    const officialGuild = freshGuild || client.guilds.cache.get(officialGuildId);
+    if (!officialGuild) return null;
+    const counts = precomputedCounts && typeof precomputedCounts === "object"
+      ? precomputedCounts
+      : getCurrentBotListCounts();
+    const serverCount = Math.max(0, Number(counts?.serverCount) || 0);
+    const shopsCount = Math.max(0, Number(counts?.userCount) || 0);
+    // A fetched server carries approximateMemberCount but no memberCount, which can stay at its startup value.
+    const officialMemberCount = Math.max(
+      0,
+      Number(officialGuild.approximateMemberCount ?? officialGuild.memberCount ?? 0)
+    );
+    if (freshGuild) publicStats.update({ servers: serverCount, shops: counts?.shopCount, members: officialMemberCount });
+    return { officialGuild, serverCount, shopsCount, officialMemberCount };
+  }
+
   async function updateOfficialStatsChannels(precomputedCounts = null, { reason = "event" } = {}) {
     if (!officialStatsChannelsEnabled || !officialGuildId) return "skipped";
     const isIntervalReason = reason === "interval";
@@ -2230,19 +2253,9 @@ console.log(`[startup] Node.js ${process.version}`);
       }
 
       try {
-        const officialGuild = await client.guilds.fetch(officialGuildId, { force: true }).catch(() => null)
-          || client.guilds.cache.get(officialGuildId);
-        if (!officialGuild) return false;
-
-        const counts = precomputedCounts && typeof precomputedCounts === "object"
-          ? precomputedCounts
-          : getCurrentBotListCounts();
-        const serverCount = Math.max(0, Number(counts?.serverCount) || 0);
-        const shopsCount = Math.max(0, Number(counts?.userCount) || 0);
-        const officialMemberCount = Math.max(
-          0,
-          Number(officialGuild?.memberCount ?? 0)
-        );
+        const current = await readOfficialCounts(precomputedCounts);
+        if (!current) return false;
+        const { officialGuild, serverCount, shopsCount, officialMemberCount } = current;
 
         if (
           isIntervalReason
@@ -2956,6 +2969,7 @@ console.log(`[startup] Node.js ${process.version}`);
     const server = http.createServer(async (req, res) => {
       const requestUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
       const urlPath = requestUrl.pathname;
+      if (publicStats.handle(req, res, urlPath)) return;
       if (req.method === "GET" && urlPath === stripePrecheckPath) {
         if (!stripePrecheckSecret) {
           res.writeHead(500, { "content-type": "application/json" });
@@ -3682,6 +3696,9 @@ console.log(`[startup] Node.js ${process.version}`);
     startBotListStatsHeartbeat();
 
     if (officialStatsChannelsEnabled && officialGuildId && !officialStatsChannelRefreshHandle) {
+      void readOfficialCounts(startupCounts).catch((error) => {
+        console.error("❌ Failed to read the official counts at startup:", error?.stack ?? error);
+      });
       officialStatsChannelRefreshHandle = setInterval(() => {
         updateOfficialStatsChannels(null, { reason: "interval" });
       }, officialStatsChannelRefreshIntervalMs);

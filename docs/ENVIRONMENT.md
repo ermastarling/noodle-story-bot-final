@@ -134,6 +134,10 @@ For variables that accept file paths, absolute paths are honored, and relative p
 ## Store/Webhook-Related Env Vars
 
 - `NOODLE_WEBHOOK_PORT` - enables the webhook HTTP server when set
+- `NOODLE_PUBLIC_STATS_ENABLED` - `GET /public/noodle-stats` on the webhook port returns `{ "servers", "shops", "members", "updated_at" }` without authentication (default enabled); set `0` to remove the route. `updated_at` is ISO 8601 UTC
+  - Public address: `https://webhook.noodlestory.lol/public/noodle-stats`. Browsers may read it from `https://noodlestory.lol` only; that limits websites, it is not access control
+  - The counts are read at startup and whenever the official counters refresh (`NOODLE_OFFICIAL_STATS_CHANNEL_REFRESH_INTERVAL_MS`, 10 minutes by default), so the official counters must be enabled. Answers may be cached for 60 seconds. Before the first read the route returns `503`
+  - The website widget is `docs/widget/noodle-stats-widget.html` (paste it into a WordPress Custom HTML block); `docs/widget/preview.html` shows every state with sample numbers. It calls counts stale after 30 minutes, so raise `STALE_MS` there if the refresh interval is made longer
 - `NOODLE_WEBHOOK_PATH` - Discord entitlement webhook path (default `/discord/entitlements`)
 - `NOODLE_WEBHOOK_LOG_FILE` - optional webhook log file path (default `noodle-logs/webhooks.log`)
 - `NOODLE_WEBHOOK_LOG_TO_CONSOLE` - set `1` to mirror webhook `error` logs to console in addition to file output
