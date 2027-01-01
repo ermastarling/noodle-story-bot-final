@@ -120,7 +120,7 @@ For variables that accept file paths, absolute paths are honored, and relative p
 ## Reminder Env Vars
 
 - `NOODLE_DAILY_REMINDER_CRON` - cron expression for the daily reward reminder DM job; default is `15 0 * * *` (UTC daily at 00:15)
-- `NOODLE_DAILY_REMINDER_MAX_INACTIVE_DAYS` - skips reminder sends for players inactive longer than this many days (default `30`)
+- `NOODLE_DAILY_REMINDER_MAX_INACTIVE_DAYS` - skips the daily and the 24/7 House vote reminder for players inactive longer than this many days (default `30`)
 
 ## Official Stats Counter Env Vars
 

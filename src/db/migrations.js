@@ -1,5 +1,6 @@
 export function ensureRuntimeSchemaColumns(db) {
   const additions = [
+    ["guild_parties", "members_can_start_orders", "INTEGER NOT NULL DEFAULT 0 CHECK (members_can_start_orders IN (0, 1))"],
     ["weekly_giveaways", "confirmation_status", "TEXT NOT NULL DEFAULT 'pending'"],
     ["weekly_giveaways", "confirmation_started_at", "INTEGER"],
     ["weekly_giveaways", "valor_confirmation_status", "TEXT NOT NULL DEFAULT 'pending'"],

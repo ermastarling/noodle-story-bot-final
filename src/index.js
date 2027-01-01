@@ -65,6 +65,7 @@ console.log(`[startup] Node.js ${process.version}`);
   const { commandMap, commands } = await import("./commands/index.js");
   const { startDailyResetScheduler } = await import("./jobs/dailyReset.js");
   const { startDailyRewardReminderScheduler } = await import("./jobs/dailyRewardReminders.js");
+  const { startHouseVoteReminderScheduler } = await import("./jobs/houseVoteReminders.js");
   const { startEventSyncScheduler } = await import("./jobs/eventSync.js");
   const { startGameUpdateScheduler } = await import("./jobs/gameUpdates.js");
   const { startWorkPingScheduler } = await import("./jobs/workPings.js");
@@ -3707,6 +3708,7 @@ console.log(`[startup] Node.js ${process.version}`);
 
     startDailyResetScheduler(getKnownServerIds);
     startDailyRewardReminderScheduler(client, getKnownServerIds);
+    startHouseVoteReminderScheduler(client);
     startEventSyncScheduler(getKnownServerIds);
     startGameUpdateScheduler({ client: c });
     startWorkPingScheduler({ client: c });

@@ -23,6 +23,8 @@ import {
   buildComponentsV2PayloadWithNoticeCards,
   isComponentsV2Payload
 } from "../ui/componentsV2.js";
+import { COURIER_STAFF_ID, getCourierOrderLimit } from "../game/courier.js";
+import { compareNames } from "../util/compareNames.js";
 import { runNoodle } from "./noodle.js";
 import { shouldForceTutorialCommand } from "../game/tutorialRouting.js";
 
@@ -116,6 +118,7 @@ function formatEffects(effects) {
     else if (key === "cooldown_reduction") lines.push(`-${(value * 100).toFixed(0)}% cooldowns`);
     else if (key === "bowl_capacity_bonus") lines.push(`+${formatTwoDecimals(value)} bowl capacity`);
     else if (key === "forage_bonus_items") lines.push(`+${Number(value).toFixed(2)} forage items`);
+    else if (key === "courier_orders_per_trip") lines.push(`+${value} orders per trip`);
     else if (key === "fishing_bonus_items") lines.push(`+${Number(value).toFixed(2)} bonus catches per trip`);
     else if (key === "forage_seed_chance") lines.push(`+${(value * 100).toFixed(2)}% seed find chance`);
     else if (key === "garden_autoharvest") lines.push(`Auto-harvest garden plots`);
@@ -274,6 +277,8 @@ function buildStaffOverviewTextComponents(player) {
 
     if (staffId === "prep_chef") {
       effectSummary = `auto-buys missing non-forage ingredients for up to ${level} orders per accept action`;
+    } else if (staffId === COURIER_STAFF_ID) {
+      effectSummary = `serves up to ${getCourierOrderLimit(player)} orders per trip`;
     } else if (staffId === "sommelier") {
       const failPerLevel = Number(effectsPerLevel.rare_epic_fail_reduction ?? 0);
       const rescuePerLevel = Number(effectsPerLevel.rare_epic_fail_rescue_chance ?? 0);
@@ -361,7 +366,8 @@ function buildStaffComponents(userId, player, _server) {
         emoji: rarityEmoji(staff.rarity)
       };
     })
-    .filter(Boolean);
+    .filter(Boolean)
+    .sort((a, b) => compareNames(a.label, b.label));
 
   if (levelUpOptions.length > 0) {
     const levelUpMenu = new StringSelectMenuBuilder()

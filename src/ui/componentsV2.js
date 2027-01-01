@@ -402,20 +402,19 @@ function appendFooterSegment(components = [], segment = "") {
     const content = String(component?.content ?? "").trim();
     if (!content) continue;
     const lines = content.split("\n");
-    for (let lineIdx = lines.length - 1; lineIdx >= 0; lineIdx -= 1) {
-      const line = String(lines[lineIdx] ?? "").trim();
-      if (!line.startsWith("-# ")) continue;
-      lines[lineIdx] = `${line} • ${safeSegment}`;
-      out[idx] = { ...component, content: lines.join("\n") };
-      return out;
-    }
+    // Only small text at the very end is a footer. Further up it is content, such as who contributed to a shared order.
+    const line = lines.at(-1).trim();
+    if (!line.startsWith("-# ")) break;
+    lines[lines.length - 1] = `${line} • ${safeSegment}`;
+    out[idx] = { ...component, content: lines.join("\n") };
+    return out;
   }
 
   out.splice(insertIndex, 0, { type: 10, content: `-# ${safeSegment}` });
   return out;
 }
 
-function hasGreenButtonInComponents(components = []) {
+export function hasGreenButtonInComponents(components = []) {
   const stack = Array.isArray(components) ? [...components] : [];
   while (stack.length > 0) {
     const node = stack.pop();
@@ -443,6 +442,17 @@ function withOwnerFooter(components = [], ownerId = "") {
   const safeOwnerId = String(ownerId ?? "").trim();
   if (!safeOwnerId || hasOwnerFooter(sanitizedComponents)) return sanitizedComponents;
   return appendFooterSegment(sanitizedComponents, `Menu owner: <@${safeOwnerId}>`);
+}
+
+export function stripGreenButtonFooterTip(components = []) {
+  return components.flatMap((node) => {
+    if (Array.isArray(node?.components)) return [{ ...node, components: stripGreenButtonFooterTip(node.components) }];
+    if (Number(node?.type) !== 10) return [node];
+    const content = String(node.content ?? "")
+      .replace(/( • )?tip:\s*tap the green button\(s\) to continue\.?( • )?/i, (_, before, after) => (before && after ? " • " : ""))
+      .split("\n").filter((line) => line.trim() !== "-#").join("\n");
+    return content.trim() ? [{ ...node, content }] : [];
+  });
 }
 
 function withGreenButtonFooterTip(components = []) {

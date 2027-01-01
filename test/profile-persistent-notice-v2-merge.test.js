@@ -103,3 +103,21 @@ test("Profile V2 conversion keeps main container when multiple notices are prese
   assert.equal(textBlob.includes("Persistent profile body should remain visible."), true);
   assert.equal(textBlob.includes("Status unavailable."), false);
 });
+
+test("a plain text reply keeps its text and buttons when a notice card is added", () => {
+  const row = { type: 1, components: [{ type: 2, style: 2, label: "Market", custom_id: "noodle:nav:buy:1" }] };
+  for (const components of [undefined, [row]]) {
+    const converted = convertLegacyEmbedPayloadToComponentsV2ForTest(applyPersistentNoticeCardsForTest(
+      { content: "You don’t have enough coins.", ephemeral: true, components },
+      [{ title: "Achievement unlocked", details: ["Learn 10 recipes."], tone: "success" }]
+    ));
+    const shown = JSON.stringify(converted.components);
+    assert.equal(extractTextComponents([converted.components[0]]).at(-1), "## You don’t have enough coins.");
+    assert.ok(extractTextComponents(converted.components).some((entry) => entry.includes("Learn 10 recipes.")));
+    assert.equal(shown.includes("Status unavailable."), false);
+    assert.equal(shown.split("noodle:nav:buy:1").length - 1, components ? 1 : 0);
+    // Discord rejects a Components V2 message that also has `content`.
+    assert.equal("content" in converted, false);
+    assert.equal(converted.flags, (1 << 15) | (1 << 6));
+  }
+});

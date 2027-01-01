@@ -960,7 +960,7 @@ test("Takeout route rolls back catch-up when its player write fails", async () =
     assert.equal(pickerFailed.quests.active[questId].progress, 0);
     db.exec("DROP TRIGGER fail_picker_catchup");
     const pickerResponses = await run("accept-picker-catchup", pickerUser, "accept");
-    assert.match(JSON.stringify(pickerResponses), /noodle:pick:accept_select:accept-picker-catchup-user/);
+    assert.match(JSON.stringify(pickerResponses), /noodle:v2:orders\.accept_picker:cnl:accept-picker-catchup-user/);
     const afterPicker = getPlayer(db, guildId, pickerUser.id, { fresh: true });
     assert.equal(afterPicker.takeout.shift.last_processed_hour_index, 2);
     assert.equal(afterPicker.lifetime.orders_served, 4);

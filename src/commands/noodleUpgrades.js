@@ -20,6 +20,7 @@ import {
   calculateUpgradeEffects
 } from "../game/upgrades.js";
 import { calculateStaffCost, levelUpStaff, getStaffUnlockStatus, filterUnlockedStaffEffects } from "../game/staff.js";
+import { compareNames } from "../util/compareNames.js";
 import { getIcon, getButtonEmoji, resolveIcon } from "../ui/icons.js";
 import {
   buildComponentsV2PayloadWithNoticeCards,
@@ -188,6 +189,7 @@ function formatStaffPickerEffectValue(effectKey, perLevel) {
   if (effectKey === "cooldown_reduction") return `-${(perLevel * 100).toFixed(2)}% cooldowns`;
   if (effectKey === "forage_bonus_items") return `+${formatTwoDecimals(perLevel)} forage items`;
   if (effectKey === "fishing_bonus_items") return `+${formatTwoDecimals(perLevel)} bonus catches per trip`;
+  if (effectKey === "courier_orders_per_trip") return `+${perLevel} orders per trip`;
   if (effectKey === "forage_seed_chance") return `+${(perLevel * 100).toFixed(2)}% seed find chance`;
   if (effectKey === "garden_autoharvest") return "Auto-harvest garden plots";
   if (effectKey === "garden_harvest_seed_chance") return `+${(perLevel * 100).toFixed(3)} percentage points seed chance on harvest`;
@@ -672,7 +674,8 @@ function buildUpgradesComponents(userId, player, { categoryId = null, staffRarit
             emoji: getButtonEmoji(staffCategoryIconId(staff.category))
           };
         })
-        .filter(Boolean);
+        .filter(Boolean)
+        .sort((a, b) => compareNames(a.label, b.label));
 
       if (staffOptions.length > 0) {
         const staffMenu = new StringSelectMenuBuilder()
@@ -721,6 +724,7 @@ function buildUpgradesComponents(userId, player, { categoryId = null, staffRarit
   }
 
   if (allOptions.length > 0) {
+    allOptions.sort((a, b) => compareNames(a.label, b.label));
     // Split into multiple menus if more than 25 options
     const chunks = [];
     for (let i = 0; i < allOptions.length; i += 25) {

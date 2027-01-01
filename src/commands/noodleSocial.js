@@ -34,6 +34,7 @@ import {
   inviteUserToParty,
   leaveParty,
   getParty as _getParty,
+  canStartSharedOrder,
   getUserActiveParty,
   renameParty,
   transferPartyLeadership,
@@ -60,6 +61,7 @@ import { buildSettingsMap } from "../settings/resolve.js";
 import { grantEventBadgesForKnownRecipes } from "../game/badges.js";
 import { evaluatePlayerAchievements, hasClaimableAchievementRewards } from "../game/achievements.js";
 import { isFishingIngredientLocked } from "../game/fishing.js";
+import { compareNames } from "../util/compareNames.js";
 import { nowTs } from "../util/time.js";
 import { hasUnreadNewsUpdate } from "../util/news.js";
 import { shouldRetainPersistentPartyNotice } from "../game/socialNoticeRouting.js";
@@ -71,6 +73,7 @@ import {
   buildComponentsV2PayloadWithNoticeCards,
   MESSAGE_FLAG_IS_COMPONENTS_V2
 } from "../ui/componentsV2.js";
+import { applyMenuPreference } from "../infra/menuPreference.js";
 
 const {
   MessageActionRow,
@@ -374,18 +377,22 @@ function buildLeaderboardView({ leaderboardPage, userId, ownerUser: _ownerUser, 
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:leaderboard:${userId}:${getLeaderboardTypeIndex("bowls")}:${safePage}`)
       .setLabel("Bowls Served")
+      .setEmoji(getButtonEmoji("bowl"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("bowls") ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:leaderboard:${userId}:${getLeaderboardTypeIndex("coins")}:${safePage}`)
       .setLabel("Top Coin")
+      .setEmoji(getButtonEmoji("coins"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("coins") ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:leaderboard:${userId}:${getLeaderboardTypeIndex("rep")}:${safePage}`)
       .setLabel("Top Rep")
+      .setEmoji(getButtonEmoji("rep"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("rep") ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:leaderboard:${userId}:${getLeaderboardTypeIndex("shop_level")}:${safePage}`)
       .setLabel("Shop Level")
+      .setEmoji(getButtonEmoji("level_up"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("shop_level") ? ButtonStyle.Primary : ButtonStyle.Secondary)
   );
 
@@ -460,18 +467,22 @@ function buildGlobalLeaderboardView({ leaderboardPage, userId, ownerUser: _owner
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:global_leaderboard:${userId}:${getLeaderboardTypeIndex("bowls")}:${safePage}`)
       .setLabel("Bowls Served")
+      .setEmoji(getButtonEmoji("bowl"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("bowls") ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:global_leaderboard:${userId}:${getLeaderboardTypeIndex("coins")}:${safePage}`)
       .setLabel("Top Coin")
+      .setEmoji(getButtonEmoji("coins"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("coins") ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:global_leaderboard:${userId}:${getLeaderboardTypeIndex("rep")}:${safePage}`)
       .setLabel("Top Rep")
+      .setEmoji(getButtonEmoji("rep"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("rep") ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:global_leaderboard:${userId}:${getLeaderboardTypeIndex("shop_level")}:${safePage}`)
       .setLabel("Shop Level")
+      .setEmoji(getButtonEmoji("level_up"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("shop_level") ? ButtonStyle.Primary : ButtonStyle.Secondary)
   );
 
@@ -617,10 +628,15 @@ function formatRecentUserHandle(interaction, targetUserId) {
   return handle.length > 100 ? `${handle.slice(0, 97)}...` : handle;
 }
 
+function byRecentUserName(interaction) {
+  return (a, b) => compareNames(formatRecentUserOptionLabel(interaction, a), formatRecentUserOptionLabel(interaction, b));
+}
+
 function buildRecentUserOptions(interaction, targetUserIds, { descriptionPrefix = "Pick recent player" } = {}) {
   return targetUserIds
     .filter((id) => id && String(id).length > 0)
     .slice(0, RECENT_SOCIAL_PICKER_LIMIT)
+    .sort(byRecentUserName(interaction))
     .map((id) => ({
       label: formatRecentUserOptionLabel(interaction, id),
       value: String(id),
@@ -692,7 +708,8 @@ function buildRecentPickerPayload(interaction, {
   sourceMessageId,
   page = 0
 }) {
-  const targetIds = getRecentTargetIds(serverId, userId, { limit: RECENT_SOCIAL_PICKER_MAX_RESULTS });
+  const targetIds = getRecentTargetIds(serverId, userId, { limit: RECENT_SOCIAL_PICKER_MAX_RESULTS })
+    .sort(byRecentUserName(interaction));
   const { safePage, totalPages, pageIds } = getRecentPickerPage(targetIds, page);
   const options = buildRecentUserOptions(interaction, pageIds, { descriptionPrefix: `${verb} recent player` });
   const hasOptions = options.length > 0;
@@ -738,7 +755,7 @@ function blessButton(userId) {
 /**
  * Party action buttons (conditional based on party state)
  */
-function partyActionRow(userId, inParty, isPartyLeader, hasActiveSharedOrder = false) {
+function partyActionRow(userId, inParty, isPartyLeader, hasActiveSharedOrder = false, canStartOrder = isPartyLeader) {
   const components = [];
 
   // Tip + Bless buttons (always available from party menu)
@@ -750,8 +767,8 @@ function partyActionRow(userId, inParty, isPartyLeader, hasActiveSharedOrder = f
     blessButton(userId)
   );
   
-  // Shared Order button: leader always sees it, members only if active shared order exists
-  if (isPartyLeader || hasActiveSharedOrder) {
+  // Shared Order button: shown to everyone who can start an order, and to all members while one is active
+  if (canStartOrder || hasActiveSharedOrder) {
     components.push(
       new ButtonBuilder()
         .setCustomId(`noodle-social:action:shared_order:${userId}`)
@@ -783,7 +800,7 @@ function partyActionRow(userId, inParty, isPartyLeader, hasActiveSharedOrder = f
   return new ActionRowBuilder().addComponents(components);
 }
 
-function sharedOrderActionRow(userId, hasActiveOrder, isPartyLeader, canComplete = false) {
+function sharedOrderActionRow(userId, hasActiveOrder, isPartyLeader, canComplete = false, canStartOrder = isPartyLeader) {
   const components = [];
 
   if (hasActiveOrder) {
@@ -819,7 +836,7 @@ function sharedOrderActionRow(userId, hasActiveOrder, isPartyLeader, canComplete
       }
     }
   } else {
-    if (isPartyLeader) {
+    if (canStartOrder) {
       components.push(
         new ButtonBuilder()
           .setCustomId(`noodle-social:action:shared_order_create:${userId}`)
@@ -922,17 +939,43 @@ function hasNonLeaderContributor(contributions, leaderUserId) {
 
 const SHARED_ORDER_NEEDS_CONTRIBUTOR_TEXT = "At least one other party member must contribute before the leader can complete this shared order.";
 
-function buildSharedOrderCard({ recipe, sharedOrder, uiProgress, canComplete }) {
-  const ingredientLines = uiProgress.items.map((item) => {
-    const itemName = content.items[item.ingredientId]?.name || `Item #${item.ingredientId}`;
-    const bar = item.remaining > 0
-      ? `[${item.contributed}/${item.required}]`
-      : `${getIcon("status_complete")} [${item.required}/${item.required}]`;
-    return `${itemName} ${bar}`;
-  }).join("\n");
+function sharedOrderItemName(ingredientId) {
+  return content.items[ingredientId]?.name || `Item #${ingredientId}`;
+}
+
+// Party size caps the usual list; people who contributed and left can make it longer.
+const MAX_LISTED_CONTRIBUTORS = 8;
+
+function formatContributors(entries) {
+  const listed = entries.slice(0, MAX_LISTED_CONTRIBUTORS).map((entry) => `<@${entry.user_id}> **${entry.quantity}**`);
+  const rest = entries.slice(MAX_LISTED_CONTRIBUTORS);
+  if (rest.length) {
+    listed.push(`…and **${rest.length}** more (**${rest.reduce((sum, entry) => sum + entry.quantity, 0)}**)`);
+  }
+  return listed.join(" · ");
+}
+
+// Every party member sees every contribution, also of Fishing ingredients they have not unlocked.
+function buildSharedOrderCard({ recipe, sharedOrder, uiProgress, canComplete, contributions }) {
+  const servings = sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS;
+  const byIngredient = new Map();
+  for (const entry of contributions) {
+    byIngredient.set(entry.ingredient_id, [...(byIngredient.get(entry.ingredient_id) ?? []), entry]);
+  }
+  const visibleIds = new Set(uiProgress.items.map((item) => item.ingredientId));
+  const recipeItems = buildSharedOrderProgress({ recipe, servings, contributions }).items;
+  const ingredientLines = recipeItems
+    .filter((item) => visibleIds.has(item.ingredientId) || byIngredient.has(item.ingredientId))
+    .map((item) => {
+      const bar = item.remaining > 0
+        ? `[${item.contributed}/${item.required}]`
+        : `${getIcon("status_complete")} [${item.required}/${item.required}]`;
+      const contributors = byIngredient.get(item.ingredientId) ?? [];
+      return `${sharedOrderItemName(item.ingredientId)} ${bar}${contributors.length ? `\n-# ${formatContributors(contributors)}` : ""}`;
+    }).join("\n");
   return buildSocialCard({
     title: `${getIcon("serve")} Shared Order • ${recipe.name}`,
-    description: `**Recipe**: ${recipe.name}\n**Servings**: ${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS}`,
+    description: `**Recipe**: ${recipe.name}\n**Servings**: ${servings}`,
     fields: [
       { name: `${getIcon("ingredient_capacity")} Ingredients`, value: ingredientLines || "No ingredients" },
       { name: "Status", value: sharedOrderStatusText({ isComplete: uiProgress.isComplete, canComplete }) }
@@ -1210,7 +1253,7 @@ function convertPayloadToComponentsV2(interaction, payload = {}) {
 }
 
 export function normalizePayloadForReply(interaction, payload = {}) {
-  return convertPayloadToComponentsV2(interaction, payload);
+  return applyMenuPreference(db, interaction, convertPayloadToComponentsV2(interaction, payload));
 }
 
 function catchUpTakeout(player, { userId, serverId, server, now = nowTs() }) {
@@ -1905,7 +1948,7 @@ async function grantBlessingComponent(interaction, targetId, sourceMessageId) {
   const party = getUserActivePartyBridge(serverId, userId);
   const isLeader = party?.leader_user_id === userId;
   const existingOrder = party ? getActiveSharedOrderByParty(db, party.party_id) : null;
-  const partyRow = party ? partyActionRow(userId, true, isLeader, !!existingOrder) : partyCreationRow(userId);
+  const partyRow = party ? partyActionRow(userId, true, isLeader, !!existingOrder, canStartSharedOrder(party, userId)) : partyCreationRow(userId);
   const card = buildSocialCard({
     title: `${getIcon("star")} Blessing Granted!`,
     description: `<@${userId}> blessed <@${targetId}>!\n\n` +
@@ -2230,7 +2273,7 @@ async function handleParty(interaction) {
         response: {
           mainComponents: card,
           notices: [],
-          components: [partyActionRow(userId, true, isLeader, !!existingOrder), socialMainMenuRow(userId, { serverId })]
+          components: [partyActionRow(userId, true, isLeader, !!existingOrder, canStartSharedOrder(currentParty, userId)), socialMainMenuRow(userId, { serverId })]
         }
       };
     }
@@ -2872,7 +2915,7 @@ async function handleComponent(interaction) {
       const party = getUserActivePartyBridge(serverId, userId);
       const isLeader = party?.leader_user_id === userId;
       const existingOrder = party ? getActiveSharedOrderByParty(db, party.party_id) : null;
-      const partyRow = party ? partyActionRow(userId, true, isLeader, !!existingOrder) : partyCreationRow(userId);
+      const partyRow = party ? partyActionRow(userId, true, isLeader, !!existingOrder, canStartSharedOrder(party, userId)) : partyCreationRow(userId);
       const card = buildSocialCard({
         title: `${getIcon("tips")} Tip Sent!`,
         description: `<@${userId}> tipped <@${targetId}> **${amount}c**!`,
@@ -3242,7 +3285,7 @@ async function handleComponent(interaction) {
         });
       }
 
-      if (party.leader_user_id !== userId) {
+      if (!canStartSharedOrder(party, userId)) {
         return componentCommit(interaction, {
           content: `${getIcon("error")} Only the party leader can choose a shared order recipe.`,
           ephemeral: true
@@ -3276,6 +3319,7 @@ async function handleComponent(interaction) {
         new ButtonBuilder()
           .setCustomId(`noodle-social:action:shared_order:${userId}`)
           .setLabel("Back")
+          .setEmoji(getButtonEmoji("back"))
           .setStyle(ButtonStyle.Secondary)
       );
 
@@ -3322,7 +3366,7 @@ async function handleComponent(interaction) {
       if (!party) {
         return componentCommit(interaction, { content: `${getIcon("error")} You're not in a party.`, ephemeral: true });
       }
-      if (party.leader_user_id !== userId) {
+      if (!canStartSharedOrder(party, userId)) {
         return componentCommit(interaction, { content: `${getIcon("error")} Only the party leader can create shared orders.`, ephemeral: true });
       }
       const memberIds = [...new Set((party.members ?? []).map((member) => String(member.user_id)))].sort();
@@ -3333,7 +3377,7 @@ async function handleComponent(interaction) {
           const create = db.transaction(() => {
             const currentParty = getUserActivePartyBridge(serverId, userId);
             const currentIds = [...new Set((currentParty?.members ?? []).map((member) => String(member.user_id)))].sort();
-            if (!currentParty || currentParty.party_id !== party.party_id || currentParty.leader_user_id !== userId
+            if (!currentParty || currentParty.party_id !== party.party_id || !canStartSharedOrder(currentParty, userId)
               || JSON.stringify(currentIds) !== JSON.stringify(memberIds)) {
               throw new Error("Party membership changed during shared order creation.");
             }
@@ -3545,7 +3589,7 @@ async function handleComponent(interaction) {
       return componentCommit(interaction, {
         mainComponents: card,
         notices: [],
-        components: [partyActionRow(userId, true, isLeader, !!existingOrder), socialMainMenuRow(userId, { serverId })]
+        components: [partyActionRow(userId, true, isLeader, !!existingOrder, canStartSharedOrder(party, userId)), socialMainMenuRow(userId, { serverId })]
       });
     }
 
@@ -3715,13 +3759,13 @@ async function handleComponent(interaction) {
           const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
           canComplete = uiProgress.isComplete && hasOtherContributor;
 
-          card = buildSharedOrderCard({ recipe, sharedOrder: existingOrder, uiProgress, canComplete });
+          card = buildSharedOrderCard({ recipe, sharedOrder: existingOrder, uiProgress, canComplete, contributions });
         }
       }
 
       card ??= buildSocialCard({
         title: `${getIcon("serve")} Shared Order`,
-        description: isLeader
+        description: canStartSharedOrder(party, userId)
           ? "No active order. Click **Create Shared Order** to start one."
           : "No active order yet. Ask your party leader to create one!"
       });
@@ -3729,7 +3773,7 @@ async function handleComponent(interaction) {
       return componentCommit(interaction, {
         mainComponents: card,
         notices: [],
-        components: [sharedOrderActionRow(userId, hasActiveOrder, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
+        components: [sharedOrderActionRow(userId, hasActiveOrder, isLeader, canComplete, canStartSharedOrder(party, userId)), socialMainMenuRow(userId, { serverId })]
       });
     }
 
@@ -3776,7 +3820,7 @@ async function handleComponent(interaction) {
       const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
       const canComplete = uiProgress.isComplete && hasOtherContributor;
 
-      const card = buildSharedOrderCard({ recipe, sharedOrder, uiProgress, canComplete });
+      const card = buildSharedOrderCard({ recipe, sharedOrder, uiProgress, canComplete, contributions });
       const targetMessageId = interaction.message?.id ?? null;
 
       return componentCommit(interaction, {
@@ -3796,7 +3840,7 @@ async function handleComponent(interaction) {
         });
       }
 
-      if (party.leader_user_id !== userId) {
+      if (!canStartSharedOrder(party, userId)) {
         return componentCommit(interaction, {
           content: `${getIcon("error")} Only the party leader can create shared orders.`,
           ephemeral: true
@@ -3816,9 +3860,13 @@ async function handleComponent(interaction) {
 
       const recipes = Object.entries(content.recipes)
         .filter(([id]) => commonRecipeIds.has(id))
-        .slice(0, 25); // Discord limit
+        .sort(([, a], [, b]) => compareNames(a.name, b.name));
+      const pageSize = 25; // Discord limit
+      const totalPages = Math.max(1, Math.ceil(recipes.length / pageSize));
+      const page = Math.min(Math.max(Math.floor(Number(parts[4]) || 0), 0), totalPages - 1);
       const viewer = recipes.length ? await prepareSocialProfile(serverId, userId) : null;
       const recipeOptions = recipes
+        .slice(page * pageSize, (page + 1) * pageSize)
         .map(([id, recipe]) => ({
           label: recipe.name.length > 100 ? recipe.name.slice(0, 97) + "..." : recipe.name,
           value: id,
@@ -3841,18 +3889,32 @@ async function handleComponent(interaction) {
         new ButtonBuilder()
           .setCustomId(`noodle-social:action:shared_order:${userId}`)
           .setLabel("Back")
+          .setEmoji(getButtonEmoji("back"))
           .setStyle(ButtonStyle.Secondary)
       );
 
+      const pageButton = (label, icon, target) => new ButtonBuilder()
+        .setCustomId(`noodle-social:action:shared_order_create:${userId}:${target}`)
+        .setLabel(label)
+        .setEmoji(getButtonEmoji(icon))
+        .setStyle(ButtonStyle.Secondary);
+      const pageRow = totalPages > 1
+        ? new ActionRowBuilder().addComponents(
+            pageButton("Prev", "back", (page - 1 + totalPages) % totalPages),
+            pageButton("Next", "next", (page + 1) % totalPages)
+          )
+        : null;
+
       const createCard = buildSocialCard({
         title: `${getIcon("serve")} Create Shared Order`,
-        description: "Step 1: Pick a recipe that your party members know."
+        description: "Step 1: Pick a recipe that your party members know.",
+        footer: totalPages > 1 ? `Page ${page + 1}/${totalPages}` : ""
       });
 
       return componentCommit(interaction, {
         mainComponents: createCard,
         notices: [],
-        components: [new ActionRowBuilder().addComponents(menu), backRow]
+        components: [new ActionRowBuilder().addComponents(menu), ...(pageRow ? [pageRow] : []), backRow]
       });
     }
 
@@ -3983,6 +4045,7 @@ async function handleComponent(interaction) {
 
       const ingredientOptions = progress.items
         .filter((i) => i.remaining > 0)
+        .sort((a, b) => compareNames(sharedOrderItemName(a.ingredientId), sharedOrderItemName(b.ingredientId)))
         .slice(0, 25)
         .map((i) => {
           const name = content.items?.[i.ingredientId]?.name ?? i.ingredientId;
@@ -4300,6 +4363,7 @@ async function handleComponent(interaction) {
             new ButtonBuilder()
               .setCustomId(`noodle-social:action:shared_order_abort_cancel:${userId}`)
               .setLabel("Keep Order")
+              .setEmoji(getButtonEmoji("status_complete"))
               .setStyle(ButtonStyle.Secondary)
           )
         ]
@@ -4484,7 +4548,7 @@ async function handleComponent(interaction) {
         const commitPayload = {
           mainComponents: card,
           notices: [],
-          components: [partyActionRow(userId, true, isLeader, !!existingOrder), socialMainMenuRow(userId, { serverId })]
+          components: [partyActionRow(userId, true, isLeader, !!existingOrder, canStartSharedOrder(party, userId)), socialMainMenuRow(userId, { serverId })]
         };
 
         if (targetMessageId) {
@@ -4521,7 +4585,7 @@ async function handleComponent(interaction) {
       return componentCommit(interaction, {
         mainComponents: cancelCard,
         notices: [],
-        components: [partyActionRow(userId, true, isLeader, !!existingOrder), socialMainMenuRow(userId, { serverId })]
+        components: [partyActionRow(userId, true, isLeader, !!existingOrder, canStartSharedOrder(party, userId)), socialMainMenuRow(userId, { serverId })]
       });
     }
 
@@ -4663,7 +4727,7 @@ async function handleComponent(interaction) {
       return componentCommit(interaction, {
         mainComponents: keepCard,
         notices: [],
-        components: [sharedOrderActionRow(userId, !!existingOrder, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
+        components: [sharedOrderActionRow(userId, !!existingOrder, isLeader, canComplete, canStartSharedOrder(party, userId)), socialMainMenuRow(userId, { serverId })]
       });
     }
 

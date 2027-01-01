@@ -804,7 +804,7 @@ The reminder buttons were listed twice with different icons. The rows naming bot
 - Current themes: Moonlit Night Market, Forager’s Moon, Community Cook-Off, Golden Ladle Rush, Garden Bloom Festival, Brothmaker’s Weekend, Shared Table Relay, Dockside Derby.
 - Scoring: only successful committed actions; stable action/id dedupe; 5/15/30 point framework; 15/30 are progress notices unless per-event approval says otherwise.
 - Participation: five qualifying actions; 750 coins + 1,500 SXP + small themed bundle.
-- Rank 1: 5,000 coins + 7,500 SXP + 500 REP + the event's own badge, in every Special. A winner who already owns that badge receives a recipe clue instead (maintainer decision 2026-12-31).
+- Rank 1: 5,000 coins + 7,500 SXP + 500 REP + the event's own badge + the same bundle as rank 2, in every Special. A winner who already owns that badge receives a recipe clue instead of the badge (maintainer decisions 2026-12-31 and 2027-01-01).
 - Rank 2: 3,000 coins + 5,000 SXP + 300 REP + bundle.
 - Rank 3: 1,500 coins + 2,500 SXP + 100 REP + bundle.
 - Rank 4: 1,500 coins + 1,500 SXP + 75 REP + bundle.
@@ -1322,13 +1322,13 @@ Exit: `npm run review:all` passes on the committed branch.
 
 Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke checks, and rendered-copy review; 2F is consolidated into 1E, and 2E cannot start until its activation table is approved.
 
-- [ ] 2A settings and shared row policy completed and verified.
-- [~] 2B official counts and widget completed and verified. The preview was approved on 2027-01-01. Open: the check of the live address after the deploy.
-- [ ] 2C menus and order controls completed and verified.
+- [~] 2A settings and shared row policy completed and verified. Open: approval of the new settings wording (2A).
+- [x] 2B official counts and widget completed and verified. Live on 2027-01-01: the public address returns current counts and the widget works on the website.
+- [~] 2C menus and order controls completed and verified. Implemented 2027-01-01; open: approval of the new labels listed under 2C, and a live check.
 - [x] 2D giveaways completed and verified.
 - [ ] 2E Specials completed and verified under its activation gates.
 - [x] 2G runtime health and counting completed and verified.
-- [ ] 2H Courier completed and verified.
+- [~] 2H Courier completed and verified. Implemented 2027-01-01; open: approval of the two labels listed under 2H, and a live check.
 - [x] 2I Clear Menu completed and verified.
 - [x] 2J native social containers completed and verified.
 - [ ] Focused tests, routing/fallback checks and rendered-copy review recorded for each active slice; 2F is covered by 1E.
@@ -1344,6 +1344,21 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
 - `noodle.js`, `noodleSocial.js`, `noodleStaff.js`, `noodleUpgrades.js`, `noodleQuests.js` and `noodleDecor.js` normalize payloads separately; call the same filter from each.
 - Do the §4 emoji audit in the same sweep.
 - Verify full and essential-only payloads on Components V2. Complete decision 3's safety check before removing any V1 code.
+- Implemented 2027-01-01 on `feature/release-d`:
+  - A button is additional only when its custom ID is on the list in `src/ui/menuPreference.js` and it carries the name of the menu it opens. The same link labelled Back, Cancel or Counter stays. Menus without a slash command stay too: News, About, Customize, Collections, Badges, Store. So do the tutorial and recovery mode.
+  - The filter runs in `commit`/`componentCommit` of `noodle.js` and in the payload normalizer of `noodleSocial.js`. The staff, upgrades and quest commands have no additional buttons; their only navigation is Back.
+  - A player sees the party setting only while leading a party. Members with permission can start an order; cancelling, refreshing and completing it stay with the leader.
+  - The House reminder runs every five minutes, handles each expiry once, ignores expiries older than six hours and uses the same inactivity limit as the daily reminder.
+  - V1 code is not removed, so decision 3's safety check is not needed yet.
+  - Icons: `Claim Gift` (daily_reward), `Serve Ready` (serve), the tutorial's next step (next) and `Settings` (customize) were not in the §4 table. Documented no-icon buttons: support and vote links, Open Channel, Buy Needed, the three quest tabs and the shared-order quantities.
+  - Wording to approve:
+    - [ ] Button `Settings`, title `Player Settings`, buttons `Turn On` and `Turn Off`, states `On` and `Off`
+    - [ ] Hide additional buttons: `Hides shortcuts to other menus. Buttons a menu needs always stay.`
+    - [ ] Daily reminders: `Sends you a DM when your daily reward is ready.`
+    - [ ] 24/7 House reminder: `Sends you a DM when your 24/7 House time from voting ends.`
+    - [ ] Party shared orders: `Lets members of {party_name} start shared orders.`
+    - [ ] Customize page: `Choose your reminders and menu buttons in Settings.` Help page: `Settings button — Choose your reminders and menu buttons.`
+    - [ ] Old button: `That setting isn’t available anymore. Open Player Settings again.`
 
 #### 2B Official counts/widget
 
@@ -1412,6 +1427,18 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
 - Use one order-acceptance picker. `/noodle accept` without an order and older messages still open `buildAcceptPickerPayload`; send them to `buildAcceptPickerScenePayload` and remove the older builder once it has no callers. Sort that picker by recipe name, then short ID, across all pages.
 - Add page-scoped Select All to it: select actionable orders on the current page, up to the player's free accept slots, then accept them together with the existing validation. A page shows seven orders and the default limit is five, so Select All often cannot take the whole page.
 - In normal cooking flow, make Serve green/success whenever an accepted order has a cooked bowl ready to serve; otherwise retain the existing not-ready style.
+
+Implementation notes (2027-01-01):
+
+- **Accept picker:** the older picker and its draft cache are removed. Its buttons and drop-down on messages that are still open lead to the new picker.
+- **Select All** adds the current page to the selection, up to the free slots; the player then presses Accept Selected.
+- **Forage and Fishing** reuse the market's Shopping List calculation and wording and list only what that menu can supply. The list also follows a successful forage or catch. It is left out when something else is still missing but not here, and during the tutorial.
+- **Broths** are pages in Recipes between the recipes and the clues. They cover the broths used by the player's recipes, with quantities from the Kitchen recipes.
+- **Ordering:** one comparison in `src/util/compareNames.js`. Changed: Kitchen, specializations, staff, upgrades, recent players, shared-order recipes and ingredients, cancel and serve drop-downs, and the accept and cancel lists. Serving sizes stay in numeric order. The serve list keeps ready orders first, because a long list is cut off at the component limit, and is alphabetical within that.
+- **Shared-order recipes** now have pages. The list was cut at 25 recipes, and 40 exist.
+- **Shared-order contributors** appear under each ingredient as mentions. The card is only ever sent as an edit, which does not ping. At most eight are listed per ingredient, followed by the number and total of the rest. Contributions of Fishing ingredients are shown to everyone; the rules for completing an order are unchanged.
+- **Serve** ignores expired orders. On the cook result it turns green as soon as one order can be served, no longer only when all can.
+- New labels to approve: `Select All`, `Broths`, `**Broths ({count})**`, and `…and **{count}** more (**{quantity}**)` for contributors.
 
 #### 2D Giveaways
 
@@ -1482,6 +1509,11 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
 - Ensure each bowl/order pair is processed at most once; leave unmatched bowls untouched. Run the action as one transaction under Contract 8, so a failure changes nothing.
 - The 500-order top level is reachable but needs a heavily upgraded shop: bowl storage tops out at 710 and the board at 500 orders.
 - Test hiring, capacity/cost scaling, level-1 unlock and placement, multiple matches, unmatched bowls, stale orders, retries, and parity with manual rewards/quest progress.
+- Implementation notes (2027-01-01):
+  - Courier is a second caller of the `serve` branch in `noodle.js`; `/accept` and Courier share `acceptBoardOrder`. Ordering, limits and copy are in `src/game/courier.js`.
+  - Training Manuals do not raise the batch size.
+  - Measured with real upgrades: 500 orders in 113–157 ms, so the action stays one transaction.
+  - New labels to approve: staff picker `+50 orders per trip`, staff overview `serves up to {n} orders per trip`.
 
 #### 2I Clear the daily order board menu — added 2026-12-31
 
@@ -1516,9 +1548,9 @@ Exit: every item belonging to the release is covered and passing, with exact com
 
 - [ ] Manual/auto-harvest daily quest parity and dedupe; assignment-based quest compensation completion, season-boundary preservation and exactly-once claims; update-gift snapshot and claim race; settings, independent reminder toggles/expiry, shared-order, rescue, sell and blessing tests.
 - [ ] Bot-wide command-window error audit and affected-path regressions; active-blessing and cooldown errors preserve feedback, controls and unchanged quest/achievement state.
-- [ ] Alphabetical picker-order tests and current-page Select All acceptance/capacity/page-boundary tests.
-- [ ] Shared-order contributor/ingredient/quantity rendering, refresh parity, Fishing-locked viewer display, unchanged permissions and Discord payload limits.
-- [ ] Noodle Courier hire/level gating, placement, acceptance/capacity parity including full and reopened slots, matched/unmatched inventory, serve-reward and response parity, discoveries/unlocks, level-ups, quest credit, retry/idempotency, whole-action rollback, and green-button matching-state tests; normal Serve green-state tests for ready/not-ready cooking states.
+- [x] Alphabetical picker-order tests and current-page Select All acceptance/capacity/page-boundary tests (`test/menu-pickers.test.js`).
+- [x] (`test/menu-pickers.test.js`) Shared-order contributor/ingredient/quantity rendering, refresh parity, Fishing-locked viewer display, unchanged permissions and Discord payload limits.
+- [x] (`test/courier.test.js`, `test/menu-pickers.test.js`) Noodle Courier hire/level gating, placement, acceptance/capacity parity including full and reopened slots, matched/unmatched inventory, serve-reward and response parity, discoveries/unlocks, level-ups, quest credit, retry/idempotency, whole-action rollback, and green-button matching-state tests; normal Serve green-state tests for ready/not-ready cooking states.
 - [ ] Event overlay/season preservation, eligible-config parity and provenance, approved leaderboard tie cases, permanent-unlock upgrade guards including stale interactions, Fishing trial recipe lock and reward substitution, Starfall Grove exclusive grant and normal-discovery exclusions, partial-capacity claims/retries, banners, indicators, and end conversion tests.
 - [x] Daily order menu clearing, and unchanged social card payloads after the container change.
 - [x] Giveaway thread reuse, reminder once, and ephemeral VALOR command initial-defer/response tests.
@@ -1576,6 +1608,54 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] First place also receives the second-place bundle in every Special, and two more #275 findings are fixed
+  - Date: 2027-01-01
+  - File(s): `content/specials.json`, `src/commands/noodle.js`, `test/specials.test.js`, `test/specials-integration.test.js`, `test/courier.test.js`, `test/menu-pickers.test.js`, this plan
+  - Change: First place keeps its own coins, SXP, REP and badge, and adds the items and recipes of second place. Shopping lists leave out accepted orders that have run out. Courier also delivers an older accepted order that was saved without its details.
+  - Behavior impact: Applies to Moonlit Night Market only if this is live before its first point, because an event's rewards are fixed then (2027-01-02 08:00 UTC at the earliest).
+  - Risk and mitigation: Claims and pantry limits work as for the other ranks; items that do not fit stay claimable.
+  - Verification: New and extended tests fail against the previous source. The full suite result is recorded in #275.
+
+- [x] Fixed the findings from the #275 review
+  - Date: 2027-01-01
+  - File(s): `src/jobs/houseVoteReminders.js`, `src/game/playerSettings.js`, `src/commands/noodle.js`, `test/house-vote-reminders-per-server.test.js`, `test/house-vote-reminders.test.js`, `test/courier.test.js`, this plan
+  - Change: The 24/7 House reminder uses the profile whose time ended, instead of the player's most recently active one. Turning that reminder on no longer sends one for time that ended while it was off. Courier delivers an older accepted order without a board position only once.
+  - Behavior impact: None for players, because release D is not live yet. The profile fix matters only with `NOODLE_GLOBAL_PLAYER_DATA=0`.
+  - Risk and mitigation: Each profile's expiry is still saved before its DM is sent.
+  - Verification: The three new tests fail against the previous source. The full suite result is recorded in #275.
+
+- [x] Added Noodle Courier (2H) and fixed three display problems found while testing it
+  - Date: 2027-01-01
+  - File(s): `content/staff.json`, `src/game/courier.js`, `src/game/social.js`, `src/commands/noodle.js`, `src/commands/noodleStaff.js`, `src/commands/noodleUpgrades.js`, `src/ui/componentsV2.js`, `src/ui/sceneRoutingV2.js`, `test/courier.test.js`, `test/menu-pickers.test.js`, `test/profile-persistent-notice-v2-merge.test.js`, this plan
+  - Change: Courier accepts and serves matching orders in one action, up to 50 per level. Also fixed: a plain text reply lost its text and showed "Status unavailable." when a notice card was waiting; the "Menu owner" footer was added to a contributor line in the middle of a shared order; contributions saved in the same millisecond had no fixed order.
+  - Behavior impact: Courier uses the code of a manual accept and serve, so rewards, quests and limits are the same. Private messages such as "not enough coins" stay readable together with a notice card.
+  - Risk and mitigation: Everything is saved in one transaction with one ledger row; a failure saves nothing and a repeated click returns the first result. The menu footer now joins small text only when that is the last line of the menu text, and otherwise gets its own line.
+  - Verification: Ten Courier tests, including an identical saved profile compared with serving by hand, and regression tests for the three fixes. Full suite 936 of 936 and lint passed on 2027-01-01. Not checked in live Discord.
+
+- [x] Improved the order, recipe, gathering and shared-order menus (2C)
+  - Date: 2027-01-01
+  - File(s): `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `src/commands/noodleStaff.js`, `src/commands/noodleUpgrades.js`, `src/ui/acceptFlowV2.js`, `src/ui/sceneRoutingV2.js`, `src/util/compareNames.js`, `test/menu-pickers.test.js`, `test/scene-render-snapshots-v2.test.js`, `test/takeout.test.js`, this plan
+  - Change: One accept picker with Select All, needed ingredients in Forage and Fishing, a Broths section in Recipes, contributor details on shared orders, pickers sorted by name, and a green Serve button whenever an order can be served.
+  - Behavior impact: Display and selection only. Accepting, cooking, serving, contributing and rewards follow the same code as before.
+  - Risk and mitigation: Controls of the removed picker on old messages open the new one. Short IDs of accepted orders are still checked against the current board when accepting.
+  - Verification: Nine tests cover each menu, page limits, capacity, former contributors and large shared orders. Full suite 925 of 925 and lint passed on 2027-01-01. Not checked in live Discord.
+
+- [x] Added Player Settings, the 24/7 House reminder and the approved button icons (2A)
+  - Date: 2027-01-01
+  - File(s): `src/game/playerSettings.js`, `src/ui/settingsV2.js`, `src/ui/menuPreference.js`, `src/infra/menuPreference.js`, `src/ui/sceneButton.js`, `src/jobs/houseVoteReminders.js`, `src/jobs/dailyRewardReminders.js`, `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `src/game/social.js`, `src/db/schema.sql`, `src/db/migrations.js`, `src/index.js`, `src/ui/*V2.js`, `test/player-settings.test.js`, `test/house-vote-reminders.test.js`, `test/db-migrations.test.js`, `docs/ENVIRONMENT.md`, this plan
+  - Change: Customize has a Settings page for additional buttons, both reminders and, for party leaders, shared orders started by members. Every button of the §4 audit has its icon. The accept, cook, serve and cancel screens share one button builder.
+  - Behavior impact: All defaults keep today's behavior, except that players with vote-based House time now get one DM when it ends.
+  - Risk and mitigation: One new column, `guild_parties.members_can_start_orders`, default off. Permission is checked again inside the saving transaction. If hiding would leave no usable button, the menu is sent unchanged.
+  - Verification: The new tests open 28 menus with the setting off and on and compare every button. The full suite result is recorded in the release D pull request.
+
+- [x] Deployed release C
+  - Date: 2027-01-01
+  - File(s): this plan
+  - Change: #274 was merged as `71cf3dc` and deployed. The maintainer confirmed the counting rules were posted and pinned, and the website widget works. Checked from outside: the public stats address returns counts, and the Discord, Stripe and vote addresses answer and refuse unsigned requests.
+  - Behavior impact: None beyond release C.
+  - Risk and mitigation: The winner thread and the Sunday reminder are still unconfirmed until they next occur.
+  - Verification: See Change.
 
 - [x] Fixed four more findings from the #274 review
   - Date: 2027-01-01
