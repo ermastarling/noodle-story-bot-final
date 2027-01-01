@@ -220,6 +220,10 @@ test("the Courier leaves the same profile as accepting and serving by hand", asy
 });
 
 async function firstBoardOrder(userId, recipeId) {
+  return (await boardOrders(userId)).find((order) => order.recipe_id === recipeId).order_id;
+}
+
+async function boardOrders(userId) {
   const { generateOrderPageForPlayer } = await load("src/game/orders.js");
   const { getServer } = await load("src/db/index.js");
   const { buildSettingsMap } = await load("src/settings/resolve.js");
@@ -229,7 +233,7 @@ async function firstBoardOrder(userId, recipeId) {
   return generateOrderPageForPlayer({
     playerState: player, settings: buildSettingsMap(loadSettingsCatalog(), server.settings), content, activeSeason: server.season,
     serverId: GUILD, userId, activeEventId: server.active_event_id ?? null, pageSize: player.orders_total_count
-  }).orders.find((order) => order.recipe_id === recipeId).order_id;
+  }).orders;
 }
 
 test("one use serves at most 50 per level, reuses freed slots and leaves other bowls alone", async () => {
@@ -271,6 +275,22 @@ test("with full slots it still serves accepted orders, and says so when none can
   // The slot that this serve freed is used for the board.
   assert.ok(saved(userId).lifetime.orders_served > 1);
   assert.deepEqual(acceptedIds(userId).sort(), ["full-1", "full-2", "full-3", "full-4"]);
+});
+
+test("an accepted order without a board position is not delivered again from the board", async () => {
+  const userId = addPlayer();
+  await board(userId);
+  const orderId = await firstBoardOrder(userId, "classic_soy_ramen");
+  change(userId, (player) => {
+    const entry = acceptedOrder("classic_soy_ramen", 1000);
+    delete entry.order.order_index;
+    player.orders.accepted = { [orderId]: { ...entry, order: { ...entry.order, order_id: orderId } } };
+    player.inv_bowls = bowl("classic_soy_ramen", 1000);
+  });
+  const matching = (await boardOrders(userId)).filter((order) => order.recipe_id === "classic_soy_ramen").map((order) => order.order_id);
+  assert.ok(matching.includes(orderId) && matching.length < 50, "the fixture must reproduce the double listing");
+  await deliver(userId);
+  assert.equal(saved(userId).lifetime.orders_served, matching.length);
 });
 
 test("nothing to deliver, an unhired Courier and an open Takeout shift change nothing", async () => {
