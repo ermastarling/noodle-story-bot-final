@@ -67,7 +67,7 @@ The `v0-7-1` post announces Specials, Courier, counting and settings. Schedule i
 4. [x] **Clear Menu:** always allowed and does not use the daily change. Button and message copy approved (§3).
 5. [x] **Specials ranking:** one global ranking per event. The community goal stays per server, as its approved copy says "Your server".
 6. [x] **Partial harvests:** a plot counts once for harvest quests. Implemented in 1F: it counts on the harvest that empties it.
-7. [~] **Uncovered reward ingredients:** add recipes. The recipes themselves still need to be drafted and approved. Moonlit is not one of the five affected Specials, so this does not block January 2; Forager's Moon needs it by January 9.
+7. [~] **Uncovered reward ingredients:** add recipes. Checked 2027-01-01: nearly all already have a year-round recipe, so the bundles can grant that one: `braised_tofu_miso` (Dew Greens), `hearty_noodle_stew` (Root Vegetables), `moonlit_miso` (Hand-Pulled Noodles), `charred_pork_noodles` (Roasted Pork), `grilled_chicken_ramen` (Grilled Chicken), `ginger_soft_noodles` (Sesame Oil), `shrimp_miso_udon` (Shrimp, needs Fishing). Only Brothmaker's `broth_seabass_butter` and `broth_oyster_shio` are used by Fishing recipes alone and still need a decision. Earlier note: the recipes themselves still need to be drafted and approved. Moonlit is not one of the five affected Specials, so this does not block January 2; Forager's Moon needs it by January 9.
 8. [x] **Rescue and Simple Broth:** revised by the maintainer on 2026-12-31: players always have Simple Broth during rescue, and it is not available outside rescue. This replaces the 24-hour rescue cooldown and the separate wording for players who already knew the recipe; every rescued player now sees the approved prompt. Implemented in 1F. Fail-streak relief stays silent, as before.
 
 ## 1. Confirmed Decisions
@@ -1474,6 +1474,14 @@ Implementation notes (2027-01-01):
     - [x] No event stock: `You don't have any event ingredients yet. Buy one from the market, cook with it, then serve the bowl to score.`
     - [x] Badge names: `{event name} Emblem`
 - **2E-2:** the other Specials by their approved dates: Forager's Moon January 9, Community Cook-Off January 16, Golden Ladle Rush January 23, Garden Bloom Festival January 30, Brothmaker's Weekend February 6 (adds batch IDs), Shared Table Relay February 13, Dockside Derby February 20. If one is not ready, keep that occurrence disabled; do not substitute another event.
+  - [~] **Forager's Moon** implemented 2027-01-01 on `feature/specials-foragers-moon`. Open: the approvals below, deployment before 2027-01-09 08:00 UTC, and a live check at the start.
+    - One point for each `/noodle forage` that brings an eligible ingredient into the pantry, saved with the forage's ledger row. A full pantry, the cooldown and repeated clicks earn nothing.
+    - Players can only forage ingredients that their recipes use. The approved rotation for January 9 (`black_garlic`, `carrots`, `citrus_peels`, `citrus_slices`, `dew_greens`) has none that a new player can forage, and the one for March 6 includes `night_spices`, which only an out-of-season recipe uses. Content validation now rejects both.
+    - `starfall_grove_noodles` has `event_reward_only` in `content/bundle.v1.json`. Discovery, clues, scrolls, collections and the developer unlock leave it out. It is granted when Star Anise is delivered, also to players who already know another Star Anise recipe.
+    - [ ] Approve the eligible ingredients. January 9: Scallions (instead of Citrus Peels), Carrots, Citrus Slices, Dew Greens, Black Garlic. March 6: Scallions (instead of Night Spices), Forest Mushrooms, Petal Garnish, Ember Peppers, Night Herbs.
+    - [ ] Approve the bundles, ten of each. Participation and ranks 6–10: Night Herbs and Star Anise, so everyone with five finds can earn Starfall Grove Noodles. Ranks 2–5: Black Garlic, Dew Greens, Ember Peppers and Petal Garnish.
+    - [ ] Approve Braised Tofu Miso as the recipe for Dew Greens.
+    - [ ] Approve wording: `One point each time you forage and find an eligible ingredient.`; `You can forage: {items}`; `Learn recipes that use the other eligible ingredients to forage them too.`
 - Award points from the same committed producers that 1B uses for quest credit, inside the same transaction and ledger row. A replayed action then cannot score twice, and no separate per-point dedupe store is needed. Confirm each producer has a ledger row before relying on it.
 - Rank globally (decision 5). Draft the missing recipes for approval (decision 7) before each affected Special.
 - Preserve seasonal IDs/effects/recipes; resolve Specials separately.
@@ -1608,6 +1616,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] Built the Forager's Moon Special (2E-2)
+  - Date: 2027-01-01
+  - File(s): `content/bundle.v1.json`, `content/specials.json`, `src/game/specials.js`, `src/game/specialsLedger.js`, `src/game/discovery.js`, `src/game/collections.js`, `src/ui/specialsView.js`, `src/ui/componentsV2.js`, `src/commands/noodle.js`, `test/specials.test.js`, `test/specials-foragers.test.js`, this plan
+  - Change: Foraging an eligible ingredient scores during the event. Added Starfall Grove Noodles as an event-exclusive recipe, a Forage button and help text on the event page, and the event mark in the forage menu. Event names with a curly apostrophe now show their own banner.
+  - Behavior impact: Nothing changes before January 9. Moonlit Night Market scores as before.
+  - Risk and mitigation: An unearned exclusive recipe does not count in the recipe total or in collections, so no player's progress goes backwards. `NOODLE_SPECIALS_ENABLED=0` still turns all Specials off.
+  - Verification: Tests run the January 9 schedule from the first forage to cooking the recipe after the event. Full suite 947 of 947 and lint passed on 2027-01-01. Not checked in live Discord.
 
 - [x] Added Noodle Courier (2H) and fixed three display problems found while testing it
   - Date: 2027-01-01
