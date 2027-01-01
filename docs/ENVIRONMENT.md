@@ -39,6 +39,7 @@ For variables that accept file paths, absolute paths are honored, and relative p
 - `NOODLE_OFFICIAL_COUNTING_COPY_APPROVED` - set `1` only after the user has reviewed and approved counting reset and milestone-reward wording; default disabled
 - `NOODLE_OFFICIAL_COUNTING_REWARDS_ENABLED` - set `1` to grant counting milestone rewards; default disabled, and still requires counting copy approval
 - `NOODLE_OFFICIAL_COUNTING_CHANNEL_ID` - normal official counting channel ID; ignored while feature canary routing is enabled
+- `NOODLE_OFFICIAL_COUNTING_OVERVIEW_ENABLED` - once counting is ready, the bot posts and pins the counting rules one time in the counting channel (default enabled); set `0` to stop posting and retrying. The bot needs View Channel, Send Messages and Pin Messages there; Manage Messages alone no longer allows pinning. Private canaries have their own post and do not use up the production one
 - `NOODLE_OFFICIAL_ENABLE_MESSAGE_CONTENT_INTENT` - set `1` only when the Discord application's privileged message-content intent is enabled; required for counting
 - Counting reward values are editable and approved in `content/counting.rewards.json`; feature and release gates still apply before enabling rewards.
 - `NOODLE_WORK_PING_ENABLED` - set `1` to enable work pings at 00:00, 02:00, 04:00, 06:00, 08:00, 10:00, 12:00, 14:00, 16:00, 18:00, 20:00, and 22:00 UTC; no startup ping is sent

@@ -71,6 +71,7 @@ import {
 import { withLock } from "../infra/locks.js";
 import { sendPrivateInteractionPayload, sendSlashInteractionPayload } from "../infra/slashInteractionResponse.js";
 import { markPublicResponseResolved } from "../infra/interactionErrorResponse.js";
+import { formatUptime, getHealthSnapshot } from "../infra/healthSnapshot.js";
 import { mutatePlayerWithLock } from "../infra/playerMutation.js";
 import { emitTelemetry } from "../infra/telemetry.js";
 import { makeIdempotencyKey, getIdempotentResult, putIdempotentResult } from "../infra/idempotency.js";
@@ -7824,9 +7825,7 @@ const buildDevStatusEmbed = () => {
   const shardThresholdText = Number.isFinite(shardThreshold) && shardThreshold > 0
     ? shardThreshold.toLocaleString()
     : "2,500";
-  const mem = process.memoryUsage();
-  const rssMb = (mem.rss / (1024 * 1024)).toFixed(1);
-  const heapMb = (mem.heapUsed / (1024 * 1024)).toFixed(1);
+  const health = getHealthSnapshot({ db, client: interaction.client });
   let activeUsers = "unknown";
   if (db) {
     try {
@@ -7864,7 +7863,10 @@ const buildDevStatusEmbed = () => {
     `${getIcon("cart")} Market last rolled: ${marketStr}`,
     `${getIcon("group")} Guilds: ${guildCount}`,
     `${getIcon("profile")} Global active users (${activeWindowHours}h): ${activeUsers}`,
-    `${getIcon("stats")} Memory: ${rssMb} MB RSS / ${heapMb} MB heap`,
+    `${getIcon("stats")} Memory: ${health.rssMb} MB RSS / ${health.heapMb} MB heap`,
+    `${getIcon("stats")} Uptime: ${formatUptime(health.uptimeSeconds)}`,
+    `${getIcon("stats")} Database: ${health.databaseMs == null ? "not responding" : `answered in ${health.databaseMs} ms`}`,
+    `${getIcon("stats")} Gateway: ${health.gatewayReady ? "ready" : "not ready"}${health.gatewayPingMs == null ? "" : `, ${health.gatewayPingMs} ms ping`}`,
     `${getIcon("leaderboard")} Shard: ${shardText}`,
     `${getIcon("leaderboard")} Recommended shards: ${recommendedShardText} (threshold ${shardThresholdText}/shard)`,
     `${getIcon("refresh")} Last backup: ${lastBackup}`

@@ -135,6 +135,8 @@ console.log(`[startup] Node.js ${process.version}`);
     isClientTokenUnavailableError
   } = await import("./ui/componentsV2.js");
   const { buildCountingNoticePayload } = await import("./ui/countingNotices.js");
+  const { deliverCountingOverview } = await import("./jobs/countingOverview.js");
+  const { getHealthSnapshot } = await import("./infra/healthSnapshot.js");
   const { noodleCommand } = await import("./commands/noodle.js");
   const { noodleDevCommand } = await import("./commands/noodleDev.js");
   const { noodleSocialCommand } = await import("./commands/noodleSocial.js");
@@ -3615,6 +3617,11 @@ console.log(`[startup] Node.js ${process.version}`);
     console.log(`✅ Logged in as ${c.user.tag}`);
     logRankTopEnvDiagnostics({ clientUserId: c.user?.id || "" });
     await deliverPendingCountingMilestoneNotices();
+    void runWithTelemetry("counting_overview", "startup", () => deliverCountingOverview({
+      db, client: c, settings: officialCountingSettings
+    })).catch((error) => {
+      console.error("Counting overview failed:", error?.stack ?? error);
+    });
 
     await applyStartupAvatarIfConfigured(c.user);
 
@@ -3695,6 +3702,7 @@ console.log(`[startup] Node.js ${process.version}`);
       console.error(`Bot health reports are enabled but the alert channel is invalid (${telemetryRoute.reason}); reports will not start.`);
     } else if (telemetryReportsEnabled) {
       startV2TelemetryAlertScheduler({
+        getHealth: () => getHealthSnapshot({ db, client: c }),
         sendAlert: (alert) => sendDevAlert({ ...alert, targetChannelId: telemetryRoute.channelId })
       });
     }
@@ -3930,7 +3938,7 @@ console.log(`[startup] Node.js ${process.version}`);
         // Buttons that update message immediately without database operations
         const skipDeferButtons = cid?.includes("action:shared_order_confirm_complete");
         
-        if (!willShowModal && !skipDeferButtons && !isNoodleStaff) {
+        if (!willShowModal && !skipDeferButtons) {
           const deferStart = performance.now();
           const acknowledged = await deferComponentUpdateOrRespond(interaction, { isMissingAccessError, sendMissingAccessDm });
           deferMs = performance.now() - deferStart;

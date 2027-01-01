@@ -54,7 +54,7 @@ Order
 2. [x] Game update — `/noodle-dev admin game_update_preview update_id:v0-6-0-first-update` (from `content/game-updates.md`) renders correctly (banner, bullets, length).
 3. [x] Season notice preview renders (dates, bonuses, recipes).
 4. [x] Giveaway preview — shows "Private preview only"; entries/rewards are disabled.
-5. [ ] Counting — requires Message Content intent enabled in the Developer Portal, `NOODLE_OFFICIAL_ENABLE_MESSAGE_CONTENT_INTENT=1`, bot can read/manage messages in the channel. Valid count, repeat-user, and wrong-number reset behave; reaction emojis display; milestone reward grants once per time it is reached, also after a reset, and is confirmed.
+5. [ ] Counting — requires Message Content intent enabled in the Developer Portal, `NOODLE_OFFICIAL_ENABLE_MESSAGE_CONTENT_INTENT=1`, bot can read/manage messages and has Pin Messages in the channel (for the one-time rules post). Valid count, repeat-user, and wrong-number reset behave; reaction emojis display; milestone reward grants once per time it is reached, also after a reset, and is confirmed.
 6. [ ] Reconciliation rehearsal — resolve a forced `delivery_unknown` with `/noodle-dev admin delivery_reconcile` (delivered needs a message ID; not-delivered needs `verified_absent`).
 
 ## E. Production enablement
