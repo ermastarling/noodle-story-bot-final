@@ -14,6 +14,12 @@ const DEFAULT_SCENE_TTL_MS = Object.freeze({
 
 const FALLBACK_SCENE_TTL_MS = 5 * 60 * 1000;
 
+// Every cook minigame turn renews the scene, so a run can last MAX_COOK_MINIGAME_TURNS times this
+// limit. That must stay shorter than ACTION_LEDGER_RETENTION_MS, or a late click could replay a run
+// whose ledger row was already pruned.
+export const MAX_SCENE_TTL_MS = 6 * 60 * 60 * 1000;
+export const MAX_COOK_MINIGAME_TURNS = 20;
+
 function parsePositiveInt(value, fallback) {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return fallback;
@@ -32,7 +38,7 @@ export function getSceneTtlMs(sceneKey, env = process.env) {
   const sceneDefault = Object.prototype.hasOwnProperty.call(DEFAULT_SCENE_TTL_MS, safeSceneKey)
     ? DEFAULT_SCENE_TTL_MS[safeSceneKey]
     : FALLBACK_SCENE_TTL_MS;
-  return parsePositiveInt(env?.NOODLE_V2_SCENE_TTL_MS, sceneDefault);
+  return Math.min(MAX_SCENE_TTL_MS, parsePositiveInt(env?.NOODLE_V2_SCENE_TTL_MS, sceneDefault));
 }
 
 export function createSceneStateStore({ maxEntries } = {}) {
@@ -94,7 +100,7 @@ export function createSceneStateStore({ maxEntries } = {}) {
     const resolvedToken = String(token || createToken(nowMs)).trim();
     if (!resolvedToken) throw new Error("token is required");
 
-    const resolvedTtl = parsePositiveInt(ttlMs, getSceneTtlMs(safeSceneKey));
+    const resolvedTtl = Math.min(MAX_SCENE_TTL_MS, parsePositiveInt(ttlMs, getSceneTtlMs(safeSceneKey)));
     const expiresAt = nowMs + resolvedTtl;
 
     states.set(resolvedToken, {

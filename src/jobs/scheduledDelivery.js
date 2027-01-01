@@ -1,3 +1,5 @@
+import { recordConfirmedGiftDelivery } from "../game/updateGiftCampaign.js";
+
 const DISCORD_SNOWFLAKE = /^\d{17,20}$/;
 const DELIVERY_STALE_AFTER_MS = 10 * 60 * 1000;
 
@@ -14,6 +16,15 @@ export function claimScheduledMessageDelivery(db, jobId, now = Date.now(), chann
     WHERE scheduled_message_delivery.status = 'sent'
   `).run(String(jobId), now, attemptChannelId, now);
   return result.changes === 1;
+}
+
+// For a message that is posted once under its job ID, unlike the recurring posts above.
+export function claimOneTimeMessageDelivery(db, jobId, now = Date.now(), channelId = null) {
+  return db.prepare(`
+    INSERT INTO scheduled_message_delivery (job_id, status, attempt_started_at, attempt_channel_id, updated_at)
+    VALUES (?, 'sending', ?, ?, ?)
+    ON CONFLICT(job_id) DO NOTHING
+  `).run(String(jobId), now, channelId, now).changes === 1;
 }
 
 export function completeScheduledMessageDelivery(db, jobId, now = Date.now()) {
@@ -152,6 +163,7 @@ export function reconcileScheduledDelivery(db, {
         row.attempt_canary
       );
       if (result.changes !== 1) return { ok: false, reason: "not_unknown" };
+      if (publicRelease) recordConfirmedGiftDelivery(db, { scheduleId: id, messageId: resolvedMessageId, now });
       if (publicRelease && row.rollout_summary) {
         db.prepare(`
           INSERT INTO game_update_release_state (guild_id, first_update_sent_at, first_update_id)

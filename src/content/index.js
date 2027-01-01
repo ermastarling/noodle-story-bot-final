@@ -84,6 +84,11 @@ export function loadGameUpdatesContent() {
   return parseGameUpdatesMarkdown(fs.readFileSync(p, "utf-8"));
 }
 
+export function loadUpdateGiftsContent() {
+  const p = path.join(__dirname, "..", "..", "content", "update-gifts.json");
+  return JSON.parse(fs.readFileSync(p, "utf-8"));
+}
+
 export function loadSpecializationsContent() {
   const p = path.join(__dirname, "..", "..", "content", "specializations.json");
   return JSON.parse(fs.readFileSync(p, "utf-8"));
@@ -101,6 +106,11 @@ export function loadDecorSetsContent() {
 
 export function loadEventsContent() {
   const p = path.join(__dirname, "..", "..", "content", "events.json");
+  return JSON.parse(fs.readFileSync(p, "utf-8"));
+}
+
+export function loadSpecialsContent() {
+  const p = path.join(__dirname, "..", "..", "content", "specials.json");
   return JSON.parse(fs.readFileSync(p, "utf-8"));
 }
 

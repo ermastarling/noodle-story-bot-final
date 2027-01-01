@@ -70,6 +70,11 @@ Apply these checks to all future game changes and rollouts:
 ## Repo Anchors
 - If new NOODLE_ env vars are added in code, update docs/ENVIRONMENT.md and README.md in the same PR.
 
+## PebbleHost Rollouts
+- Follow the PebbleHost rollout baseline in `docs/CHANGE_PLAN_TEMPLATE.md`: the active database is `data/noodlestory.sqlite`, and the maintainer reports that backups exist and write successfully.
+- Do not run or request Node.js commands on PebbleHost. Design self-service rollouts without downtime and avoid unnecessary dry runs; justify any safety-driven exception.
+- Consider the market-economy hotfix's durable snapshot and replay-protected payout approach when applicable, while verifying the new flow's concurrency and recovery invariants.
+
 ## Validation
 - Before final handoff, run the strongest practical validation set:
   - npm run lint

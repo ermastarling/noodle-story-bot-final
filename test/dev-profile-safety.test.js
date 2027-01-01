@@ -7,11 +7,13 @@ import {
   deletePlayerProfiles,
   getPlayer,
   repairGlobalPlayerProfileFromLegacy,
-  upsertPlayer
+  upsertPlayer,
+  withPlayerCache
 } from "../src/db/index.js";
 import { newPlayerProfile } from "../src/game/player.js";
 import { setPlayerShopLevel } from "../src/game/serve.js";
 import { resetTutorialProgress } from "../src/game/tutorial.js";
+import { withLock } from "../src/infra/locks.js";
 
 const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
@@ -70,6 +72,38 @@ test("dev repair_profile restores stronger legacy progress and never overwrites 
   db.close();
 });
 
+test("dev profile repair checks its lease and invalidates cached profiles after commit", async () => {
+  const db = openMemoryDb();
+  const userId = "dev-repair-coordinated";
+  try {
+    upsertPlayer(db, "guild-a", userId, strongProfile(userId, 20), null, 1);
+    db.prepare("INSERT INTO players (server_id, user_id, schema_version, state_rev, created_at, last_active_at, data_json) VALUES (?,?,?,?,?,?,?)")
+      .run("legacy-guild", userId, 1, 30, 1, 100, JSON.stringify(strongProfile(userId, 400)));
+    await withPlayerCache(async () => {
+      const cached = getPlayer(db, "guild-a", userId);
+      assert.throws(() => repairGlobalPlayerProfileFromLegacy(db, userId, { lockOwner: "lost" }), /lock expired/);
+      db.exec(`CREATE TRIGGER fail_profile_repair BEFORE UPDATE ON players
+        WHEN NEW.user_id='dev-repair-coordinated'
+        BEGIN SELECT RAISE(ABORT, 'injected repair failure'); END`);
+      try {
+        await withLock(db, `lock:user:${userId}`, "repair-test", 8000, () => {
+          assert.throws(() => repairGlobalPlayerProfileFromLegacy(db, userId, { lockOwner: "repair-test" }), /injected repair failure/);
+        });
+        assert.equal(getPlayer(db, "guild-a", userId, { fresh: true }).lifetime.orders_served, 20);
+      } finally {
+        db.exec("DROP TRIGGER fail_profile_repair");
+      }
+      await withLock(db, `lock:user:${userId}`, "repair-test", 8000, () => {
+        assert.equal(repairGlobalPlayerProfileFromLegacy(db, userId, { lockOwner: "repair-test" }).repaired, true);
+      });
+      assert.equal(cached.lifetime.orders_served, 20);
+      assert.equal(getPlayer(db, "guild-a", userId).lifetime.orders_served, 400);
+    });
+  } finally {
+    db.close();
+  }
+});
+
 test("dev wipe_user (all servers) removes the global row and legacy per-server rows only for the target", () => {
   const db = openMemoryDb();
   upsertPlayer(db, "guild-a", "wipe-me", strongProfile("wipe-me", 10), null, 1);
@@ -82,6 +116,35 @@ test("dev wipe_user (all servers) removes the global row and legacy per-server r
   assert.equal(getPlayer(db, "guild-a", "wipe-me"), null);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM players WHERE user_id='keep-me'").get().n, 1);
   db.close();
+});
+
+test("dev wipe checks its lease and invalidates cached profiles after commit", async () => {
+  const db = openMemoryDb();
+  const userId = "dev-wipe-coordinated";
+  try {
+    upsertPlayer(db, "guild-a", userId, strongProfile(userId, 20), null, 1);
+    await withPlayerCache(async () => {
+      assert.ok(getPlayer(db, "guild-a", userId));
+      assert.throws(() => deletePlayerProfiles(db, userId, { allServers: true, lockOwner: "lost" }), /lock expired/);
+      db.exec(`CREATE TRIGGER fail_profile_wipe BEFORE DELETE ON players
+        WHEN OLD.user_id='dev-wipe-coordinated'
+        BEGIN SELECT RAISE(ABORT, 'injected wipe failure'); END`);
+      try {
+        await withLock(db, `lock:user:${userId}`, "wipe-test", 8000, () => {
+          assert.throws(() => deletePlayerProfiles(db, userId, { allServers: true, lockOwner: "wipe-test" }), /injected wipe failure/);
+        });
+        assert.ok(getPlayer(db, "guild-a", userId, { fresh: true }));
+      } finally {
+        db.exec("DROP TRIGGER fail_profile_wipe");
+      }
+      await withLock(db, `lock:user:${userId}`, "wipe-test", 8000, () => {
+        assert.equal(deletePlayerProfiles(db, userId, { allServers: true, lockOwner: "wipe-test" }), 1);
+      });
+      assert.equal(getPlayer(db, "guild-a", userId), null);
+    });
+  } finally {
+    db.close();
+  }
 });
 
 test("dev reset_tutorial preserves non-tutorial profile data", () => {

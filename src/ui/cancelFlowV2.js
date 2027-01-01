@@ -1,20 +1,8 @@
 import { buildComponentsV2MenuPayload } from "./componentsV2.js";
+import { sceneButton as button } from "./sceneButton.js";
 
 function text(content) {
   return { type: 10, content: String(content ?? "").trim() || "-" };
-}
-
-function button({ sceneKey, actionKey, userId, token, arg, label, style = 2, disabled = false } = {}) {
-  const customId = arg
-    ? `noodle:v2:${sceneKey}:${actionKey}:${userId}:${token}:${arg}`
-    : `noodle:v2:${sceneKey}:${actionKey}:${userId}:${token}`;
-  return {
-    type: 2,
-    style,
-    label,
-    custom_id: customId,
-    disabled: Boolean(disabled)
-  };
 }
 
 function countComponentsDeep(component) {
@@ -93,11 +81,12 @@ export function buildCancelPickerV2Message({
           userId: safeUserId,
           token: safeToken,
           label: selectedCount > 0 ? `Cancel Selected (${selectedCount})` : "Select Orders First",
+          icon: "cancel",
           style: 4,
           disabled: selectedCount <= 0
         }),
-        button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", style: 2 }),
-        button({ sceneKey, actionKey: "cnl", userId: safeUserId, token: safeToken, label: "Orders", style: 2 })
+        button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", icon: "back", style: 2 }),
+        button({ sceneKey, actionKey: "cnl", userId: safeUserId, token: safeToken, label: "Orders", icon: "orders", style: 2 })
       ]
     });
     const overflowLineBudget = countComponentsDeep(text("_...and 1 more order(s)._"));
@@ -117,6 +106,7 @@ export function buildCancelPickerV2Message({
           token: safeToken,
           arg: shortId,
           label: isSelected ? "Selected" : "Select",
+          icon: "status_complete",
           style: isSelected ? 4 : 2
         })
       };
@@ -146,11 +136,12 @@ export function buildCancelPickerV2Message({
         userId: safeUserId,
         token: safeToken,
         label: selectedCount > 0 ? `Cancel Selected (${selectedCount})` : "Select Orders First",
+        icon: "cancel",
         style: 4,
         disabled: selectedCount <= 0
       }),
-      button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", style: 2 }),
-      button({ sceneKey, actionKey: "cnl", userId: safeUserId, token: safeToken, label: "Orders", style: 2 })
+      button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", icon: "back", style: 2 }),
+      button({ sceneKey, actionKey: "cnl", userId: safeUserId, token: safeToken, label: "Orders", icon: "orders", style: 2 })
     ]
   });
 

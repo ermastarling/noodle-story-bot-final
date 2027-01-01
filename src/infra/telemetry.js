@@ -188,6 +188,12 @@ export function emitTelemetry(event, payload = {}) {
   }
 }
 
+// One result for a job made of several parts: any failure fails it, and "skipped" means no part had work.
+export function combineJobResults(results = []) {
+  if (results.some((result) => result === false)) return false;
+  return results.some((result) => result !== "skipped") ? true : "skipped";
+}
+
 export async function runWithTelemetry(job, reason, task) {
   if (typeof task !== "function") {
     throw new Error("runWithTelemetry requires a task callback");

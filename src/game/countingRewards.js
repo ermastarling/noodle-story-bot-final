@@ -1,4 +1,4 @@
-import { getPlayer, upsertPlayer } from "../db/index.js";
+import { getPlayer, invalidatePlayerCache, upsertPlayer } from "../db/index.js";
 import { applyDiscovery, getDiscoverableRecipes } from "./discovery.js";
 import { applySxpLevelUp } from "./serve.js";
 import { nowTs } from "../util/time.js";
@@ -70,28 +70,33 @@ function applyCountingReward(player, reward, content, milestone) {
   };
 }
 
-export function grantCountingMilestoneReward(db, { guildId, channelId, userId, milestone, content }) {
+export function grantCountingMilestoneReward(db, { guildId, channelId, userId, milestone, messageId = "", content, lockOwner = null }) {
   if (!db || !guildId || !channelId || !userId || !Number.isSafeInteger(milestone) || milestone < 1) {
     throw new Error("Invalid counting milestone grant context");
   }
   const getPending = db.prepare(`
     SELECT user_id, reward_json FROM counting_milestone_rewards
-    WHERE guild_id = ? AND channel_id = ? AND milestone = ? AND status = 'pending'
+    WHERE guild_id = ? AND channel_id = ? AND milestone = ? AND message_id = ? AND status = 'pending'
   `);
   const markGranted = db.prepare(`
     UPDATE counting_milestone_rewards SET status = 'granted', granted_at = ?, result_json = ?
-    WHERE guild_id = ? AND channel_id = ? AND milestone = ? AND status = 'pending'
+    WHERE guild_id = ? AND channel_id = ? AND milestone = ? AND message_id = ? AND status = 'pending'
   `);
 
-  return db.transaction(() => {
-    const pending = getPending.get(guildId, channelId, milestone);
+  const grant = db.transaction(() => {
+    if (lockOwner !== null) {
+      const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+        .get(`lock:user:${userId}`, lockOwner, nowTs());
+      if (!held) throw new Error("Counting milestone lock expired before persistence");
+    }
+    const pending = getPending.get(guildId, channelId, milestone, messageId);
     if (!pending) {
       return { status: "already_granted" };
     }
     if (pending.user_id !== userId) {
       return { status: "winner_mismatch", userId: pending.user_id, milestone };
     }
-    const player = getPlayer(db, guildId, pending.user_id);
+    const player = getPlayer(db, guildId, pending.user_id, { fresh: true });
     if (!player) {
       return { status: "profile_missing", userId: pending.user_id, milestone };
     }
@@ -100,20 +105,23 @@ export function grantCountingMilestoneReward(db, { guildId, channelId, userId, m
     if (!reward) {
       db.prepare(`
         UPDATE counting_milestone_rewards SET status = 'unavailable'
-        WHERE guild_id = ? AND channel_id = ? AND milestone = ? AND status = 'pending'
-      `).run(guildId, channelId, milestone);
+        WHERE guild_id = ? AND channel_id = ? AND milestone = ? AND message_id = ? AND status = 'pending'
+      `).run(guildId, channelId, milestone, messageId);
       return { status: "unavailable" };
     }
     upsertPlayer(db, guildId, pending.user_id, updatedPlayer, null, updatedPlayer.schema_version);
-    const result = markGranted.run(nowTs(), JSON.stringify(reward), guildId, channelId, milestone);
+    const result = markGranted.run(nowTs(), JSON.stringify(reward), guildId, channelId, milestone, messageId);
     if (result.changes !== 1) throw new Error("Counting milestone reward claim changed during grant");
     return { status: "granted", userId: pending.user_id, milestone, reward };
-  })();
+  });
+  const result = grant.immediate();
+  invalidatePlayerCache(guildId, userId);
+  return result;
 }
 
 export function grantPendingCountingMilestoneRewards(db, content) {
   const pending = db.prepare(`
-    SELECT guild_id AS guildId, channel_id AS channelId, milestone, user_id AS userId
+    SELECT guild_id AS guildId, channel_id AS channelId, milestone, message_id AS messageId, user_id AS userId
     FROM counting_milestone_rewards
     WHERE status = 'pending'
     ORDER BY created_at
@@ -125,16 +133,16 @@ export function grantPendingCountingMilestoneRewards(db, content) {
   return results;
 }
 
-export function markCountingMilestoneNoticeSent(db, { guildId, channelId, milestone }) {
+export function markCountingMilestoneNoticeSent(db, { guildId, channelId, milestone, messageId = "" }) {
   return db.prepare(`
     UPDATE counting_milestone_rewards SET notice_sent_at = ?
-    WHERE guild_id = ? AND channel_id = ? AND milestone = ? AND status = 'granted' AND notice_sent_at IS NULL
-  `).run(nowTs(), guildId, channelId, milestone).changes === 1;
+    WHERE guild_id = ? AND channel_id = ? AND milestone = ? AND message_id = ? AND status = 'granted' AND notice_sent_at IS NULL
+  `).run(nowTs(), guildId, channelId, milestone, messageId).changes === 1;
 }
 
 export function getPendingCountingMilestoneNotices(db) {
   return db.prepare(`
-    SELECT guild_id AS guildId, channel_id AS channelId, milestone, user_id AS userId, result_json AS resultJson
+    SELECT guild_id AS guildId, channel_id AS channelId, milestone, message_id AS messageId, user_id AS userId, result_json AS resultJson
     FROM counting_milestone_rewards
     WHERE status = 'granted' AND notice_sent_at IS NULL AND result_json IS NOT NULL
     ORDER BY granted_at
@@ -150,5 +158,5 @@ export function buildCountingRewardNotice({ userId, milestone, reward }) {
   } else {
     rewardDescription = `**${reward.amount.toLocaleString()} ${reward.type.toUpperCase()}**`;
   }
-  return `<@${userId}> reached the ${milestone} counting milestone and earned ${rewardDescription} for their Noodle Shop!`;
+  return `<@${userId}> reached the ${milestone} noodle count milestone and earned ${rewardDescription} for their Noodle Shop! Keep counting!`;
 }

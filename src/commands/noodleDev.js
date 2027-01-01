@@ -5,6 +5,7 @@ import { listReconcilableDeliveryRecords, listAwaitingValorGiveaways } from "../
 import { loadContentBundle, loadEventsContent, loadGameUpdatesContent, loadSpecializationsContent } from "../content/index.js";
 import { withEventRecipes } from "../game/events.js";
 import { listCurrentWeeklyGiveaways } from "../game/giveaways.js";
+import { sendPrivateInteractionPayload } from "../infra/slashInteractionResponse.js";
 
 const content = loadContentBundle();
 const eventsContent = loadEventsContent();
@@ -403,19 +404,7 @@ export const noodleDevCommand = {
 
   async handleComponent(interaction) {
     const denyOwnerMismatch = async (message) => {
-      if (interaction.deferred || interaction.replied) {
-        try {
-          // Complete deferred component interaction first so the original response does not hang.
-          await interaction.editReply({
-            content: interaction.message?.content ?? " ",
-            components: interaction.message?.components ?? []
-          });
-        } catch {
-          // Best-effort: if edit fails, still attempt to notify the user.
-        }
-        return interaction.followUp({ content: message, ephemeral: true });
-      }
-      return interaction.reply({ content: message, ephemeral: true });
+      return sendPrivateInteractionPayload(interaction, { content: message });
     };
 
     const customId = String(interaction.customId || "");

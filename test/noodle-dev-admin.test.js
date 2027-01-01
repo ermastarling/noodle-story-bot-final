@@ -1,14 +1,53 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { noodleDevCommand } from "../src/commands/noodleDev.js";
-import { runNoodle } from "../src/commands/noodle.js";
-import { setPlayerShopLevel } from "../src/game/serve.js";
-import { unlockSpecialization } from "../src/game/specialization.js";
-import { getKitchenUnlockState, KITCHEN_UNLOCK_LEVEL } from "../src/game/kitchen.js";
-import { unlockRecipeForPlayer } from "../src/game/discovery.js";
+// Run against a temporary copy so the test never touches the local game database.
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "noodle-noodle-dev-admin-"));
+let db;
+after(() => {
+  db?.close();
+  fs.rmSync(fixture, { recursive: true, force: true });
+});
+fs.cpSync(path.join(root, "src"), path.join(fixture, "src"), { recursive: true });
+fs.cpSync(path.join(root, "content"), path.join(fixture, "content"), { recursive: true });
+fs.copyFileSync(path.join(root, "package.json"), path.join(fixture, "package.json"));
+fs.symlinkSync(path.join(root, "node_modules"), path.join(fixture, "node_modules"), "dir");
+const load = (relativePath) => import(pathToFileURL(path.join(fixture, relativePath)).href);
+
+const { openDb } = await load("src/db/index.js");
+const { noodleDevCommand } = await load("src/commands/noodleDev.js");
+const { runNoodle } = await load("src/commands/noodle.js");
+const { setPlayerShopLevel } = await load("src/game/serve.js");
+const { unlockSpecialization } = await load("src/game/specialization.js");
+const { getKitchenUnlockState, KITCHEN_UNLOCK_LEVEL } = await load("src/game/kitchen.js");
+const { unlockRecipeForPlayer } = await load("src/game/discovery.js");
+
+db = openDb();
 
 const DEV_ID = "705521883335885031";
+
+test("noodle-dev owner denial preserves the existing deferred window", async () => {
+  for (const [customId, expected] of [
+    ["noodle-dev:status:refresh:owner", "status panel"],
+    ["noodle-dev:dashboard:refresh:owner:0:0", "dashboard"]
+  ]) {
+    const calls = [];
+    await noodleDevCommand.handleComponent({
+      customId, user: { id: "another-user" }, deferred: true, replied: false,
+      message: { content: "", components: [{ type: 17 }] },
+      editReply: async () => calls.push(["edit"]),
+      followUp: async (payload) => calls.push(["followUp", payload])
+    });
+    assert.deepEqual(calls.map(([method]) => method), ["followUp"]);
+    assert.equal(calls[0][1].ephemeral, true);
+    assert.match(calls[0][1].content, new RegExp(expected));
+  }
+});
 
 test("noodle-dev command schema includes admin control group", () => {
   const schema = noodleDevCommand.data.toJSON();
@@ -335,27 +374,32 @@ test("unlockSpecialization adds unique ids without touching seen state", () => {
 test("unlockRecipeForPlayer validates and dedupes known recipes", () => {
   const content = {
     recipes: {
+      butter_noodles: { name: "Butter Noodles" },
       simple_broth: { name: "Simple Broth" }
     }
   };
   const player = {
     known_recipes: [],
     clues_owned: {
-      simple_broth: { count: 1 }
+      butter_noodles: { count: 1 }
     }
   };
 
-  const first = unlockRecipeForPlayer(player, content, "simple_broth");
-  const second = unlockRecipeForPlayer(player, content, "simple_broth");
+  const first = unlockRecipeForPlayer(player, content, "butter_noodles");
+  const second = unlockRecipeForPlayer(player, content, "butter_noodles");
 
   assert.equal(first.ok, true);
   assert.equal(first.added, true);
-  assert.deepEqual(player.known_recipes, ["simple_broth"]);
-  assert.equal(player.clues_owned.simple_broth, undefined);
+  assert.deepEqual(player.known_recipes, ["butter_noodles"]);
+  assert.equal(player.clues_owned.butter_noodles, undefined);
 
   assert.equal(second.ok, true);
   assert.equal(second.added, false);
-  assert.deepEqual(player.known_recipes, ["simple_broth"]);
+  assert.deepEqual(player.known_recipes, ["butter_noodles"]);
+
+  // Simple Broth is only available during rescue, so it can never be learned.
+  assert.equal(unlockRecipeForPlayer(player, content, "simple_broth").ok, false);
+  assert.deepEqual(player.known_recipes, ["butter_noodles"]);
 });
 test("noodle-dev admin autocomplete lists game updates, and record lists only for the dev admin", async () => {
   const run = async (userId, sub, focusedName, value = "", extra = {}) => {
@@ -383,7 +427,7 @@ test("noodle-dev admin autocomplete lists game updates, and record lists only fo
 
 test("listReconcilableDeliveryRecords returns only delivery_unknown records with readable labels", async () => {
   const { default: Database } = await import("better-sqlite3");
-  const { listReconcilableDeliveryRecords, listAwaitingValorGiveaways } = await import("../src/jobs/scheduledDelivery.js");
+  const { listReconcilableDeliveryRecords, listAwaitingValorGiveaways } = await load("src/jobs/scheduledDelivery.js");
   const db = new Database(":memory:");
   db.exec(`
     CREATE TABLE scheduled_game_updates (schedule_id TEXT, update_id TEXT, scheduled_at INTEGER, status TEXT);
@@ -398,4 +442,100 @@ test("listReconcilableDeliveryRecords returns only delivery_unknown records with
   assert.deepEqual(listAwaitingValorGiveaways(db).map((r) => r.id), ["g1"]);
   assert.deepEqual(listReconcilableDeliveryRecords(db, "bogus"), []);
   assert.deepEqual(listReconcilableDeliveryRecords(null, "game_update"), []);
+});
+
+test("giveaway_valor_fulfilled answers privately in every outcome and confirms in the winner thread", async () => {
+  const guildId = "12345678901234567";
+  const fulfiller = "72345678901234567";
+  const env = {
+    DISCORD_TOKEN: "token-from-env",
+    NOODLE_OFFICIAL_GUILD_ID: guildId,
+    NOODLE_GIVEAWAYS_COPY_APPROVED: "1",
+    NOODLE_GIVEAWAY_VALOR_FULFILLER_ID: fulfiller
+  };
+  const previous = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, env);
+  db.prepare(`INSERT INTO weekly_giveaways
+    (giveaway_id,guild_id,channel_id,week_key,contest_number,prize_json,closes_at,status,award_status,winner_user_id,message_id,created_at)
+    VALUES ('valor-1',?,'22345678901234567','week',1,'{"type":"valor","amount":250}',1,'closed','awaiting_manual','62345678901234567','32345678901234567',1)`)
+    .run(guildId);
+  const status = () => db.prepare("SELECT valor_confirmation_status s FROM weekly_giveaways WHERE giveaway_id='valor-1'").get().s;
+  const run = async (userId, { onThread = () => ({ id: "32345678901234567" }), onSend = () => ({ id: "sent" }) } = {}) => {
+    const sends = [];
+    const responses = [];
+    const interaction = {
+      guildId,
+      user: { id: userId, tag: "user" },
+      member: { id: userId, user: { id: userId, tag: "user" } },
+      client: {
+        token: "token-from-env",
+        user: { id: "bot-1", tag: "bot" },
+        guilds: { cache: new Map() },
+        channels: { fetch: async () => ({ guildId }) },
+        api: {
+          channels: (channelId) => ({
+            messages: Object.assign(() => ({ threads: { post: async () => onThread() } }), {
+              post: async () => { sends.push(channelId); return onSend(); }
+            })
+          })
+        }
+      },
+      deferred: false,
+      replied: false,
+      isChatInputCommand: () => true,
+      isCommand: () => false,
+      options: { getString: () => "valor-1", getInteger: () => null },
+      deferReply: async (options) => {
+        interaction.deferred = true;
+        interaction.ephemeral = Boolean(options?.ephemeral);
+      },
+      editReply: async (payload) => { responses.push(payload); return { id: "reply" }; },
+      reply: async () => assert.fail("the deferred reply must be edited"),
+      followUp: async (payload) => { responses.push(payload); return { id: "reply" }; }
+    };
+    await runNoodle(interaction, { sub: "admin_giveaway_valor_fulfilled", group: "dev" });
+    assert.equal(interaction.ephemeral, true);
+    assert.equal(responses.length, 1);
+    return { sends, text: JSON.stringify(responses[0]) };
+  };
+  const fail = (message, code) => () => { throw Object.assign(new Error(message), { code }); };
+  const logError = console.error;
+  console.error = () => {};
+  try {
+    for (const [userId, expected] of [["52345678901234567", /don’t have access/], [DEV_ID, /Only the configured VALOR fulfiller/]]) {
+      const denied = await run(userId);
+      assert.match(denied.text, expected);
+      assert.deepEqual(denied.sends, []);
+    }
+    const noThread = await run(fulfiller, { onThread: fail("Missing Permissions", 50013) });
+    assert.match(noThread.text, /nothing was posted/);
+    assert.deepEqual(noThread.sends, []);
+    assert.equal(status(), "pending");
+
+    const refused = await run(fulfiller, { onSend: fail("Missing Permissions", 50013) });
+    assert.match(refused.text, /nothing was posted/);
+    assert.equal(status(), "pending");
+
+    const uncertain = await run(fulfiller, { onSend: fail("timeout") });
+    assert.match(uncertain.text, /delivery is uncertain/);
+    assert.equal(status(), "delivery_unknown");
+    const blocked = await run(fulfiller);
+    assert.match(blocked.text, /delivery_unknown/);
+    assert.deepEqual(blocked.sends, []);
+
+    db.prepare("UPDATE weekly_giveaways SET valor_confirmation_status='pending' WHERE giveaway_id='valor-1'").run();
+    const posted = await run(fulfiller);
+    assert.match(posted.text, /confirmation posted/);
+    assert.deepEqual(posted.sends, ["32345678901234567"]);
+    assert.equal(status(), "confirmed");
+    const again = await run(fulfiller);
+    assert.match(again.text, /already posted/);
+    assert.deepEqual(again.sends, []);
+  } finally {
+    console.error = logError;
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 });
