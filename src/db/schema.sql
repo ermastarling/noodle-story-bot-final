@@ -413,7 +413,8 @@ CREATE TABLE IF NOT EXISTS shared_orders (
   servings INTEGER NOT NULL DEFAULT 5,
   created_at INTEGER NOT NULL,
   completed_at INTEGER,
-  status TEXT NOT NULL DEFAULT 'active'
+  status TEXT NOT NULL DEFAULT 'active',
+  started_by TEXT
 );
 
 CREATE TABLE IF NOT EXISTS shared_order_contributions (

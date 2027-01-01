@@ -79,7 +79,7 @@ The `v0-7-1` post announces Specials, Courier, counting and settings. Schedule i
 - An update gift campaign is required for this planned release; gifts for later releases remain optional. Freeze eligible profiles on the designated update restart; each gift is configured before scheduling, globally claimable once per Discord user/update by eligible profiles, and credited to the profile used to claim.
 - Rescue is deferred when no immediate usable recovery path exists.
 - Blessing remains one recipient per interaction.
-- Player Settings is reachable from Customize; shared-order member creation defaults off and only the party leader can change it.
+- Player Settings is reachable from Customize; shared-order member creation defaults off and only the party leader can change it. A member can also cancel an order they started (maintainer, 2027-01-01); only the leader can complete one.
 - Shared-order current-order details show which party members contributed each ingredient and how much, including Fishing ingredients for viewers without Fishing; this display does not grant Fishing access.
 - Navigation-buttons-off hides optional navigation only; required actions and fallbacks remain.
 - Official/public counts use existing definitions and cached public snapshots.
@@ -617,7 +617,7 @@ The setting is named “Hide additional buttons.” Default behavior remains ful
 
 | Setting | Default | Scope and behavior |
 |---|---|---|
-| Party members may start shared orders | Off | Party-scoped; only a party leader can see or change this setting. Recheck active membership, party and leader authority at mutation time. Existing parties retain leader-only creation until enabled. |
+| Party members may start shared orders | Off | Party-scoped; only a party leader can see or change this setting. Recheck active membership, party and leader authority at mutation time. Existing parties retain leader-only creation until enabled. The member who started an order can cancel it, also after the setting is turned off. |
 | Daily reward reminder | On | Preserve the existing profile-level `notifications.dm_reminders_opt_out` value and existing DM toggle; never overwrite a player's opt-out. Reuse the current latest-profile selection and daily eligibility/deduplication behavior. |
 | Hide additional buttons | Off | Profile-scoped; full menus remain the default. Apply the audited essential/additional rules to legacy and Components V2 menus without hiding required actions or exits. |
 | 24/7 House vote-expiry reminder | On | A separate profile-level DM from the daily reminder, sent when vote-based 24/7 House access expires only if the player has no remaining House access. The two reminder settings are independent; turning daily reminders off does not disable this reminder. |
@@ -1347,7 +1347,7 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
 - Implemented 2027-01-01 on `feature/release-d`:
   - A button is additional only when its custom ID is on the list in `src/ui/menuPreference.js` and it carries the name of the menu it opens. The same link labelled Back, Cancel or Counter stays. Menus without a slash command stay too: News, About, Customize, Collections, Badges, Store. So do the tutorial and recovery mode.
   - The filter runs in `commit`/`componentCommit` of `noodle.js` and in the payload normalizer of `noodleSocial.js`. The staff, upgrades and quest commands have no additional buttons; their only navigation is Back.
-  - A player sees the party setting only while leading a party. Members with permission can start an order; cancelling, refreshing and completing it stay with the leader.
+  - A player sees the party setting only while leading a party. Members with permission can start an order and cancel the one they started; refreshing and completing it stay with the leader.
   - The House reminder runs every five minutes, handles each expiry once, ignores expiries older than six hours and uses the same inactivity limit as the daily reminder.
   - V1 code is not removed, so decision 3's safety check is not needed yet.
   - Icons: `Claim Gift` (daily_reward), `Serve Ready` (serve), the tutorial's next step (next) and `Settings` (customize) were not in the §4 table. Documented no-icon buttons: support and vote links, Open Channel, Buy Needed, the three quest tabs and the shared-order quantities.
@@ -1357,6 +1357,8 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
     - [ ] Daily reminders: `Sends you a DM when your daily reward is ready.`
     - [ ] 24/7 House reminder: `Sends you a DM when your 24/7 House time from voting ends.`
     - [ ] Party shared orders: `Lets members of {party_name} start shared orders.`
+    - [ ] Party shared orders, new version: `Lets members of {party_name} start shared orders and cancel the ones they started.`
+    - [ ] Cancel refused: `Only the party leader or the member who started this order can cancel it.`
     - [ ] Customize page: `Choose your reminders and menu buttons in Settings.` Help page: `Settings button — Choose your reminders and menu buttons.`
     - [ ] Old button: `That setting isn’t available anymore. Open Player Settings again.`
 
@@ -1608,6 +1610,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] A party member can cancel the shared order they started
+  - Date: 2027-01-01
+  - File(s): `src/db/schema.sql`, `src/db/migrations.js`, `src/game/social.js`, `src/commands/noodleSocial.js`, `src/ui/settingsV2.js`, `test/player-settings.test.js`, `test/db-migrations.test.js`, this plan
+  - Change: Shared orders record who started them. The Cancel Order button, its confirmation and the final save all use one rule: the party leader or the member who started the order. Requested by the maintainer after testing release D, which was merged as `3f0f201`, deployed and confirmed in Discord.
+  - Behavior impact: Completing and refreshing stay with the leader. Orders that were already active before this change can be cancelled only by the leader. A member keeps the right to cancel their own order after the leader turns the setting off.
+  - Risk and mitigation: One new empty-by-default column, `shared_orders.started_by`, added at startup; older code ignores it. The rule is checked again inside the transaction that returns the ingredients.
+  - Verification: Tests cover both roles, another member with an old button, the setting turned off, returned ingredients, a repeated click and an order without a starter. The full suite result is recorded in the pull request.
 
 - [x] First place also receives the second-place bundle in every Special, and two more #275 findings are fixed
   - Date: 2027-01-01
