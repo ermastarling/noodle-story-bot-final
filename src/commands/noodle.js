@@ -3268,12 +3268,16 @@ function getTotalBowlsForRecipe(player, recipeId) {
 }
 
 // Serve is green whenever a cooked bowl is waiting for an accepted order that can still be served.
-function hasServeReadyOrder(player) {
+// Menus can open before the next action removes expired orders, so they skip them here.
+function getActiveAcceptedOrders(player) {
   const now = nowTs();
-  return Object.values(player?.orders?.accepted ?? {}).some((entry) => {
-    const expired = player?.tutorial?.active !== true && entry?.expires_at && now > entry.expires_at;
-    return !expired && Boolean(entry?.order?.recipe_id) && getTotalBowlsForRecipe(player, entry.order.recipe_id) > 0;
-  });
+  return Object.values(player?.orders?.accepted ?? {})
+    .filter((entry) => player?.tutorial?.active === true || !entry?.expires_at || now <= entry.expires_at);
+}
+
+function hasServeReadyOrder(player) {
+  return getActiveAcceptedOrders(player)
+    .some((entry) => Boolean(entry?.order?.recipe_id) && getTotalBowlsForRecipe(player, entry.order.recipe_id) > 0);
 }
 
 function canServeAllOrders(player) {
@@ -5359,12 +5363,12 @@ return null;
 }
 
 function computeMarketShoppingShortages(player, _serverState) {
-  const acceptedEntries = Object.entries(player.orders?.accepted ?? {});
+  const acceptedEntries = getActiveAcceptedOrders(player);
   const allNeeded = {};
   let hasTakeoutOrders = false;
 
   const neededCountsByRecipe = {};
-  acceptedEntries.forEach(([, entry]) => {
+  acceptedEntries.forEach((entry) => {
     const recipeId = entry?.order?.recipe_id;
     if (!recipeId) return;
     neededCountsByRecipe[recipeId] = (neededCountsByRecipe[recipeId] ?? 0) + 1;
@@ -14696,13 +14700,15 @@ ${lines.join("\n")}`;
       const limit = getCourierOrderLimit(p);
       const hasBowl = (order) => Boolean(order?.recipe_id) && getTotalBowlsForRecipe(p, order.recipe_id) > 0;
       // Taken before anything is served: a recipe unlocked on the way must not change the board.
-      // An older accepted order without its board position is still listed there, so it is left out by ID.
-      const boardOrders = limit > 0
-        ? sortBoardForCourier(listBoardOrders().filter((order) => !Object.hasOwn(acceptedMap, order.order_id)))
-        : [];
+      const listed = limit > 0 ? listBoardOrders() : [];
+      // Older accepted orders can lack their board position or all details. Those are still listed on the
+      // board: the details come from there, and they are left out of the board work by ID.
+      const listedById = new Map(listed.map((order) => [order.order_id, order]));
+      const boardOrders = sortBoardForCourier(listed.filter((order) => !Object.hasOwn(acceptedMap, order.order_id)));
       for (const [fullOrderId, accepted] of sortAcceptedForCourier(acceptedMap)) {
         if (servedCount >= limit) break;
-        if (hasBowl(accepted?.order)) serveAcceptedOrder(fullOrderId, accepted);
+        const order = accepted?.order ?? listedById.get(fullOrderId);
+        if (hasBowl(order)) serveAcceptedOrder(fullOrderId, { ...accepted, order });
       }
       for (const order of boardOrders) {
         if (servedCount >= limit) break;

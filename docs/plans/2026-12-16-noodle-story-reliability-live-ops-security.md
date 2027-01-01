@@ -67,7 +67,7 @@ The `v0-7-1` post announces Specials, Courier, counting and settings. Schedule i
 4. [x] **Clear Menu:** always allowed and does not use the daily change. Button and message copy approved (§3).
 5. [x] **Specials ranking:** one global ranking per event. The community goal stays per server, as its approved copy says "Your server".
 6. [x] **Partial harvests:** a plot counts once for harvest quests. Implemented in 1F: it counts on the harvest that empties it.
-7. [~] **Uncovered reward ingredients:** add recipes. Checked 2027-01-01: nearly all already have a year-round recipe, so the bundles can grant that one: `braised_tofu_miso` (Dew Greens), `hearty_noodle_stew` (Root Vegetables), `moonlit_miso` (Hand-Pulled Noodles), `charred_pork_noodles` (Roasted Pork), `grilled_chicken_ramen` (Grilled Chicken), `ginger_soft_noodles` (Sesame Oil), `shrimp_miso_udon` (Shrimp, needs Fishing). Brothmaker's `broth_seabass_butter` and `broth_oyster_shio` are used only by `seabass_butter_bowl` and `oyster_shio_ramen`. Players below level 65 can cook both without the fish, so these recipes can cover the broths. Open decision: grant them, or replace the two broths with `broth_fire` and `broth_floral`. Earlier note: the recipes themselves still need to be drafted and approved. Moonlit is not one of the five affected Specials, so this does not block January 2; Forager's Moon needs it by January 9.
+7. [~] **Uncovered reward ingredients:** add recipes. Checked 2027-01-01: nearly all already have a year-round recipe, so the bundles can grant that one (to confirm per event): `braised_tofu_miso` (Dew Greens), `hearty_noodle_stew` (Root Vegetables), `moonlit_miso` (Hand-Pulled Noodles), `charred_pork_noodles` (Roasted Pork), `grilled_chicken_ramen` (Grilled Chicken), `ginger_soft_noodles` (Sesame Oil), `shrimp_miso_udon` (Shrimp, needs Fishing). Brothmaker's `broth_seabass_butter` and `broth_oyster_shio` are used only by `seabass_butter_bowl` and `oyster_shio_ramen`. Players below level 65 can cook both without the fish, so these recipes can cover the broths. Maintainer decision 2027-01-01: keep both broths and grant these two recipes with them. Earlier note: the recipes themselves still need to be drafted and approved. Moonlit is not one of the five affected Specials, so this does not block January 2; Forager's Moon needs it by January 9.
 8. [x] **Rescue and Simple Broth:** revised by the maintainer on 2026-12-31: players always have Simple Broth during rescue, and it is not available outside rescue. This replaces the 24-hour rescue cooldown and the separate wording for players who already knew the recipe; every rescued player now sees the approved prompt. Implemented in 1F. Fail-streak relief stays silent, as before.
 
 ## 1. Confirmed Decisions
@@ -804,7 +804,7 @@ The reminder buttons were listed twice with different icons. The rows naming bot
 - Current themes: Moonlit Night Market, Forager’s Moon, Community Cook-Off, Golden Ladle Rush, Garden Bloom Festival, Brothmaker’s Weekend, Shared Table Relay, Dockside Derby.
 - Scoring: only successful committed actions; stable action/id dedupe; 5/15/30 point framework; 15/30 are progress notices unless per-event approval says otherwise.
 - Participation: five qualifying actions; 750 coins + 1,500 SXP + small themed bundle.
-- Rank 1: 5,000 coins + 7,500 SXP + 500 REP + the event's own badge, in every Special. A winner who already owns that badge receives a recipe clue instead (maintainer decision 2026-12-31).
+- Rank 1: 5,000 coins + 7,500 SXP + 500 REP + the event's own badge + the same bundle as rank 2, in every Special. A winner who already owns that badge receives a recipe clue instead of the badge (maintainer decisions 2026-12-31 and 2027-01-01).
 - Rank 2: 3,000 coins + 5,000 SXP + 300 REP + bundle.
 - Rank 3: 1,500 coins + 2,500 SXP + 100 REP + bundle.
 - Rank 4: 1,500 coins + 1,500 SXP + 75 REP + bundle.
@@ -1479,7 +1479,7 @@ Implementation notes (2027-01-01):
     - Players can only forage ingredients that their recipes use. The approved rotation for January 9 (`black_garlic`, `carrots`, `citrus_peels`, `citrus_slices`, `dew_greens`) has none that a new player can forage, and the one for March 6 includes `night_spices`, which only an out-of-season recipe uses. Content validation now rejects both.
     - `starfall_grove_noodles` has `event_reward_only` in `content/bundle.v1.json`. Discovery, clues, scrolls, collections and the developer unlock leave it out. It is granted when Star Anise is delivered, also to players who already know another Star Anise recipe.
     - [x] Approved 2027-01-01, eligible ingredients. January 9: Scallions (instead of Citrus Peels), Carrots, Citrus Slices, Dew Greens, Black Garlic. March 6: Scallions (instead of Night Spices), Forest Mushrooms, Petal Garnish, Ember Peppers, Night Herbs.
-    - [x] Bundles, ten of each. Maintainer decision 2027-01-01: only ranks 2–5 receive Star Anise and Starfall Grove Noodles. Participation and ranks 6–10: Night Herbs and Ember Peppers. Ranks 2–5: Star Anise, Black Garlic, Dew Greens and Petal Garnish. First place receives the badge or a recipe clue as in every Special, so not this recipe.
+    - [x] Bundles, ten of each. Maintainer decision 2027-01-01: only ranks 2–5 receive Star Anise and Starfall Grove Noodles. Participation and ranks 6–10: Night Herbs and Ember Peppers. Ranks 2–5: Star Anise, Black Garlic, Dew Greens and Petal Garnish. First place receives this bundle too, with the badge or a recipe clue.
     - [x] Approved 2027-01-01: Braised Tofu Miso as the recipe for Dew Greens.
     - [x] Approved wording 2027-01-01: `One point each time you forage and find an eligible ingredient.`; `You can forage: {items}`; `Learn recipes that use the other eligible ingredients to forage them too.`
 - Award points from the same committed producers that 1B uses for quest credit, inside the same transaction and ledger row. A replayed action then cannot score twice, and no separate per-point dedupe store is needed. Confirm each producer has a ledger row before relying on it.
@@ -1620,10 +1620,18 @@ Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliabil
 - [x] Built the Forager's Moon Special (2E-2)
   - Date: 2027-01-01
   - File(s): `content/bundle.v1.json`, `content/specials.json`, `src/game/specials.js`, `src/game/specialsLedger.js`, `src/game/discovery.js`, `src/game/collections.js`, `src/ui/specialsView.js`, `src/ui/componentsV2.js`, `src/commands/noodle.js`, `test/specials.test.js`, `test/specials-foragers.test.js`, this plan
-  - Change: Foraging an eligible ingredient scores during the event. Added Starfall Grove Noodles as an event-exclusive recipe for ranks 2–5, a Forage button and help text on the event page, and the event mark in the forage menu. Event names with a curly apostrophe now show their own banner.
+  - Change: Foraging an eligible ingredient scores during the event. Added Starfall Grove Noodles as an event-exclusive recipe for ranks 1–5, a Forage button and help text on the event page, and the event mark in the forage menu. Event names with a curly apostrophe now show their own banner.
   - Behavior impact: Nothing changes before January 9. Moonlit Night Market scores as before.
   - Risk and mitigation: An unearned exclusive recipe does not count in the recipe total or in collections, so no player's progress goes backwards. `NOODLE_SPECIALS_ENABLED=0` still turns all Specials off.
   - Verification: Tests run the January 9 schedule from the first forage to cooking the recipe after the event. Full suite 947 of 947 and lint passed on 2027-01-01. Not checked in live Discord.
+
+- [x] First place also receives the second-place bundle in every Special, and two more #275 findings are fixed
+  - Date: 2027-01-01
+  - File(s): `content/specials.json`, `src/commands/noodle.js`, `test/specials.test.js`, `test/specials-integration.test.js`, `test/courier.test.js`, `test/menu-pickers.test.js`, this plan
+  - Change: First place keeps its own coins, SXP, REP and badge, and adds the items and recipes of second place. Shopping lists leave out accepted orders that have run out. Courier also delivers an older accepted order that was saved without its details.
+  - Behavior impact: Applies to Moonlit Night Market only if this is live before its first point, because an event's rewards are fixed then (2027-01-02 08:00 UTC at the earliest).
+  - Risk and mitigation: Claims and pantry limits work as for the other ranks; items that do not fit stay claimable.
+  - Verification: New and extended tests fail against the previous source. The full suite result is recorded in #275.
 
 - [x] Fixed the findings from the #275 review
   - Date: 2027-01-01

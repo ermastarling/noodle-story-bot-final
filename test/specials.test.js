@@ -166,6 +166,16 @@ test("bundles hold the approved counts of rare Market items", () => {
   }
 });
 
+test("first place gets the badge, its own higher amounts and the second-place bundle in every Special", () => {
+  for (const { rewards } of playable) {
+    const [winner, second] = rewards.ranks;
+    assert.deepEqual([winner.from, winner.to, second.from], [1, 1, 2]);
+    assert.deepEqual([winner.coins, winner.sxp, winner.rep, winner.badge], [5000, 7500, 500, true]);
+    assert.equal(winner.bundle, second.bundle);
+    assert.equal(winner.bundle, "standard");
+  }
+});
+
 test("invalid content leaves Specials off instead of stopping the bot", (t) => {
   const broken = loadSpecialsContent();
   broken.instances[0].eligible_item_ids = ["broth_rich_stock"];
@@ -350,11 +360,11 @@ test("a forage scores once when it brings home an eligible ingredient", () => {
 
 test("Forager's Moon bundles hold the approved items and never give the exclusive recipe away", () => {
   const { small, standard } = foragers[0].special.bundles;
-  // Only ranks 2 to 5 receive Star Anise and with it the exclusive recipe.
+  // Only ranks 1 to 5 receive Star Anise and with it the exclusive recipe.
   assert.deepEqual(Object.keys(small.items).sort(), ["ember_peppers", "night_herbs"]);
   assert.equal(small.recipes_with_item, undefined);
   assert.deepEqual(standard.recipes_with_item, { star_anise: "starfall_grove_noodles" });
-  assert.deepEqual(foragers[0].rewards.ranks.filter((rank) => rank.bundle === "standard").map((rank) => rank.from), [2, 3, 4, 5]);
+  assert.deepEqual(foragers[0].rewards.ranks.filter((rank) => rank.bundle === "standard").map((rank) => rank.from), [1, 2, 3, 4, 5]);
   assert.deepEqual([...Object.keys(small.items), ...Object.keys(standard.items)].sort(),
     ["black_garlic", "dew_greens", "ember_peppers", "night_herbs", "petal_garnish", "star_anise"]);
   assert.ok([...Object.values(small.items), ...Object.values(standard.items)].every((quantity) => quantity === 10));

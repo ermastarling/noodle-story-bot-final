@@ -5,7 +5,7 @@
   "rewards": {
     "participation": { "coins": 750, "sxp": 1500, "rep": 0, "bundle": "small" },
     "ranks": [
-      { "from": 1, "to": 1, "coins": 5000, "sxp": 7500, "rep": 500, "badge": true, "recipe_clue": { "fallback_coins": 500 } },
+      { "from": 1, "to": 1, "coins": 5000, "sxp": 7500, "rep": 500, "badge": true, "recipe_clue": { "fallback_coins": 500 }, "bundle": "standard" },
       { "from": 2, "to": 2, "coins": 3000, "sxp": 5000, "rep": 300, "bundle": "standard" },
       { "from": 3, "to": 3, "coins": 1500, "sxp": 2500, "rep": 100, "bundle": "standard" },
       { "from": 4, "to": 4, "coins": 1500, "sxp": 1500, "rep": 75, "bundle": "standard" },

@@ -293,6 +293,21 @@ test("an accepted order without a board position is not delivered again from the
   assert.equal(saved(userId).lifetime.orders_served, matching.length);
 });
 
+test("an accepted order saved without its details is delivered once, as by hand", async () => {
+  const userId = addPlayer();
+  await board(userId);
+  const orderId = await firstBoardOrder(userId, "classic_soy_ramen");
+  change(userId, (player) => {
+    player.orders.accepted = { [orderId]: { accepted_at: 1000, expires_at: null } };
+    player.inv_bowls = bowl("classic_soy_ramen", 1);
+  });
+  const { expected, actual } = await compare(userId, () => serve(userId, [orderId]));
+  assert.equal(expected.lifetime.orders_served, 1);
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(acceptedIds(userId), []);
+  assert.equal(bowlCount(userId), 0);
+});
+
 test("nothing to deliver, an unhired Courier and an open Takeout shift change nothing", async () => {
   const userId = addPlayer({ inv_bowls: bowl("simple_broth", 2) });
   const none = await deliver(userId);

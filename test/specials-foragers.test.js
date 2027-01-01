@@ -142,21 +142,18 @@ test("five finds earn the participation reward without the exclusive recipe", as
   }
 });
 
-test("ranks 2 to 5 receive Star Anise and the exclusive recipe, also with another Star Anise recipe", async () => {
+test("ranks 1 to 5 receive Star Anise and the exclusive recipe, also with another Star Anise recipe", async () => {
   mock.timers.setTime(END + 60 * MINUTE);
-  for (const userId of ["second", "winter-cook"]) {
+  for (const userId of ["leader", "second", "winter-cook"]) {
     const outcome = await claim(userId);
+    // First place also wins the badge.
+    assert.deepEqual(outcome.badges.map((badge) => badge.badge_id), userId === "leader" ? ["event_foragers_moon"] : []);
     assert.deepEqual(outcome.items, { star_anise: 10, black_garlic: 10, dew_greens: 10, petal_garnish: 10 });
     assert.ok(outcome.recipeGrants[0].recipes.includes(EXCLUSIVE));
     for (const recipeId of ["mushroom_miso", "braised_tofu_miso", EXCLUSIVE]) assert.ok(profile(userId).known_recipes.includes(recipeId));
     assert.equal((await claim(userId)).status, "already_claimed");
     assert.equal(profile(userId).known_recipes.filter((id) => id === EXCLUSIVE).length, 1);
   }
-  // First place earns the badge instead of a bundle.
-  const leader = await claim("leader");
-  assert.deepEqual(leader.badges.map((badge) => badge.badge_id), ["event_foragers_moon"]);
-  assert.deepEqual(leader.items, {});
-  assert.ok(!profile("leader").known_recipes.includes(EXCLUSIVE));
 });
 
 test("the exclusive recipe waits with Star Anise when the stack is full", async () => {

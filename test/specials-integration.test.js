@@ -346,6 +346,9 @@ test("first place gets the event badge once through the claim button", async () 
   assert.ok(replies.findIndex((payload) => /reward has been claimed!/.test(JSON.stringify(payload))) > refreshed);
   const after = profile("leader");
   assert.equal(after.coins, before.coins + 5750);
+  const gained = (itemId) => (after.inv_ingredients[itemId] ?? 0) - (before.inv_ingredients[itemId] ?? 0);
+  for (const itemId of ["broth_black_garlic", "broth_fire", "broth_floral", "topping_brisket"]) assert.equal(gained(itemId), 10, itemId);
+  for (const recipeId of ["spicy_black_garlic_ramen", "ember_spice_ramen", "mist_garden_udon", "brisket_rich_ramen"]) assert.ok(after.known_recipes.includes(recipeId));
   assert.equal(after.rep, before.rep + 500);
   assert.deepEqual(after.profile.badges, ["event_moonlit_night_market"]);
   assert.equal(Object.keys(after.clues_owned ?? {}).length, 0);
