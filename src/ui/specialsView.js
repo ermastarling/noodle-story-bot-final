@@ -56,9 +56,10 @@ export function formatSpecialItemPickerName(name, itemId, live) {
 }
 
 const MAX_LISTED_RECIPES = 5;
+const NUMBER_WORDS = { 5: "five" };
 
 // Tells the player which of their recipes score and what to do next.
-function buildScoringHelp({ recipeNames, stock, bundle }) {
+function buildScoringHelp({ live, recipeNames, stock, bundle }) {
   const listed = recipeNames.slice(0, MAX_LISTED_RECIPES).join(", ");
   const more = recipeNames.length - MAX_LISTED_RECIPES;
   const ready = [
@@ -69,9 +70,15 @@ function buildScoringHelp({ recipeNames, stock, bundle }) {
     recipeNames.length ? `Your recipes that score: ${listed}${more > 0 ? ` and ${more} more` : ""}` : "",
     ready.length
       ? `Ready to use: ${ready.join(", ")}`
-      : "You don't have any event ingredients yet. Buy one from the market, cook with it, then serve the bowl to score."
+      : STOCK_HELP[live.special.score_source]
   ].filter(Boolean).join("\n");
 }
+
+// Kitchen events: the same list of scoring recipes, but the broth has to be simmered first.
+const STOCK_HELP = {
+  [SCORE_SOURCES.MARKET_BOWLS]: "You don't have any event ingredients yet. Buy one from the market, cook with it, then serve the bowl to score.",
+  [SCORE_SOURCES.KITCHEN_BOWLS]: "You don't have any event broths yet. Simmer one in the kitchen, cook with it, then serve the bowl to score."
+};
 
 function buildForageHelp({ live, forageableIds, bundle }) {
   const names = live.eligibleItemIds.filter((itemId) => forageableIds.includes(itemId)).map((itemId) => bundle.items[itemId].name);
@@ -84,8 +91,21 @@ function buildForageHelp({ live, forageableIds, bundle }) {
 // The menu where a player earns points.
 const SOURCE_BUTTONS = {
   [SCORE_SOURCES.MARKET_BOWLS]: { label: "Buy", sub: "buy", icon: "cart" },
-  [SCORE_SOURCES.FORAGE_GATHERS]: { label: "Forage", sub: "forage", icon: "forage" }
+  [SCORE_SOURCES.FORAGE_GATHERS]: { label: "Forage", sub: "forage", icon: "forage" },
+  [SCORE_SOURCES.GARDEN_HARVESTS]: { label: "Garden", sub: "garden", icon: "garden" },
+  [SCORE_SOURCES.KITCHEN_BOWLS]: { label: "Kitchen", sub: "kitchen", icon: "kitchen" },
+  [SCORE_SOURCES.FISHING_CATCHES]: { label: "Fishing", sub: "fishing", icon: "fishing" },
+  [SCORE_SOURCES.BOWLS_SERVED]: { label: "Orders", sub: "orders", icon: "orders" },
+  [SCORE_SOURCES.ORDERS_SERVED]: { label: "Orders", sub: "orders", icon: "orders" },
+  [SCORE_SOURCES.SHARED_ORDERS]: { label: "Party", route: "noodle-social", sub: "party", icon: "party" }
 };
+
+function buildHelp({ live, recipeNames, stock, forageableIds, bundle }) {
+  const source = live.special.score_source;
+  if (source === SCORE_SOURCES.FORAGE_GATHERS) return buildForageHelp({ live, forageableIds, bundle });
+  if (STOCK_HELP[source]) return buildScoringHelp({ live, recipeNames, stock, bundle });
+  return live.special.help ?? "";
+}
 
 function actionRow({ userId, showLeaderboard, claimableCount, live }) {
   const source = SOURCE_BUTTONS[live?.special.score_source];
@@ -100,7 +120,7 @@ function actionRow({ userId, showLeaderboard, claimableCount, live }) {
             style: 3
           })]
         : []),
-      ...(source ? [button({ label: source.label, customId: `noodle:nav:${source.sub}:${userId}`, icon: source.icon })] : []),
+      ...(source ? [button({ label: source.label, customId: `${source.route ?? "noodle"}:nav:${source.sub}:${userId}`, icon: source.icon })] : []),
       button({ label: "Specials Schedule", customId: `noodle:nav:event_schedule:${userId}`, icon: "calendar" }),
       ...(showLeaderboard
         ? [button({ label: "Leaderboard", customId: `noodle:nav:event_leaderboard:${userId}`, icon: "leaderboard" })]
@@ -109,7 +129,7 @@ function actionRow({ userId, showLeaderboard, claimableCount, live }) {
   };
 }
 
-export function buildSpecialsPage({ userId, live = null, next = null, standing = null, claimableCount = 0, showLeaderboard = false, recipeNames = [], stock = null, forageableIds = [], bundle }) {
+export function buildSpecialsPage({ userId, live = null, next = null, standing = null, claimableCount = 0, showLeaderboard = false, recipeNames = [], stock = null, forageableIds = [], community = null, bundle }) {
   const row = actionRow({ userId, showLeaderboard, claimableCount, live });
   if (!live) {
     return [
@@ -122,16 +142,16 @@ export function buildSpecialsPage({ userId, live = null, next = null, standing =
     ];
   }
   const { special } = live;
-  const eligible = live.eligibleItemIds.map((itemId) => bundle.items[itemId].name).join(", ");
+  const eligible = special.eligible_actions ?? live.eligibleItemIds.map((itemId) => bundle.items[itemId].name).join(", ");
+  const help = buildHelp({ live, recipeNames, stock, forageableIds, bundle });
   const nextMilestone = live.milestones.find((milestone) => milestone > (standing?.score ?? 0));
   return [
     text(`## Live Story Special: ${special.name}`),
     text(`✨ **${special.name} is live!**\n*${special.tagline}*\n${special.description}\nEnds ${formatSpecialDate(live.endsAt)}.`),
     text(`Scoring rules: ${special.scoring_rule}\nPoints eligible: ${eligible}`),
-    text(special.score_source === SCORE_SOURCES.FORAGE_GATHERS
-      ? buildForageHelp({ live, forageableIds, bundle })
-      : buildScoringHelp({ recipeNames, stock, bundle })),
+    ...(help ? [text(help)] : []),
     text([
+      community ? `Your server's goal: **${community.score}/${community.target}**` : "",
       `Your score: **${standing?.score ?? 0}${nextMilestone ? `/${nextMilestone}` : ""}**`,
       standing?.rank ? `Your rank: **${formatRank(standing.rank)}**` : ""
     ].filter(Boolean).join("\n")),
@@ -205,10 +225,35 @@ export function buildSpecialEndedCard(result, bundle) {
     title: `${result.eventName} has ended!`,
     details: [
       `**${result.eventName} has ended!**`,
-      `You finished ${formatRank(result.rank)} with ${result.score} ${result.scoreName}.`,
+      ...(result.rank ? [`You finished ${formatRank(result.rank)} with ${result.score} ${result.scoreName}.`] : []),
       ...(result.rewards.length
         ? [`Rewards: ${formatSpecialRewardSummary(result.rewards, bundle)}\nOpen \`/noodle event\` to claim any you haven't collected.`]
         : [])
+    ],
+    tone: "info"
+  };
+}
+
+export function buildSpecialCommunityCard(goal, bundle) {
+  return {
+    title: `Live Story Special: ${goal.eventName}`,
+    details: [
+      `**${goal.eventName} goal reached!** Your server reached ${goal.score}/${goal.target}.\n`
+        + `Shop owners with at least ${NUMBER_WORDS[goal.minimum] ?? goal.minimum} qualifying actions can claim ${formatSpecialRewardSummary([goal.reward], bundle)}! Open \`/noodle event\` to claim it.`
+    ],
+    tone: "success"
+  };
+}
+
+const TRIAL_SKILL_NAMES = { garden: "Garden", kitchen: "Kitchen", fishing: "Fishing" };
+
+export function buildSpecialTrialCard({ eventName, skill }) {
+  const skillName = TRIAL_SKILL_NAMES[skill];
+  return {
+    title: `${eventName} — ${skillName}`,
+    details: [
+      `**${eventName} — ${skillName}**`,
+      `This weekend's Story Special temporarily unlocks ${skillName} for you for the duration of the event!`
     ],
     tone: "info"
   };

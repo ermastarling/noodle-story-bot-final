@@ -110,7 +110,9 @@ console.log(`[startup] Node.js ${process.version}`);
   const { STARTER_PROFILE } = await import("./constants.js");
   const { FORAGE_ITEM_IDS } = await import("./game/forage.js");
   const { isFishingUnlocked, FISHING_ITEM_IDS, FISHING_RECIPE_IDS } = await import("./game/fishing.js");
-  const { getKitchenUnlockState, KITCHEN_BROTH_RECIPES } = await import("./game/kitchen.js");
+  const { hasSkillAccess } = await import("./game/specialTrial.js");
+  const { specialsSchedule } = await import("./game/specialsSchedule.js");
+  const { KITCHEN_BROTH_RECIPES } = await import("./game/kitchen.js");
   const { getCustomEmojiEntries } = await import("./ui/icons.js");
   const { resolveStoreBundleSpecId } = await import("./game/storeBundles.js");
   const { grantWebhookPurchase } = await import("./game/storeWebhookPurchase.js");
@@ -1211,8 +1213,8 @@ console.log(`[startup] Node.js ${process.version}`);
     }
 
     // If the kitchen is unlocked, also expose forageables needed for unlocked broths
-    const { unlocked: kitchenUnlocked } = getKitchenUnlockState(player);
-    if (kitchenUnlocked) {
+    const kitchenAccess = hasSkillAccess(player, "kitchen", { schedule: specialsSchedule, now: Date.now() });
+    if (kitchenAccess) {
       const brothIds = Object.keys(KITCHEN_BROTH_RECIPES ?? {});
       for (const brothId of brothIds) {
         const recipe = KITCHEN_BROTH_RECIPES[brothId] ?? [];
@@ -4110,7 +4112,7 @@ console.log(`[startup] Node.js ${process.version}`);
         if (sub === "fishing" && focused.name === "item") {
           telemetryRoute = "autocomplete:fishing";
           const serverId = interaction.guildId;
-          if (!serverId || !isFishingUnlocked(getPlayerLiteOrDefault(serverId, interaction.user.id))) return interaction.respond([]);
+          if (!serverId || !hasSkillAccess(getPlayerLiteOrDefault(serverId, interaction.user.id), "fishing", { schedule: specialsSchedule, now: Date.now() })) return interaction.respond([]);
           const results = (FISHING_ITEM_IDS ?? [])
             .map(id => ({ id, name: content.items?.[id]?.name ?? id }))
             .filter(x =>

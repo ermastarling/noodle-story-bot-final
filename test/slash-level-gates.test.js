@@ -153,5 +153,5 @@ test("fishing suggestions are empty while fishing is locked", () => {
   const source = fs.readFileSync(path.join(root, "src/index.js"), "utf8");
   const start = source.indexOf('telemetryRoute = "autocomplete:fishing"');
   const block = source.slice(start, source.indexOf("FISHING_ITEM_IDS", start));
-  assert.match(block, /!isFishingUnlocked\(getPlayerLiteOrDefault\(serverId, interaction\.user\.id\)\)\) return interaction\.respond\(\[\]\)/);
+  assert.match(block, /!hasSkillAccess\(getPlayerLiteOrDefault\(serverId, interaction\.user\.id\), "fishing", .+\)\) return interaction\.respond\(\[\]\)/);
 });

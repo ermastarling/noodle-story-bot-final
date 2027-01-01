@@ -1,14 +1,25 @@
-// Noodle Story Specials: scores, frozen results and reward claims.
-// Scores are written inside the serve transaction that owns the replay ledger row.
+// Noodle Story Specials: scores, community goals, frozen results and reward claims.
+// Scores are written inside the transaction of the action that earned them.
 import { getPlayerStorageServerId } from "../db/index.js";
 import { mutatePlayerWithLock } from "../infra/playerMutation.js";
 import { nowTs } from "../util/time.js";
 import { makeStreamRng } from "../util/rng.js";
 import { grantBadge } from "./badges.js";
+import { isFishingUnlocked } from "./fishing.js";
 import { applyDiscovery, getDiscoverableRecipes, unlockRecipeForPlayer } from "./discovery.js";
 import { limitIngredientsToCapacity } from "./inventory.js";
 import { getLearnedRecipes } from "./resilience.js";
 import { applySxpLevelUp } from "./serve.js";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function resolveBundle(contents) {
+  return {
+    items: { ...(contents?.items ?? {}) },
+    recipes: [...(contents?.recipes ?? [])],
+    recipes_with_item: { ...(contents?.recipes_with_item ?? {}) }
+  };
+}
 
 function resolveReward(reward, special) {
   const contents = reward.bundle ? special.bundles[reward.bundle] : null;
@@ -16,26 +27,33 @@ function resolveReward(reward, special) {
     coins: reward.coins,
     sxp: reward.sxp,
     rep: reward.rep,
-    items: { ...(contents?.items ?? {}) },
-    recipes: [...(contents?.recipes ?? [])],
-    recipes_with_item: { ...(contents?.recipes_with_item ?? {}) },
+    ...resolveBundle(contents),
+    ...(contents?.without_fishing ? { without_fishing: resolveBundle(contents.without_fishing) } : {}),
     recipe_clue: reward.recipe_clue ?? null,
     badge: reward.badge ? { badge_id: special.badge.badge_id, name: special.badge.name } : null
   };
 }
 
-// First place wins the event badge. A winner who already owns it receives the recipe clue instead.
-function settleBadge(player, reward) {
-  if (!reward?.badge) return reward;
-  return player.profile?.badges?.includes(reward.badge.badge_id)
-    ? { ...reward, badge: null }
-    : { ...reward, recipe_clue: null };
+// Picks what this player gets. First place wins the event badge, or the recipe clue when they already own
+// it. A bundle with fish is replaced for players who have not unlocked Fishing.
+export function settleReward(player, reward) {
+  const { without_fishing: withoutFishing, ...settled } = reward;
+  if (withoutFishing && !isFishingUnlocked(player)) Object.assign(settled, withoutFishing);
+  if (settled.badge) {
+    if (player.profile?.badges?.includes(settled.badge.badge_id)) settled.badge = null;
+    else settled.recipe_clue = null;
+  }
+  return settled;
 }
 
 // Stored with the first score, so later content edits cannot change an event that has started.
 function buildInstanceConfig(live) {
+  const { community } = live.special;
   return {
     name: live.special.name,
+    ...(community
+      ? { community: { minimum: community.minimum, reward: resolveReward(community.reward, live.special) } }
+      : {}),
     score_name: live.special.score_name,
     participation_minimum: live.participationMinimum,
     participation: resolveReward(live.rewards.participation, live.special),
@@ -51,9 +69,86 @@ export function getParticipationReward(live) {
   return resolveReward(live.rewards.participation, live.special);
 }
 
-// Must run inside the transaction that commits the serve. Returns null when nothing was scored.
+function dayNumber(timestamp) {
+  return Math.floor(timestamp / DAY_MS);
+}
+
+// Must run inside the transaction that commits the serve.
+export function recordServeActivity(db, { guildId, userId, bowls, now = nowTs() }) {
+  if (!db.inTransaction) throw new Error("Serve activity must be saved with the serve");
+  if (!guildId || !(bowls > 0)) return;
+  db.prepare(`INSERT INTO serve_activity (guild_id,day,user_id,bowls) VALUES (?,?,?,?)
+    ON CONFLICT(guild_id,day,user_id) DO UPDATE SET bowls=bowls+excluded.bowls`)
+    .run(guildId, dayNumber(now), userId, bowls);
+}
+
+// Counts active players over the full days before the event, so the target does not depend on when the
+// first bowl is served.
+function getCommunityTarget(db, live, guildId) {
+  const { active_days: activeDays, minimum, floor, per_player: perPlayer } = live.special.community;
+  const startDay = dayNumber(live.startsAt);
+  const { active } = db.prepare(`SELECT COUNT(*) AS active FROM (SELECT 1 FROM serve_activity
+    WHERE guild_id=? AND day>=? AND day<? GROUP BY user_id HAVING SUM(bowls)>=?)`)
+    .get(guildId, startDay - activeDays, startDay, minimum);
+  return { active, target: Math.max(floor, active * perPlayer) };
+}
+
+function addCommunityPoints(db, { live, guildId, userId, points }) {
+  if (!live.special.community || !guildId) return;
+  const added = db.prepare("UPDATE special_communities SET score=score+? WHERE instance_id=? AND guild_id=?")
+    .run(points, live.instanceId, guildId);
+  if (!added.changes) {
+    const { active, target } = getCommunityTarget(db, live, guildId);
+    db.prepare("INSERT INTO special_communities (instance_id,guild_id,active_players,target,score) VALUES (?,?,?,?,?)")
+      .run(live.instanceId, guildId, active, target, points);
+  }
+  db.prepare(`INSERT INTO special_community_scores (instance_id,guild_id,user_id,score) VALUES (?,?,?,?)
+    ON CONFLICT(instance_id,guild_id,user_id) DO UPDATE SET score=score+excluded.score`)
+    .run(live.instanceId, guildId, userId, points);
+}
+
+// The goal to show on the event page, also before the first point in this server.
+export function getCommunityProgress(db, { live, guildId }) {
+  if (!live?.special.community || !guildId) return null;
+  return db.prepare("SELECT score, target FROM special_communities WHERE instance_id=? AND guild_id=?")
+    .get(live.instanceId, guildId) ?? { score: 0, target: getCommunityTarget(db, live, guildId).target };
+}
+
+// Every reached goal that this player helped with enough. With separate profiles per server, a profile
+// only sees its own server's goal.
+function listReachedCommunityGoals(db, { serverId, userId }) {
+  const guildId = getPlayerStorageServerId(serverId) === serverId ? serverId : null;
+  return db.prepare(`SELECT s.instance_id, c.score, c.target, s.notified_at, i.config_json, i.ends_at, s.score AS own_score
+    FROM special_community_scores s
+    JOIN special_communities c ON c.instance_id=s.instance_id AND c.guild_id=s.guild_id
+    JOIN special_instances i ON i.instance_id=s.instance_id
+    WHERE s.user_id=? AND (? IS NULL OR s.guild_id=?) AND c.score>=c.target ORDER BY i.ends_at, s.rowid`).all(userId, guildId, guildId)
+    .map((row) => ({ ...row, config: JSON.parse(row.config_json) }))
+    .filter((row) => row.own_score >= row.config.community.minimum);
+}
+
+// Goals reached since the player last looked. One card and one reward per event, also when the player
+// helped in several servers.
+export function takeCommunityGoals(db, player, { serverId, userId, now = nowTs() }) {
+  const goals = new Map();
+  for (const row of listReachedCommunityGoals(db, { serverId, userId })) {
+    if (now >= row.ends_at) continue;
+    const seen = goals.get(row.instance_id);
+    goals.set(row.instance_id, { row: seen?.row ?? row, notified: Boolean(seen?.notified || row.notified_at) });
+  }
+  return [...goals.values()].filter((goal) => !goal.notified).map(({ row }) => {
+    db.prepare("UPDATE special_community_scores SET notified_at=? WHERE instance_id=? AND user_id=?")
+      .run(now, row.instance_id, userId);
+    return {
+      eventName: row.config.name, score: row.score, target: row.target, minimum: row.config.community.minimum,
+      reward: settleReward(player, row.config.community.reward)
+    };
+  });
+}
+
+// Must run inside the transaction that commits the action. Returns null when nothing was scored.
 export function awardSpecialPoints(db, { live, serverId, userId, points, now = nowTs() }) {
-  if (!db.inTransaction) throw new Error("Special points must be saved with the serve that earned them");
+  if (!db.inTransaction) throw new Error("Special points must be saved with the action that earned them");
   if (!live || !Number.isSafeInteger(points) || points <= 0 || now < live.startsAt || now >= live.endsAt) return null;
   const storageServerId = getPlayerStorageServerId(serverId);
   db.prepare(`INSERT INTO special_instances (instance_id,event_id,starts_at,ends_at,config_json)
@@ -66,6 +161,7 @@ export function awardSpecialPoints(db, { live, serverId, userId, points, now = n
     ON CONFLICT(instance_id,server_id,user_id) DO UPDATE SET score=score+excluded.score, updated_at=excluded.updated_at
     RETURNING score`)
     .get(live.instanceId, storageServerId, userId, points, now);
+  addCommunityPoints(db, { live, guildId: serverId, userId, points });
   return { before: score - points, after: score };
 }
 
@@ -145,6 +241,15 @@ export function listClaimableSpecialRewards(db, { serverId, userId }) {
     WHERE r.server_id=? AND r.user_id=? AND r.reward_json IS NOT NULL AND c.completed_at IS NULL ORDER BY i.ends_at`).all(storageServerId, userId)) {
     add(row, "rank", JSON.parse(row.config_json), JSON.parse(row.reward_json));
   }
+  const listed = new Set();
+  for (const row of listReachedCommunityGoals(db, { serverId, userId })) {
+    if (listed.has(row.instance_id)) continue;
+    listed.add(row.instance_id);
+    const claim = db.prepare(`SELECT pending_items_json, completed_at FROM special_claims
+      WHERE instance_id=? AND server_id=? AND user_id=? AND component='community'`).get(row.instance_id, storageServerId, userId);
+    if (claim && claim.completed_at !== null) continue;
+    add({ ...row, pending_items_json: claim?.pending_items_json ?? null }, "community", row.config, row.config.community.reward);
+  }
   return claimable;
 }
 
@@ -214,7 +319,7 @@ export async function claimSpecialRewards(db, { serverId, userId, bundle, badges
     const outcome = { status: "claimed", eventNames: [], coins: 0, sxp: 0, rep: 0, items: {}, badges: [], clues: [], recipeGrants: [], pending: false };
     let changed = false;
     for (const claim of claimable) {
-      const entry = { ...claim, reward: settleBadge(player, claim.reward) };
+      const entry = { ...claim, reward: settleReward(player, claim.reward) };
       const first = entry.pendingItems === null;
       const recipes = [];
       if (first) {
@@ -269,13 +374,23 @@ export function takeEndedSpecialResults(db, player, { serverId, userId, now = no
   const rows = db.prepare(`SELECT r.instance_id, r.score, r.final_rank, r.reward_json, i.config_json
     FROM special_results r JOIN special_instances i ON i.instance_id=r.instance_id
     WHERE r.server_id=? AND r.user_id=? AND r.notified_at IS NULL ORDER BY i.ends_at`).all(storageServerId, userId);
+  if (!rows.length) return [];
+  const communityGoals = new Set(listReachedCommunityGoals(db, { serverId, userId }).map((row) => row.instance_id));
   return rows.map((row) => {
     db.prepare("UPDATE special_results SET notified_at=? WHERE instance_id=? AND server_id=? AND user_id=?")
       .run(now, row.instance_id, storageServerId, userId);
     const config = JSON.parse(row.config_json);
     const rewards = [];
-    if (row.score >= config.participation_minimum) rewards.push(config.participation);
-    if (row.reward_json) rewards.push(settleBadge(player, JSON.parse(row.reward_json)));
-    return { eventName: config.name, scoreName: config.score_name, score: row.score, rank: row.final_rank, rewards };
+    if (row.score >= config.participation_minimum) rewards.push(settleReward(player, config.participation));
+    if (row.reward_json) rewards.push(settleReward(player, JSON.parse(row.reward_json)));
+    if (communityGoals.has(row.instance_id)) rewards.push(settleReward(player, config.community.reward));
+    return {
+      instanceId: row.instance_id,
+      eventName: config.name,
+      scoreName: config.score_name,
+      score: row.score,
+      rank: row.final_rank,
+      rewards
+    };
   });
 }

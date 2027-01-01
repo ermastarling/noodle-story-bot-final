@@ -52,7 +52,6 @@ import {
   loadNewsContent,
   loadGameUpdatesContent,
   loadUpdateGiftsContent,
-  loadSpecialsContent
 } from "../content/index.js";
 import { buildSettingsMap } from "../settings/resolve.js";
 import {
@@ -79,32 +78,37 @@ import { newPlayerProfile, trackLastKitchen } from "../game/player.js";
 import { newServerState } from "../game/server.js";
 import { isRecipeCookAvailableForCurrentSeasonEvent, resolveEffectiveSeason, resolveSeasonOccurrence } from "../game/seasons.js";
 import { rollMarket, rollPlayerMarketStock, sellPrice, MARKET_ITEM_IDS } from "../game/market.js";
+import { ensureSpecialTrial, hasSkillAccess, recordTrialItems } from "../game/specialTrial.js";
+import { creditSpecialPoints, takeSpecialNotices } from "../game/specialsNotices.js";
+import { specialsSchedule } from "../game/specialsSchedule.js";
 import {
   allocateSpecialBowls,
-  getForagePoints,
+  getActionPoints,
+  getGatherPoints,
+  getHarvestPoints,
   getLiveSpecial,
   getSpecialRecipeIds,
   getSpecialStock,
   getNextMonthSpecials,
   getUpcomingSpecials,
   isEventRewardRecipe,
-  loadSpecialsSchedule,
   markSpecialBowls,
   mergeSpecialBowls,
+  recordSpecialBroths,
   recordSpecialPurchase,
+  SCORE_SOURCES,
   takeSpecialBowl,
   useSpecialIngredient
 } from "../game/specials.js";
 import {
-  awardSpecialPoints,
   claimSpecialRewards,
   finalizeDueSpecials,
+  getCommunityProgress,
   getLatestEndedSpecial,
-  getParticipationReward,
   getSpecialLeaderboard,
   getSpecialStanding,
   listClaimableSpecialRewards,
-  takeEndedSpecialResults
+  recordServeActivity
 } from "../game/specialsLedger.js";
 import {
   ensureDailyOrdersForPlayer,
@@ -290,7 +294,6 @@ import { getActiveEvent, getActiveEventEffects, getEventWindow, getActiveEventRe
 import { calculateStaffEffects } from "../game/staff.js";
 import {
   ensureGardenState,
-  isGardenUnlocked,
   getGardenUnlockState,
   acknowledgeGardenUnlock,
   addSeeds,
@@ -369,14 +372,11 @@ import { buildDailyMenuV2Message } from "../ui/dailyMenuV2.js";
 import {
   buildSpecialClaimCards,
   buildSpecialClaimMessage,
-  buildSpecialEndedCard,
-  buildSpecialMilestoneCards,
   buildSpecialsLeaderboardPage,
   buildSpecialsPage,
   buildSpecialsSchedulePage,
   formatSpecialItemName,
-  formatSpecialItemPickerName,
-  formatSpecialRewardSummary
+  formatSpecialItemPickerName
 } from "../ui/specialsView.js";
 import { buildAchievementsV2Message } from "../ui/achievementsV2.js";
 import { buildProfileBadgesV2Message, getProfileBadgePage } from "../ui/profileBadgesV2.js";
@@ -601,6 +601,20 @@ function getTakeoutCounterLabel() {
 function normalizeSeasonTag(value) {
   const normalized = String(value ?? "").trim().toLowerCase();
   return normalized || null;
+}
+
+// What the player can use now: a permanent unlock, or temporary access during a Special. Upgrades, staff
+// and fish recipes check the permanent unlock instead.
+function canUseSkill(player, skill) {
+  return hasSkillAccess(player, skill, { schedule: specialsSchedule, now: nowTs() });
+}
+
+function getKitchenAccess(player) {
+  return { ...getKitchenUnlockState(player), unlocked: canUseSkill(player, "kitchen") };
+}
+
+function getFishingAccess(player) {
+  return { ...getFishingUnlockState(player), unlocked: canUseSkill(player, "fishing") };
 }
 
 function syncServerSeasonFromSettings(serverState, settings) {
@@ -872,11 +886,8 @@ function enqueuePersistentV2NoticeCards(player, notices = []) {
 }
 
 // Saves event points and queues milestone cards. Runs inside the transaction of the action that earned them.
-function creditSpecialPoints(player, { live, serverId, userId, points, now }) {
-  const score = awardSpecialPoints(db, { live, serverId, userId, points, now });
-  if (!score) return;
-  const rewardSummary = formatSpecialRewardSummary([getParticipationReward(live)], content);
-  enqueuePersistentV2NoticeCards(player, buildSpecialMilestoneCards({ live, ...score, rewardSummary }));
+function awardSpecial(player, options) {
+  enqueuePersistentV2NoticeCards(player, creditSpecialPoints(db, player, { ...options, bundle: content }));
 }
 
 function resolvePersistentV2NoticeCards(player, menuKey) {
@@ -1034,7 +1045,6 @@ const specializationsContent = loadSpecializationsContent();
 const decorContent = loadDecorContent();
 const decorSetsContent = loadDecorSetsContent();
 const eventsContent = loadEventsContent();
-const specialsSchedule = loadSpecialsSchedule(loadSpecialsContent, { bundle: baseContent, marketItemIds: MARKET_ITEM_IDS, forageItemIds: FORAGE_ITEM_IDS, badges: badgesContent });
 const newsContent = loadNewsContent();
 const content = withEventRecipes(baseContent, eventsContent);
 const eventRecipeSeasonIndex = buildEventRecipeSeasonMap(eventsContent);
@@ -2002,7 +2012,14 @@ function catchUpTakeout(player, { userId, serverId, server, now = nowTs() }) {
   });
 }
 
-function autoHarvestWithQuestProgress(player, userId, effects, now, questOptions) {
+// Points for emptied plots, and the trial record of what was picked.
+function creditHarvest(player, harvest, { serverId, userId, now }) {
+  const live = getLiveSpecial(specialsSchedule, now);
+  recordTrialItems(player, live, harvest.added);
+  awardSpecial(player, { live, serverId, userId, points: getHarvestPoints(live, harvest.completedYields), now });
+}
+
+function autoHarvestWithQuestProgress(player, { serverId, userId }, effects, now, questOptions) {
   const result = autoHarvestReadyPlots(player, content, effects, {
     now,
     capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, player, effects)
@@ -2013,6 +2030,7 @@ function autoHarvestWithQuestProgress(player, userId, effects, now, questOptions
       amount: result.completedPlots
     }, now, questOptions);
   }
+  creditHarvest(player, result, { serverId, userId, now });
   return result;
 }
 
@@ -4043,6 +4061,7 @@ function normalizePlayer(p) {
     p.seasons = { last_seen: null, last_rewarded_from: null, last_rewarded_at: null };
   }
   ensureTakeoutState(p);
+  ensureSpecialTrial(p, getLiveSpecial(specialsSchedule, nowTs()));
   return p;
 }
 
@@ -4376,7 +4395,7 @@ function getUnlockedIngredientIds(player, contentBundle) {
   }
 
   // If the kitchen is unlocked, also expose forageables needed for unlocked broths
-  const { unlocked: kitchenUnlocked } = getKitchenUnlockState(player);
+  const { unlocked: kitchenUnlocked } = getKitchenAccess(player);
   if (kitchenUnlocked) {
     const brothIds = Object.keys(KITCHEN_BROTH_RECIPES ?? {});
     for (const brothId of brothIds) {
@@ -6983,6 +7002,7 @@ function buildForagePickerRows({ userId, player, randomPrimary = true, page = 0 
 }
 
 function buildForageMenuPayload({
+  serverId,
   userId,
   player,
   ownerUser,
@@ -6994,7 +7014,7 @@ function buildForageMenuPayload({
   page = 0,
   selectedItemId = null
 }) {
-  const gardenUnlocked = isGardenUnlocked(player);
+  const gardenUnlocked = canUseSkill(player, "garden");
   const now = nowTs();
   const combinedEffects = calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects);
   const forageBaseCooldownMs = 2 * 60 * 1000;
@@ -7005,7 +7025,7 @@ function buildForageMenuPayload({
     ? `${getIcon("forage")} You're ready to forage. Choose how you'd like to forage below.`
     : `${getIcon("cooldown")} You can forage again <t:${forageNextTs}:R>.`;
   if (combinedEffects.garden_autoharvest) {
-    autoHarvestWithQuestProgress(player, userId, combinedEffects, now, questOptions);
+    autoHarvestWithQuestProgress(player, { serverId, userId }, combinedEffects, now, questOptions);
   }
 
   const { actionRow, pickerRow, pageRow, forageCount, safePage, totalPages } = buildForagePickerRows({
@@ -7133,7 +7153,7 @@ function buildFishingMenuPayload({
   page = 0,
   selectedItemId = null
 }) {
-  const gardenUnlocked = isGardenUnlocked(player);
+  const gardenUnlocked = canUseSkill(player, "garden");
   const now = nowTs();
   const combinedEffects = calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects);
   const fishingCooldownMs = getFishingCooldownMs(combinedEffects);
@@ -7417,10 +7437,10 @@ const commit = async (payload, { skipProfilePreparation = false } = {}) => {
       persistentNoticeState = db
         ? await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
           normalizePlayer(player);
-          const ended = takeEndedSpecialResults(db, player, { serverId, userId });
-          enqueuePersistentV2NoticeCards(player, ended.map((entry) => buildSpecialEndedCard(entry, content)));
+          const specials = takeSpecialNotices(db, player, { serverId, userId, now: nowTs(), bundle: content });
+          enqueuePersistentV2NoticeCards(player, specials.cards);
           const result = resolvePersistentV2NoticeCards(player, `noodle:${sub}`);
-          return { result, save: result.changed || ended.length > 0 || isNew };
+          return { result, save: result.changed || specials.changed || isNew };
         })
         : resolvePersistentV2NoticeCards(ensurePlayer(serverId, userId), `noodle:${sub}`);
     } catch (error) {
@@ -9389,9 +9409,9 @@ if (sub === "pantry") {
     const rawPage = opt.getInteger("page") ?? overrides?.integers?.page ?? 0;
     const pantryStartMs = performance.now();
     const phaseMs = {};
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
     const now = nowTs();
     const combinedEffects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
     const lastActiveAt = db ? (getLastActiveAt(db, serverId, userId) || now) : now;
@@ -9684,8 +9704,8 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
     const now = nowTs();
     const page = opt.getInteger("page") ?? 0;
     const combinedEffects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
     const lastActiveAt = db ? (getLastActiveAt(db, serverId, userId) || now) : now;
 
     const set = buildSettingsMap(settingsCatalog, s.settings);
@@ -9715,7 +9735,7 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
       p.notifications.pending_pantry_messages.push(...spoilageMessages);
     }
 
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
     const capacity = getKitchenCapacity(p, combinedEffects);
     const pendingMessages = p.notifications?.pending_pantry_messages ?? [];
     if (pendingMessages.length > 0) {
@@ -9885,15 +9905,20 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
       }
 
       const remainingToRemove = { ...accepted };
+      const collectedBatches = [];
       kitchen.active_batches = (kitchen.active_batches ?? []).filter((batch) => {
         const remaining = remainingToRemove[batch.broth_id] ?? 0;
         const isReady = (batch.ready_at ?? 0) <= now;
         if (isReady && remaining > 0) {
           remainingToRemove[batch.broth_id] = remaining - 1;
+          collectedBatches.push(batch);
           return false;
         }
         return true;
       });
+      const liveSpecial = getLiveSpecial(specialsSchedule, now);
+      recordSpecialBroths(p, liveSpecial, collectedBatches);
+      recordTrialItems(p, liveSpecial, accepted);
 
       const collectedLines = Object.entries(accepted)
         .map(([id, qty]) => `**${qty}× ${displayItemName(id)}**`)
@@ -10841,7 +10866,9 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
         return finalize(renderStatus(`${getIcon("basket")} You need a ready bowl of **${displayRecipeName(selectedRecipeId)}** first.`, { ephemeral: true }));
       }
 
-      creditSpecialPoints(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
+      specialPoints += getActionPoints(liveSpecial, SCORE_SOURCES.BOWLS_SERVED, servedCount);
+      awardSpecial(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
+      recordServeActivity(db, { guildId: serverId, userId, bowls: servedCount, now });
 
       const serveResults = [
         `Served **${servedCount}× ${displayRecipeName(selectedRecipeId)}** from ${getTakeoutCounterLabel()}.`,
@@ -11032,7 +11059,7 @@ if (sub === "recipes") {
   if (isBrothPage) {
     pageTitle = `**Broths (${brothLines.length})**${brothPages > 1 ? ` — Page ${brothPageIndex + 1}/${brothPages}` : ""}`;
     pageBody = [
-      getKitchenUnlockState(p).unlocked ? null : `${getIcon("lock")} Reach shop level ${KITCHEN_UNLOCK_LEVEL} to unlock the kitchen.`,
+      getKitchenAccess(p).unlocked ? null : `${getIcon("lock")} Reach shop level ${KITCHEN_UNLOCK_LEVEL} to unlock the kitchen.`,
       ...brothLines.slice(brothPageIndex * recipesPerPage, (brothPageIndex + 1) * recipesPerPage)
     ].filter(Boolean).join("\n\n");
   } else if (isCluePage) {
@@ -11342,6 +11369,7 @@ if (sub === "event" || sub === "event_schedule" || sub === "event_leaderboard") 
         recipeNames: scoringRecipeIds.map((recipeId) => content.recipes[recipeId].name),
         stock: live ? getSpecialStock(player, live) : null,
         forageableIds: getAllowedForageIdsForPlayer(player),
+        community: getCommunityProgress(db, { live, guildId: serverId }),
         bundle: content
       }),
       ...normalizeComponents([noodleAboutNewsNavRow(userId, { active: "event" }), backRow], 0)
@@ -12328,12 +12356,13 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
     catchUpTakeout(p, { userId, serverId, server: s, now });
 
     const forageMenuStartMs = performance.now();
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
     const rawPickerPage = Number(opt.getInteger("page") ?? 0);
     const pickerPage = Number.isFinite(rawPickerPage) ? Math.max(0, rawPickerPage) : 0;
     const selectedItemId = String(opt.getString("item") ?? "").trim() || null;
     const payload = buildForageMenuPayload({
+      serverId,
       userId,
       player: p,
       ownerUser: interaction.member ?? interaction.user,
@@ -12356,16 +12385,16 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
   /* ---------------- FORAGE ---------------- */
   if (sub === "forage") {
     const forageActionStartMs = performance.now();
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
     const rawPickerPage = Number(opt.getInteger("page") ?? 0);
     const pickerPage = Number.isFinite(rawPickerPage) ? Math.max(0, rawPickerPage) : 0;
     const itemId = opt.getString("item") ?? null;
     const isExplicitRandomForage = navSource === "forage_random" || isTutorialStepFromRouting(p, "intro_forage");
     ensureGardenState(p);
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestWithQuestProgress(p, userId, combinedEffects, now, questOptions);
+      autoHarvestWithQuestProgress(p, { serverId, userId }, combinedEffects, now, questOptions);
     }
     const _gardenState = getGardenActionState(p, combinedEffects);
     const foragePickerRows = buildForagePickerRows({ userId, player: p, randomPrimary: false, page: pickerPage });
@@ -12394,6 +12423,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
 
     if (!selectedForageItemId && !isExplicitRandomForage) {
       return commitState(buildForageMenuPayload({
+        serverId,
         userId,
         player: p,
         ownerUser: interaction.member ?? interaction.user,
@@ -12557,8 +12587,8 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
     advanceTutorial(p, "forage");
     applyQuestProgress(p, questsContent, userId, { type: "forage", amount: 1 }, now);
     const liveSpecial = getLiveSpecial(specialsSchedule, now);
-    creditSpecialPoints(p, {
-      live: liveSpecial, serverId, userId, points: getForagePoints(liveSpecial, inventoryResult.added), now
+    awardSpecial(p, {
+      live: liveSpecial, serverId, userId, points: getGatherPoints(liveSpecial, SCORE_SOURCES.FORAGE_GATHERS, inventoryResult.added), now
     });
 
     const fishLines = [];
@@ -12665,8 +12695,8 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
 
   /* ---------------- FISHING ---------------- */
   // Every way in checks the level here: the slash command, the menu button and controls on old messages.
-  if ((sub === "fishing" || sub === "fishing_menu") && !isFishingUnlocked(p)) {
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
+  if ((sub === "fishing" || sub === "fishing_menu") && !canUseSkill(p, "fishing")) {
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
     const lockedEmbed = buildMenuEmbed({
       title: `${getIcon("fishing")} Fishing`,
       description: [
@@ -12682,7 +12712,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
       components: [
         noodleFeatureInfoRow(userId, {
           active: "fishing",
-          gardenUnlocked: isGardenUnlocked(p),
+          gardenUnlocked: canUseSkill(p, "garden"),
           kitchenUnlocked,
           kitchenJustUnlocked,
           fishingUnlocked: false
@@ -12694,8 +12724,8 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
 
   if (sub === "fishing_menu") {
     ensureFishingState(p);
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
     const rawPickerPage = Number(opt.getInteger("page") ?? 0);
     const pickerPage = Number.isFinite(rawPickerPage) ? Math.max(0, rawPickerPage) : 0;
     const selectedItemId = String(opt.getString("item") ?? "").trim() || null;
@@ -12717,9 +12747,9 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
   if (sub === "fishing") {
     ensureFishingState(p);
     unlockNoticePlayer = p;
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
     const now = nowTs();
     const rawPickerPage = Number(opt.getInteger("page") ?? 0);
     const pickerPage = Number.isFinite(rawPickerPage) ? Math.max(0, rawPickerPage) : 0;
@@ -12867,7 +12897,8 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
     }
 
     const inventoryResult = applyFishingDrops(p, accepted);
-    const newlyUnlockedRecipes = unlockFishingRecipesFromDrops(p, inventoryResult.added);
+    // Temporary access during a Special never teaches fish recipes.
+    const newlyUnlockedRecipes = isFishingUnlocked(p) ? unlockFishingRecipesFromDrops(p, inventoryResult.added) : [];
     setFishingCooldown(p, now);
 
     if (!Object.keys(inventoryResult.added).length) {
@@ -12892,8 +12923,13 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
       p.lifetime.fish_caught = (p.lifetime.fish_caught || 0) + totalCaught;
       applyQuestProgress(p, questsContent, userId, { type: "fishing_catch", amount: totalCaught }, now);
     }
+    const liveSpecial = getLiveSpecial(specialsSchedule, now);
+    recordTrialItems(p, liveSpecial, inventoryResult.added);
+    awardSpecial(p, {
+      live: liveSpecial, serverId, userId, points: getGatherPoints(liveSpecial, SCORE_SOURCES.FISHING_CATCHES, inventoryResult.added), now
+    });
 
-    const catchLines = Object.entries(inventoryResult.added).map(([id, q]) => `• **${q}×** ${displayItemName(id)}`);
+    const catchLines = Object.entries(inventoryResult.added).map(([id, q]) => `• **${q}×** ${formatSpecialItemName(displayItemName(id), id, liveSpecial)}`);
     const groupedLinesText = catchLines.length ? catchLines.join("\n") : "_Nothing caught._";
 
     const unlockLines = [];
@@ -12931,12 +12967,12 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
   /* ---------------- GARDEN ---------------- */
   if (sub === "garden") {
     const page = Math.max(0, Math.min(1, opt.getInteger("page") ?? 0));
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
     let autoHarvestResult = null;
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestResult = autoHarvestWithQuestProgress(p, userId, combinedEffects, now, questOptions);
+      autoHarvestResult = autoHarvestWithQuestProgress(p, { serverId, userId }, combinedEffects, now, questOptions);
     }
 
     if (!gardenUnlocked) {
@@ -12983,10 +13019,10 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
 
   /* ---------------- COMPOST ---------------- */
   if (sub === "compost") {
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestWithQuestProgress(p, userId, combinedEffects, now, questOptions);
+      autoHarvestWithQuestProgress(p, { serverId, userId }, combinedEffects, now, questOptions);
     }
     const _gardenState = getGardenActionState(p, combinedEffects);
     const navRows = [
@@ -13118,11 +13154,11 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
   }
 
   if (sub === "plant") {
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
     let autoHarvestResult = null;
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestResult = autoHarvestWithQuestProgress(p, userId, combinedEffects, now, questOptions);
+      autoHarvestResult = autoHarvestWithQuestProgress(p, { serverId, userId }, combinedEffects, now, questOptions);
     }
     const _gardenState = getGardenActionState(p, combinedEffects);
     const navRows = [
@@ -13191,10 +13227,10 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
   }
 
   if (sub === "harvest") {
-    const gardenUnlocked = isGardenUnlocked(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
     let autoHarvestResult = null;
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestResult = autoHarvestWithQuestProgress(p, userId, combinedEffects, now, questOptions);
+      autoHarvestResult = autoHarvestWithQuestProgress(p, { serverId, userId }, combinedEffects, now, questOptions);
     }
     const _gardenState = getGardenActionState(p, combinedEffects);
     const navRows = [
@@ -13254,6 +13290,7 @@ ${lines.join("\n")}`;
     if (completedPlots > 0) {
       applyQuestProgress(p, questsContent, userId, { type: "garden_harvest", amount: completedPlots }, now);
     }
+    creditHarvest(p, harvestResult, { serverId, userId, now });
 
     const baseDesc = view.embed?.data?.description ?? view.embed?.description ?? "";
     view.embed.setDescription(`${summary}\n\n${baseDesc}`);
@@ -13615,7 +13652,9 @@ ${lines.join("\n")}`;
       .filter(([q]) => q !== "salvage")
       .reduce((sum, [, c]) => sum + (c ?? 0), 0);
     applyGuaranteedExcellent(qualityCounts, guaranteedExcellent, successTotal);
-    const specialBowls = allocateSpecialBowls(qualityCounts, { portions: specialPortions, quantity: qtyToCook });
+    const specialBowls = allocateSpecialBowls(qualityCounts, {
+      portions: specialPortions, quantity: qtyToCook, noBonus: liveSpecial?.special.score_source === SCORE_SOURCES.KITCHEN_BOWLS
+    });
     for (const [quality, count] of Object.entries(qualityCounts)) {
       const stack = addBowlsWithQuality(p, recipeId, r.tier, quality, count);
       markSpecialBowls(stack, liveSpecial, specialBowls[quality]);
@@ -14710,7 +14749,10 @@ ${lines.join("\n")}`;
       }
     }
 
-    creditSpecialPoints(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
+    specialPoints += getActionPoints(liveSpecial, SCORE_SOURCES.BOWLS_SERVED, servedCount)
+      + getActionPoints(liveSpecial, SCORE_SOURCES.ORDERS_SERVED, servedCount);
+    awardSpecial(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
+    recordServeActivity(db, { guildId: serverId, userId, bowls: servedCount, now });
 
     if (servedCount > 0 && isOrderBoardExhausted(p)) {
       p.orders_depleted_day = dayKeyUTC();
@@ -16856,8 +16898,8 @@ if (kind === "action" && action === "compost" && interaction.isButton?.()) {
     active: "compost",
     includeGardenButton: false,
     includeKitchenButton: true,
-    kitchenUnlocked: getKitchenUnlockState(p).unlocked,
-    kitchenJustUnlocked: getKitchenUnlockState(p).justUnlocked,
+    kitchenUnlocked: getKitchenAccess(p).unlocked,
+    kitchenJustUnlocked: getKitchenAccess(p).justUnlocked,
     showGardenActions: true,
     canCompost: _gardenState.canCraft,
     canHarvest: _gardenState.hasHarvestable
@@ -16973,8 +17015,8 @@ if (interaction.isSelectMenu?.() && kind === "garden" && action === "compost_sel
     active: "compost",
     includeGardenButton: false,
     includeKitchenButton: true,
-    kitchenUnlocked: getKitchenUnlockState(p).unlocked,
-    kitchenJustUnlocked: getKitchenUnlockState(p).justUnlocked,
+    kitchenUnlocked: getKitchenAccess(p).unlocked,
+    kitchenJustUnlocked: getKitchenAccess(p).justUnlocked,
     showGardenActions: true,
     canCompost: _gardenState.canCraft,
     canHarvest: _gardenState.hasHarvestable
@@ -17153,8 +17195,8 @@ if (interaction.isButton?.() && kind === "garden" && action === "compost_add") {
     active: "compost",
     includeGardenButton: false,
     includeKitchenButton: true,
-    kitchenUnlocked: getKitchenUnlockState(p).unlocked,
-    kitchenJustUnlocked: getKitchenUnlockState(p).justUnlocked,
+    kitchenUnlocked: getKitchenAccess(p).unlocked,
+    kitchenJustUnlocked: getKitchenAccess(p).justUnlocked,
     showGardenActions: true,
     canCompost: _gardenState.canCraft,
     canHarvest: _gardenState.hasHarvestable

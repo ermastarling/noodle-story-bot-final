@@ -56,7 +56,9 @@ import {
   clearExpiredBlessings
 } from "../game/social.js";
 import { getActiveEvent, withEventRecipes } from "../game/events.js";
-import { takeEndedSpecialResults } from "../game/specialsLedger.js";
+import { getActionPoints, getLiveSpecial, SCORE_SOURCES } from "../game/specials.js";
+import { creditSpecialPoints, takeSpecialNotices } from "../game/specialsNotices.js";
+import { specialsSchedule } from "../game/specialsSchedule.js";
 import { resolveEffectiveSeason } from "../game/seasons.js";
 import { buildSettingsMap } from "../settings/resolve.js";
 import { grantEventBadgesForKnownRecipes } from "../game/badges.js";
@@ -69,7 +71,6 @@ import { shouldRetainPersistentPartyNotice } from "../game/socialNoticeRouting.j
 import { containsProfanity } from "../util/profanity.js";
 import { normalizeRawContainerPayload } from "../util/rawPayload.js";
 import { getIcon, getButtonEmoji } from "../ui/icons.js";
-import { buildSpecialEndedCard } from "../ui/specialsView.js";
 import {
   buildComponentsV2PayloadWithNoticeCards,
   MESSAGE_FLAG_IS_COMPONENTS_V2
@@ -1283,10 +1284,10 @@ async function prepareSocialPayload(interaction, payload = {}) {
     try {
       const noticeState = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
         const refreshed = refreshSocialProfile(player);
-        const ended = takeEndedSpecialResults(db, player, { serverId, userId });
-        for (const entry of ended) queuePersistentV2NoticeCard(player, buildSpecialEndedCard(entry, content));
+        const specials = takeSpecialNotices(db, player, { serverId, userId, now: nowTs(), bundle: content });
+        for (const card of specials.cards) queuePersistentV2NoticeCard(player, card);
         const result = resolvePersistentV2NoticeCards(player, resolveSocialMenuKey(interaction));
-        return { result, save: result.changed || refreshed || ended.length > 0 || isNew };
+        return { result, save: result.changed || refreshed || specials.changed || isNew };
       });
       if (noticeState.notices.length > 0) {
         sourcePayload = applyPersistentNoticeCards(sourcePayload, noticeState.notices);
@@ -4489,6 +4490,9 @@ async function handleComponent(interaction) {
             const recipeTier = recipe.tier === "seasonal" && recipe.season && recipe.season !== season
               ? null
               : recipe.tier;
+            // Every contributor scores, but an order that one player filled alone does not count.
+            const liveSpecial = getLiveSpecial(specialsSchedule, completedAt);
+            const specialPoints = getActionPoints(liveSpecial, SCORE_SOURCES.SHARED_ORDERS, contributorIds.length >= 2 ? 1 : 0);
             for (const contributorId of contributorIds) {
               const { coinsReward, repReward, sxpReward } = contributorRewards[contributorId];
               const player = getPlayer(db, serverId, contributorId, { fresh: true }) ?? newPlayerProfile(contributorId);
@@ -4516,6 +4520,10 @@ async function handleComponent(interaction) {
                 type: "serve", amount: servings, recipeTier
               }, completedAt, questOptions);
               applySxpLevelUp(player);
+              const cards = creditSpecialPoints(db, player, {
+                live: liveSpecial, serverId, userId: contributorId, points: specialPoints, now: completedAt, bundle: content
+              });
+              for (const card of cards) queuePersistentV2NoticeCard(player, card);
               upsertPlayer(db, serverId, contributorId, player, null, player.schema_version);
             }
             completeSharedOrder(db, sharedOrder.shared_order_id);
