@@ -34,6 +34,28 @@
           "recipes": ["brisket_rich_ramen", "ember_spice_ramen", "mist_garden_udon", "spicy_black_garlic_ramen"]
         }
       }
+    },
+    {
+      "event_id": "foragers_moon",
+      "name": "Forager’s Moon",
+      "tagline": "The moon is high, and the fields are full of hidden flora.",
+      "description": "Forage eligible ingredients, each successful find counts, including repeat finds.",
+      "icon": "event_foragers_moon",
+      "badge_id": "event_foragers_moon",
+      "score_source": "forage_gathers",
+      "scoring_rule": "One point each time you forage and find an eligible ingredient.",
+      "score_name": "points",
+      "bundles": {
+        "small": {
+          "items": { "night_herbs": 10, "ember_peppers": 10 },
+          "recipes": ["herb_hill_udon", "hot_pepper_ramen"]
+        },
+        "standard": {
+          "items": { "star_anise": 10, "black_garlic": 10, "dew_greens": 10, "petal_garnish": 10 },
+          "recipes": ["mushroom_miso", "braised_tofu_miso", "herb_hill_udon"],
+          "recipes_with_item": { "star_anise": "starfall_grove_noodles" }
+        }
+      }
     }
   ],
   "instances": [
@@ -46,23 +68,37 @@
       "eligible_item_ids": ["noodles_wheat", "noodles_ramen", "broth_rich_stock", "topping_grilled_chicken", "spice_sesame_oil"]
     },
     {
+      "instance_id": "foragers_moon:2027-01-09",
+      "event_id": "foragers_moon",
+      "starts_at": "2027-01-09T08:00:00.000Z",
+      "ends_at": "2027-01-11T08:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["scallions", "carrots", "citrus_slices", "dew_greens", "black_garlic"]
+    },
+    {
       "instance_id": "moonlit_night_market:2027-02-27",
       "event_id": "moonlit_night_market",
       "starts_at": "2027-02-27T08:00:00.000Z",
       "ends_at": "2027-03-01T08:00:00.000Z",
       "enabled": true,
       "eligible_item_ids": ["broth_soy", "noodles_udon", "noodles_thin", "topping_braised_tofu", "spice_chili_oil"]
+    },
+    {
+      "instance_id": "foragers_moon:2027-03-06",
+      "event_id": "foragers_moon",
+      "starts_at": "2027-03-06T08:00:00.000Z",
+      "ends_at": "2027-03-08T08:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["scallions", "forest_mushrooms", "petal_garnish", "ember_peppers", "night_herbs"]
     }
   ],
   "announced": [
-    { "event_id": "foragers_moon", "name": "Forager’s Moon", "icon": "event_foragers_moon", "starts_at": "2027-01-09T08:00:00.000Z", "ends_at": "2027-01-11T08:00:00.000Z" },
     { "event_id": "community_cook_off", "name": "Community Cook-Off", "icon": "event_community_cook_off", "starts_at": "2027-01-16T08:00:00.000Z", "ends_at": "2027-01-19T08:00:00.000Z" },
     { "event_id": "golden_ladle_rush", "name": "Golden Ladle Rush", "icon": "event_golden_ladle_rush", "starts_at": "2027-01-23T08:00:00.000Z", "ends_at": "2027-01-25T08:00:00.000Z" },
     { "event_id": "garden_bloom_festival", "name": "Garden Bloom Festival", "icon": "event_garden_bloom_festival", "starts_at": "2027-01-30T08:00:00.000Z", "ends_at": "2027-02-01T08:00:00.000Z" },
     { "event_id": "brothmakers_weekend", "name": "Brothmaker’s Weekend", "icon": "event_brothmakers_weekend", "starts_at": "2027-02-06T08:00:00.000Z", "ends_at": "2027-02-08T08:00:00.000Z" },
     { "event_id": "shared_table_relay", "name": "Shared Table Relay", "icon": "event_shared_table_relay", "starts_at": "2027-02-13T08:00:00.000Z", "ends_at": "2027-02-15T08:00:00.000Z" },
     { "event_id": "dockside_derby", "name": "Dockside Derby", "icon": "event_dockside_derby", "starts_at": "2027-02-20T08:00:00.000Z", "ends_at": "2027-02-22T08:00:00.000Z" },
-    { "event_id": "foragers_moon", "name": "Forager’s Moon", "icon": "event_foragers_moon", "starts_at": "2027-03-06T08:00:00.000Z", "ends_at": "2027-03-08T08:00:00.000Z" },
     { "event_id": "community_cook_off", "name": "Community Cook-Off", "icon": "event_community_cook_off", "starts_at": "2027-03-13T08:00:00.000Z", "ends_at": "2027-03-16T08:00:00.000Z" },
     { "event_id": "golden_ladle_rush", "name": "Golden Ladle Rush", "icon": "event_golden_ladle_rush", "starts_at": "2027-03-20T08:00:00.000Z", "ends_at": "2027-03-22T08:00:00.000Z" },
     { "event_id": "garden_bloom_festival", "name": "Garden Bloom Festival", "icon": "event_garden_bloom_festival", "starts_at": "2027-03-27T08:00:00.000Z", "ends_at": "2027-03-29T08:00:00.000Z" },
