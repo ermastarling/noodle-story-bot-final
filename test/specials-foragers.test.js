@@ -120,31 +120,47 @@ test("other ingredients and a full pantry earn nothing, and a failed save undoes
   assert.equal(score("full"), 0);
 });
 
-test("five finds earn the reward, and everyone who receives Star Anise learns the exclusive recipe", async () => {
-  for (const userId of ["five", "winter-cook"]) {
+test("five finds earn the participation reward without the exclusive recipe", async () => {
+  for (const [userId, finds] of [["leader", 6], ["second", 5], ["winter-cook", 5], ["full-stack", 5]]) {
     save(userId, (player) => {
-      // The winter recipe already uses Star Anise; the exclusive recipe is still part of the reward.
       if (userId === "winter-cook") player.known_recipes = ["classic_soy_ramen", "winter_hearth_noodles"];
     });
-    let last;
-    for (let index = 0; index < 5; index += 1) last = await forage(userId);
-    assert.equal(score(userId), 5);
-    assert.match(last, /Forager’s Moon participation milestone reached!/);
-    assert.match(last, /750c · 1500 SXP · Night Herbs × 10 · Star Anise × 10/);
+    let fifth;
+    for (let index = 1; index <= finds; index += 1) {
+      const shown = await forage(userId);
+      if (index === 5) fifth = shown;
+    }
+    assert.equal(score(userId), finds);
+    assert.match(fifth, /Forager’s Moon participation milestone reached!/);
+    assert.match(fifth, /750c · 1500 SXP · Night Herbs × 10 · Ember Peppers × 10/);
     const outcome = await claim(userId);
     assert.equal(outcome.status, "claimed");
-    assert.deepEqual(outcome.items, { night_herbs: 10, star_anise: 10 });
-    assert.ok(profile(userId).known_recipes.includes(EXCLUSIVE));
-    assert.ok(profile(userId).known_recipes.includes("herb_hill_udon"));
+    assert.deepEqual(outcome.items, { night_herbs: 10, ember_peppers: 10 });
+    for (const recipeId of ["herb_hill_udon", "hot_pepper_ramen"]) assert.ok(profile(userId).known_recipes.includes(recipeId));
+    assert.ok(!profile(userId).known_recipes.includes(EXCLUSIVE));
+    assert.equal((await claim(userId)).status, "already_claimed");
+  }
+});
+
+test("ranks 2 to 5 receive Star Anise and the exclusive recipe, also with another Star Anise recipe", async () => {
+  mock.timers.setTime(END + 60 * MINUTE);
+  for (const userId of ["second", "winter-cook"]) {
+    const outcome = await claim(userId);
+    assert.deepEqual(outcome.items, { star_anise: 10, black_garlic: 10, dew_greens: 10, petal_garnish: 10 });
+    assert.ok(outcome.recipeGrants[0].recipes.includes(EXCLUSIVE));
+    for (const recipeId of ["mushroom_miso", "braised_tofu_miso", EXCLUSIVE]) assert.ok(profile(userId).known_recipes.includes(recipeId));
     assert.equal((await claim(userId)).status, "already_claimed");
     assert.equal(profile(userId).known_recipes.filter((id) => id === EXCLUSIVE).length, 1);
   }
+  // First place earns the badge instead of a bundle.
+  const leader = await claim("leader");
+  assert.deepEqual(leader.badges.map((badge) => badge.badge_id), ["event_foragers_moon"]);
+  assert.deepEqual(leader.items, {});
+  assert.ok(!profile("leader").known_recipes.includes(EXCLUSIVE));
 });
 
 test("the exclusive recipe waits with Star Anise when the stack is full", async () => {
   const userId = "full-stack";
-  save(userId);
-  for (let index = 0; index < 5; index += 1) await forage(userId);
   const fill = (quantity) => {
     const player = profile(userId);
     player.inv_ingredients = { ...player.inv_ingredients, star_anise: quantity };
@@ -158,31 +174,30 @@ test("the exclusive recipe waits with Star Anise when the stack is full", async 
   const coins = profile(userId).coins;
   fill(0);
   const second = await claim(userId);
-  assert.deepEqual(second.items, { star_anise: 10 });
+  assert.equal(second.items.star_anise, 10);
   assert.deepEqual(second.recipeGrants.map(({ recipes }) => recipes), [[EXCLUSIVE]]);
   assert.equal(profile(userId).coins, coins);
   assert.ok(profile(userId).known_recipes.includes(EXCLUSIVE));
 });
 
 test("only its owners see the exclusive recipe, and it stays usable after the event", async () => {
-  assert.match(await run("new-player", "recipes"), /Discovered Recipes \(1\/(\d+)\)/);
   const total = async (userId) => Number((await run(userId, "recipes")).match(/Discovered Recipes \(\d+\/(\d+)\)/)[1]);
-  assert.equal(await total("five"), await total("new-player") + 1);
+  assert.equal(await total("second"), await total("limits") + 1);
 
-  mock.timers.setTime(END + 60 * MINUTE);
-  const before = score("five");
-  await forage("five");
-  assert.equal(score("five"), before);
-  const player = profile("five");
+  const before = score("second");
+  await forage("second");
+  assert.equal(score("second"), before);
+  const player = profile("second");
   player.known_recipes = [EXCLUSIVE];
   player.inv_ingredients = Object.fromEntries(bundle.recipes[EXCLUSIVE].ingredients.map(({ item_id: id }) => [id, 20]));
   player.orders = { accepted: {} };
   player.orders_day = null;
-  upsertPlayer(db, guildId, "five", player, null, player.schema_version);
-  await run("five", "orders");
-  assert.match(await run("five", "accept"), /Starfall Grove Noodles/);
-  await run("new-player", "orders");
-  assert.doesNotMatch(await run("new-player", "accept"), /Starfall Grove Noodles/);
-  await run("five", "cook", { strings: { recipe: EXCLUSIVE }, integers: { quantity: 1 } });
-  assert.ok(Object.values(profile("five").inv_bowls).some((bowl) => bowl.recipe_id === EXCLUSIVE));
+  upsertPlayer(db, guildId, "second", player, null, player.schema_version);
+  await run("second", "orders");
+  assert.match(await run("second", "accept"), /Starfall Grove Noodles/);
+  await run("limits", "orders");
+  assert.doesNotMatch(await run("limits", "accept"), /Starfall Grove Noodles/);
+  // Each bowl has a small chance to fail, so one alone would fail this test now and then.
+  await run("second", "cook", { strings: { recipe: EXCLUSIVE }, integers: { quantity: 10 } });
+  assert.ok(Object.values(profile("second").inv_bowls).some((entry) => entry.recipe_id === EXCLUSIVE));
 });

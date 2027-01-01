@@ -47,13 +47,13 @@
       "score_name": "points",
       "bundles": {
         "small": {
-          "items": { "night_herbs": 10, "star_anise": 10 },
-          "recipes": ["herb_hill_udon"],
-          "recipes_with_item": { "star_anise": "starfall_grove_noodles" }
+          "items": { "night_herbs": 10, "ember_peppers": 10 },
+          "recipes": ["herb_hill_udon", "hot_pepper_ramen"]
         },
         "standard": {
-          "items": { "black_garlic": 10, "dew_greens": 10, "ember_peppers": 10, "petal_garnish": 10 },
-          "recipes": ["mushroom_miso", "braised_tofu_miso", "hot_pepper_ramen", "herb_hill_udon"]
+          "items": { "star_anise": 10, "black_garlic": 10, "dew_greens": 10, "petal_garnish": 10 },
+          "recipes": ["mushroom_miso", "braised_tofu_miso", "herb_hill_udon"],
+          "recipes_with_item": { "star_anise": "starfall_grove_noodles" }
         }
       }
     }

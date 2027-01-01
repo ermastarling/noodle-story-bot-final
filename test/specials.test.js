@@ -350,14 +350,19 @@ test("a forage scores once when it brings home an eligible ingredient", () => {
 
 test("Forager's Moon bundles hold the approved items and never give the exclusive recipe away", () => {
   const { small, standard } = foragers[0].special.bundles;
+  // Only ranks 2 to 5 receive Star Anise and with it the exclusive recipe.
+  assert.deepEqual(Object.keys(small.items).sort(), ["ember_peppers", "night_herbs"]);
+  assert.equal(small.recipes_with_item, undefined);
+  assert.deepEqual(standard.recipes_with_item, { star_anise: "starfall_grove_noodles" });
+  assert.deepEqual(foragers[0].rewards.ranks.filter((rank) => rank.bundle === "standard").map((rank) => rank.from), [2, 3, 4, 5]);
   assert.deepEqual([...Object.keys(small.items), ...Object.keys(standard.items)].sort(),
     ["black_garlic", "dew_greens", "ember_peppers", "night_herbs", "petal_garnish", "star_anise"]);
   assert.ok([...Object.values(small.items), ...Object.values(standard.items)].every((quantity) => quantity === 10));
   const content = loadSpecialsContent();
   const special = content.specials.find((entry) => entry.event_id === "foragers_moon");
-  delete special.bundles.small.recipes_with_item;
+  delete special.bundles.standard.recipes_with_item;
   assert.throws(() => buildSpecialsSchedule(content, options), /no recipe for star_anise/);
-  special.bundles.small.recipes.push("starfall_grove_noodles");
+  special.bundles.standard.recipes.push("starfall_grove_noodles");
   assert.throws(() => buildSpecialsSchedule(content, options), /must be tied to its item/);
 });
 
