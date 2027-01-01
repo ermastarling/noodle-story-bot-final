@@ -90,7 +90,7 @@ console.log(`[startup] Node.js ${process.version}`);
     getAllTimeStorePurchaseCount
   } = await import("./db/index.js");
   const { checkRateLimit } = await import("./infra/rateLimit.js");
-  const { emitTelemetry, runWithTelemetry } = await import("./infra/telemetry.js");
+  const { combineJobResults, emitTelemetry, runWithTelemetry } = await import("./infra/telemetry.js");
   emitTelemetry("process_start", { nodeVersion: process.version });
   const { withInteractionPerf, getInteractionPerfSnapshot } = await import("./infra/perfMetrics.js");
   const { getIdempotentResult } = await import("./infra/idempotency.js");
@@ -1951,13 +1951,14 @@ console.log(`[startup] Node.js ${process.version}`);
     return headers;
   }
 
+  // Returns true after an update, "skipped" when there was nothing to send, and false on a failure.
   async function updateSingleBotListServerCount(config, serverCount, userCount, { reason = "event" } = {}) {
     if (config?.enabled === false) {
       if (!disabledStatsSyncLogged.has(config.source)) {
         disabledStatsSyncLogged.add(config.source);
         console.log(`INFO: ${config.label} server count sync disabled (paused by env).`);
       }
-      return false;
+      return "skipped";
     }
 
     const endpoint = String(config?.endpoint || "").trim();
@@ -1968,7 +1969,7 @@ console.log(`[startup] Node.js ${process.version}`);
         disabledStatsSyncLogged.add(config.source);
         console.log(`INFO: ${config.label} server count sync disabled (missing URL or token).`);
       }
-      return false;
+      return "skipped";
     }
 
     const resolvedBotId = String(client.user?.id || sharedBotId || BOT_ID_FALLBACK || "").trim();
@@ -1996,15 +1997,15 @@ console.log(`[startup] Node.js ${process.version}`);
       : botListStatsMinIntervalMs;
     const nextAllowedAt = Number(nextStatsSyncAllowedAtBySource.get(sourceKey) || 0);
     if (nextAllowedAt > nowMs) {
-      return false;
+      return "skipped";
     }
 
     const previous = lastBotListStatsPushBySource.get(sourceKey) || null;
     if (previous && previous.serverCount === Number(serverCount) && previous.userCount === Number(userCount)) {
-      return false;
+      return "skipped";
     }
     if (previous && nowMs - Number(previous.sentAt || 0) < minIntervalMs) {
-      return false;
+      return "skipped";
     }
 
     try {
@@ -2062,12 +2063,11 @@ console.log(`[startup] Node.js ${process.version}`);
     const serverCount = Number(counts?.serverCount) || 0;
     const userCount = Number(counts?.userCount);
 
-    let anyUpdated = false;
+    const results = [];
     for (const config of botListStatsConfigs) {
-      const updated = await updateSingleBotListServerCount(config, serverCount, userCount, { reason });
-      anyUpdated = anyUpdated || updated;
+      results.push(await updateSingleBotListServerCount(config, serverCount, userCount, { reason }));
     }
-    return anyUpdated;
+    return combineJobResults(results);
   }
 
   function buildStatChannelName(label, count) {
@@ -2211,17 +2211,17 @@ console.log(`[startup] Node.js ${process.version}`);
   }
 
   async function updateOfficialStatsChannels(precomputedCounts = null, { reason = "event" } = {}) {
-    if (!officialStatsChannelsEnabled || !officialGuildId) return false;
+    if (!officialStatsChannelsEnabled || !officialGuildId) return "skipped";
     const isIntervalReason = reason === "interval";
 
     if (isIntervalReason && officialStatsUpdateInFlight) {
-      return false;
+      return "skipped";
     }
 
     const runUpdate = async () => {
       const nowMs = Date.now();
       if (isIntervalReason && nextOfficialStatsSyncAllowedAt > nowMs) {
-        return false;
+        return "skipped";
       }
       if (isIntervalReason) {
         nextOfficialStatsSyncAllowedAt = nowMs + officialStatsMinIntervalMs;
@@ -2250,7 +2250,7 @@ console.log(`[startup] Node.js ${process.version}`);
           && lastOfficialStatsPush.shopsCount === shopsCount
           && lastOfficialStatsPush.officialMemberCount === officialMemberCount
         ) {
-          return false;
+          return "skipped";
         }
 
         const serverResult = await ensureOfficialReadonlyStatsChannel(
