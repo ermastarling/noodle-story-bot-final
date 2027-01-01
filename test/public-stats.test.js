@@ -127,7 +127,8 @@ test("The bot serves its counts after startup without renaming a channel", async
 });
 
 const widget = fs.readFileSync(path.join(root, "docs/widget/noodle-stats-widget.html"), "utf8");
-const widgetScript = widget.match(/<script>([\s\S]*?)<\/script>/)[1];
+const between = (open, close) => widget.slice(widget.indexOf(open) + open.length, widget.lastIndexOf(close));
+const widgetScript = between("<script>", "</script>");
 
 async function runWidget(answer) {
   const makeNode = () => ({ textContent: "–", attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }, getAttribute: () => null });
@@ -182,5 +183,5 @@ test("The widget can be pasted into WordPress and matches its preview page", () 
   assert.doesNotMatch(widget, /&|\n\s*\n/, "WordPress changes ampersands and blank lines inside pasted scripts");
   assert.doesNotMatch(widgetScript, /innerHTML|secret|token/i);
   const preview = fs.readFileSync(path.join(root, "docs/widget/preview.html"), "utf8");
-  for (const part of [widgetScript, widget.match(/<style>([\s\S]*?)<\/style>/)[1]]) assert.ok(preview.includes(part));
+  for (const part of [widgetScript, between("<style>", "</style>")]) assert.ok(preview.includes(part));
 });
