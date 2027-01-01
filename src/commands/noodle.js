@@ -12664,6 +12664,34 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
   }
 
   /* ---------------- FISHING ---------------- */
+  // Every way in checks the level here: the slash command, the menu button and controls on old messages.
+  if ((sub === "fishing" || sub === "fishing_menu") && !isFishingUnlocked(p)) {
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
+    const lockedEmbed = buildMenuEmbed({
+      title: `${getIcon("fishing")} Fishing`,
+      description: [
+        "Cast your line to catch fish and seafood for recipes and gold-star broths.",
+        `${getIcon("lock")} Unlocks at shop level **${FISHING_UNLOCK_LEVEL}**.`
+      ].join("\n\n"),
+      user: interaction.member ?? interaction.user,
+      color: theme.colors.success
+    });
+    return commitState({
+      content: " ",
+      mainComponents: legacyEmbedsToV2TextComponentsForLegacy([lockedEmbed]), notices: [],
+      components: [
+        noodleFeatureInfoRow(userId, {
+          active: "fishing",
+          gardenUnlocked: isGardenUnlocked(p),
+          kitchenUnlocked,
+          kitchenJustUnlocked,
+          fishingUnlocked: false
+        }),
+        noodleMainMenuRow(userId)
+      ]
+    });
+  }
+
   if (sub === "fishing_menu") {
     ensureFishingState(p);
     const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
@@ -12671,34 +12699,6 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
     const rawPickerPage = Number(opt.getInteger("page") ?? 0);
     const pickerPage = Number.isFinite(rawPickerPage) ? Math.max(0, rawPickerPage) : 0;
     const selectedItemId = String(opt.getString("item") ?? "").trim() || null;
-
-    if (!fishingUnlocked) {
-      const gardenUnlocked = isGardenUnlocked(p);
-      const lockedEmbed = buildMenuEmbed({
-        title: `${getIcon("fishing")} Fishing`,
-        description: [
-          "Cast your line to catch fish and seafood for recipes and gold-star broths.",
-          `${getIcon("lock")} Unlocks at shop level **${FISHING_UNLOCK_LEVEL}**.`
-        ].join("\n\n"),
-        user: interaction.member ?? interaction.user,
-        color: theme.colors.success
-      });
-      return commitState({
-        content: " ",
-        mainComponents: legacyEmbedsToV2TextComponentsForLegacy([lockedEmbed]), notices: [],
-        components: [
-          noodleFeatureInfoRow(userId, {
-            active: "fishing",
-            gardenUnlocked,
-            kitchenUnlocked,
-            kitchenJustUnlocked,
-            fishingUnlocked,
-            fishingJustUnlocked
-          }),
-          noodleMainMenuRow(userId)
-        ]
-      });
-    }
 
     return commitState(buildFishingMenuPayload({
       userId,
@@ -12766,35 +12766,8 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
       }));
     }
 
-    if (fishingUnlocked && !p.fishing.first_visit_ack) {
+    if (!p.fishing.first_visit_ack) {
       p.fishing.first_visit_ack = true;
-    }
-
-    if (!fishingUnlocked) {
-      const lockedEmbed = buildMenuEmbed({
-        title: `${getIcon("fishing")} Fishing`,
-        description: [
-          "Cast your line to catch fish and seafood for recipes and gold-star broths.",
-          `${getIcon("lock")} Unlocks at shop level **${FISHING_UNLOCK_LEVEL}**.`
-        ].join("\n\n"),
-        user: interaction.member ?? interaction.user,
-        color: theme.colors.success
-      });
-      return commitState({
-        content: " ",
-        mainComponents: legacyEmbedsToV2TextComponentsForLegacy([lockedEmbed]), notices: [],
-        components: [
-          noodleFeatureInfoRow(userId, {
-            active: "fishing",
-            gardenUnlocked,
-            kitchenUnlocked,
-            kitchenJustUnlocked,
-            fishingUnlocked,
-            fishingJustUnlocked
-          }),
-          noodleMainMenuRow(userId)
-        ]
-      });
     }
 
     const fishingCooldownMs = getFishingCooldownMs(combinedEffects);
@@ -19108,6 +19081,7 @@ const noodleCommandData = new SlashCommandBuilder()
       .setName("garden")
       .setDescription("Tend your garden, seeds, and compost.")
   )
+  .addSubcommand((sc) => sc.setName("kitchen").setDescription("Simmer your own broths."))
   .addSubcommand((sc) =>
     sc
       .setName("forage")

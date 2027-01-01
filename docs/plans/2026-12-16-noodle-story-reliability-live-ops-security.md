@@ -1622,6 +1622,22 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Added the `/noodle kitchen` command
+  - Date: 2027-01-01
+  - File(s): `src/commands/noodle.js`, `test/components-v2.test.js`, `test/slash-level-gates.test.js`, this plan
+  - Change: The help page and the Kitchen unlock card named `/noodle kitchen`, which did not exist. It opens the Kitchen menu through the same code as the button. Approved by the maintainer; the description is the help page text, `Simmer your own broths.`
+  - Behavior impact: Below level 45 it shows the locked card. `/noodle` now uses all 25 slots that Discord allows.
+  - Risk and mitigation: The command appears only after the `Register Slash Commands` workflow has run for production.
+  - Verification: The command and the button on both sides of level 45, and a check that every `/noodle` command named in `noodle.js` exists. The full suite result is recorded in #278.
+
+- [x] The fishing command respects the fishing level
+  - Date: 2027-01-01
+  - File(s): `src/commands/noodle.js`, `src/index.js`, `test/slash-level-gates.test.js`, this plan
+  - Change: `/noodle fishing` without an item opened the menu before it checked the level. One check now runs ahead of every way into fishing. Item suggestions stay empty while fishing is locked. Reported by the maintainer from a level 62 account.
+  - Behavior impact: Below level 65 the command shows the same locked card as the button. Catching was already blocked, so nobody received fish early. All other `/noodle` commands were run at levels 1 and 62 and show nothing locked. Also recorded: #277 was merged as `3b7702c`.
+  - Risk and mitigation: The two copies of the locked card became one; the unlocked path is unchanged.
+  - Verification: Seven ways into locked fishing, Garden and Kitchen on both sides of their level, and a specialization above the player's level. The fishing test fails against the previous source. The full suite result is recorded in the pull request.
+
 - [x] A Courier delivery looks like a normal serve
   - Date: 2027-01-01
   - File(s): `src/game/courier.js`, `src/commands/noodle.js`, `test/courier.test.js`, this plan
