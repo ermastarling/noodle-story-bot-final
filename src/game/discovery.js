@@ -16,6 +16,7 @@ import { nowTs } from "../util/time.js";
 import { getActiveBlessing, BLESSING_EFFECTS } from "./social.js";
 import { FALLBACK_RECIPE_ID } from "./resilience.js";
 import { isFishingIngredientLocked } from "./fishing.js";
+import { isEventRewardRecipe } from "./specials.js";
 import { weightedPick } from "../util/rng.js";
 import { grantBadge } from "./badges.js";
 import { getIcon } from "../ui/icons.js";
@@ -35,7 +36,7 @@ function isRecipeActiveForEvent(recipe, activeEventId) {
   if (!activeEventId) return false;
   return String(recipe.event_id) === String(activeEventId);
 }
-export function unlockRecipeForPlayer(player, content, recipeId) {
+export function unlockRecipeForPlayer(player, content, recipeId, { asEventReward = false } = {}) {
   if (!player) return { ok: false, reason: "Missing player." };
   const normalizedRecipeId = String(recipeId ?? "").trim();
   if (!normalizedRecipeId) return { ok: false, reason: "Missing recipe id." };
@@ -56,6 +57,7 @@ export function unlockRecipeForPlayer(player, content, recipeId) {
       recipe
     };
   }
+  if (isEventRewardRecipe(recipe) && !asEventReward) return { ok: false, reason: "This recipe is only available as an event reward." };
 
   player.known_recipes.push(normalizedRecipeId);
   if (player.clues_owned?.[normalizedRecipeId]) {
@@ -99,7 +101,7 @@ export function getDiscoverableRecipes(player, content, { excludeCompletedClues 
   const cluesOwned = player.clues_owned || {};
   
   return allRecipes.filter(recipe => {
-    if (recipe.recipe_id === FALLBACK_RECIPE_ID) return false;
+    if (recipe.recipe_id === FALLBACK_RECIPE_ID || isEventRewardRecipe(recipe)) return false;
     // Skip if already known (including temp/scroll unlocks)
     if (knownRecipes.has(recipe.recipe_id)) return false;
 
@@ -145,7 +147,7 @@ function pickDuplicateEligibleRecipe(player, content, rng, { mode = "clue", acti
     : new Set(player.known_recipes || []);
 
   const candidates = allRecipes.filter((recipe) => {
-    if (!recipe || recipe.recipe_id === FALLBACK_RECIPE_ID) return false;
+    if (!recipe || recipe.recipe_id === FALLBACK_RECIPE_ID || isEventRewardRecipe(recipe)) return false;
     if (!ownedRecipeIds.has(recipe.recipe_id)) return false;
     if (!isRecipeActiveForEvent(recipe, activeEventId)) return false;
     if (recipe.tier === "seasonal" && (!activeSeason || recipe.season !== activeSeason)) return false;

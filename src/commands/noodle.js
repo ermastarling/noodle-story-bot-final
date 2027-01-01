@@ -81,11 +81,13 @@ import { isRecipeCookAvailableForCurrentSeasonEvent, resolveEffectiveSeason, res
 import { rollMarket, rollPlayerMarketStock, sellPrice, MARKET_ITEM_IDS } from "../game/market.js";
 import {
   allocateSpecialBowls,
+  getForagePoints,
   getLiveSpecial,
   getSpecialRecipeIds,
   getSpecialStock,
   getNextMonthSpecials,
   getUpcomingSpecials,
+  isEventRewardRecipe,
   loadSpecialsSchedule,
   markSpecialBowls,
   mergeSpecialBowls,
@@ -869,8 +871,8 @@ function enqueuePersistentV2NoticeCards(player, notices = []) {
   return true;
 }
 
-// Saves the points for served event bowls and queues milestone cards. Runs inside the serve transaction.
-function creditSpecialServes(player, { live, serverId, userId, points, now }) {
+// Saves event points and queues milestone cards. Runs inside the transaction of the action that earned them.
+function creditSpecialPoints(player, { live, serverId, userId, points, now }) {
   const score = awardSpecialPoints(db, { live, serverId, userId, points, now });
   if (!score) return;
   const rewardSummary = formatSpecialRewardSummary([getParticipationReward(live)], content);
@@ -1032,7 +1034,7 @@ const specializationsContent = loadSpecializationsContent();
 const decorContent = loadDecorContent();
 const decorSetsContent = loadDecorSetsContent();
 const eventsContent = loadEventsContent();
-const specialsSchedule = loadSpecialsSchedule(loadSpecialsContent, { bundle: baseContent, marketItemIds: MARKET_ITEM_IDS, badges: badgesContent });
+const specialsSchedule = loadSpecialsSchedule(loadSpecialsContent, { bundle: baseContent, marketItemIds: MARKET_ITEM_IDS, forageItemIds: FORAGE_ITEM_IDS, badges: badgesContent });
 const newsContent = loadNewsContent();
 const content = withEventRecipes(baseContent, eventsContent);
 const eventRecipeSeasonIndex = buildEventRecipeSeasonMap(eventsContent);
@@ -6927,9 +6929,10 @@ function buildForagePickerRows({ userId, player, randomPrimary = true, page = 0 
   const safePage = Math.min(Math.max(Number(page) || 0, 0), totalPages - 1);
   const pageIds = forageIds.slice(safePage * pageSize, (safePage + 1) * pageSize);
 
+  const liveSpecial = getLiveSpecial(specialsSchedule, nowTs());
   const forageOptions = pageIds
     .map((id) => ({
-      label: displayItemName(id).slice(0, 100),
+      label: formatSpecialItemPickerName(displayItemName(id), id, liveSpecial).slice(0, 100),
       value: id
     }))
     .slice(0, 25);
@@ -10838,7 +10841,7 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
         return finalize(renderStatus(`${getIcon("basket")} You need a ready bowl of **${displayRecipeName(selectedRecipeId)}** first.`, { ephemeral: true }));
       }
 
-      creditSpecialServes(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
+      creditSpecialPoints(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
 
       const serveResults = [
         `Served **${servedCount}× ${displayRecipeName(selectedRecipeId)}** from ${getTakeoutCounterLabel()}.`,
@@ -10939,7 +10942,9 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
 /* ---------------- RECIPES ---------------- */
 if (sub === "recipes") {
   const p = ensurePlayer(serverId, userId);
-  const allRecipeIds = new Set(Object.keys(content.recipes ?? {}));
+  // An event-exclusive recipe counts only for players who earned it.
+  const allRecipeIds = new Set(Object.keys(content.recipes ?? {})
+    .filter((id) => !isEventRewardRecipe(content.recipes[id]) || p.known_recipes?.includes(id)));
   for (const rid of FISHING_RECIPE_IDS) allRecipeIds.add(rid);
   const totalRecipes = allRecipeIds.size;
   const allRecipes = [...allRecipeIds]
@@ -11336,6 +11341,7 @@ if (sub === "event" || sub === "event_schedule" || sub === "event_leaderboard") 
         showLeaderboard: Boolean(ranked),
         recipeNames: scoringRecipeIds.map((recipeId) => content.recipes[recipeId].name),
         stock: live ? getSpecialStock(player, live) : null,
+        forageableIds: getAllowedForageIdsForPlayer(player),
         bundle: content
       }),
       ...normalizeComponents([noodleAboutNewsNavRow(userId, { active: "event" }), backRow], 0)
@@ -12550,6 +12556,10 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
     }
     advanceTutorial(p, "forage");
     applyQuestProgress(p, questsContent, userId, { type: "forage", amount: 1 }, now);
+    const liveSpecial = getLiveSpecial(specialsSchedule, now);
+    creditSpecialPoints(p, {
+      live: liveSpecial, serverId, userId, points: getForagePoints(liveSpecial, inventoryResult.added), now
+    });
 
     const fishLines = [];
     const seafoodLines = [];
@@ -12558,7 +12568,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
     for (const [id, q] of Object.entries(inventoryResult.added)) {
       const name = getItemNameCached(id);
       const tags = getItemTagsCached(id);
-      const line = `• **${q}×** ${name}`;
+      const line = `• **${q}×** ${formatSpecialItemName(name, id, liveSpecial)}`;
       if (tags.includes("fish")) {
         fishLines.push(line);
       } else if (tags.includes("seafood")) {
@@ -14727,7 +14737,7 @@ ${lines.join("\n")}`;
       }
     }
 
-    creditSpecialServes(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
+    creditSpecialPoints(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
 
     if (servedCount > 0 && isOrderBoardExhausted(p)) {
       p.orders_depleted_day = dayKeyUTC();

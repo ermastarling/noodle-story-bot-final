@@ -18,6 +18,7 @@ function resolveReward(reward, special) {
     rep: reward.rep,
     items: { ...(contents?.items ?? {}) },
     recipes: [...(contents?.recipes ?? [])],
+    recipes_with_item: { ...(contents?.recipes_with_item ?? {}) },
     recipe_clue: reward.recipe_clue ?? null,
     badge: reward.badge ? { badge_id: special.badge.badge_id, name: special.badge.name } : null
   };
@@ -160,11 +161,24 @@ function grantCoveringRecipes(player, reward, bundle) {
     .map((ingredient) => ingredient.item_id));
   const granted = [];
   for (const itemId of Object.keys(reward.items)) {
-    if (usable.has(itemId)) continue;
+    if (usable.has(itemId) || reward.recipes_with_item?.[itemId]) continue;
     const recipeId = reward.recipes.find((id) => bundle.recipes[id].ingredients.some((ingredient) => ingredient.item_id === itemId));
     const result = unlockRecipeForPlayer(player, bundle, recipeId);
     if (!result.ok) throw new Error(`Special reward recipe could not be granted: ${recipeId}`);
     for (const ingredient of result.recipe.ingredients) usable.add(ingredient.item_id);
+    if (result.added) granted.push(recipeId);
+  }
+  return granted;
+}
+
+// An event-exclusive recipe comes with its item: everyone who receives the item learns it, and nobody
+// learns it while the item is still waiting for room.
+function grantItemRecipes(player, reward, delivered, bundle) {
+  const granted = [];
+  for (const [itemId, recipeId] of Object.entries(reward.recipes_with_item ?? {})) {
+    if (!(delivered[itemId] > 0)) continue;
+    const result = unlockRecipeForPlayer(player, bundle, recipeId, { asEventReward: true });
+    if (!result.ok) throw new Error(`Special reward recipe could not be granted: ${recipeId}`);
     if (result.added) granted.push(recipeId);
   }
   return granted;
@@ -202,9 +216,9 @@ export async function claimSpecialRewards(db, { serverId, userId, bundle, badges
     for (const claim of claimable) {
       const entry = { ...claim, reward: settleBadge(player, claim.reward) };
       const first = entry.pendingItems === null;
+      const recipes = [];
       if (first) {
-        const recipes = grantCoveringRecipes(player, entry.reward, bundle);
-        if (recipes.length) outcome.recipeGrants.push({ eventName: entry.eventName, recipes });
+        recipes.push(...grantCoveringRecipes(player, entry.reward, bundle));
         for (const key of ["coins", "rep"]) addSafeAmount(player, key, entry.reward[key]);
         for (const key of ["sxp_total", "sxp_progress"]) addSafeAmount(player, key, entry.reward.sxp);
         addSafeAmount(player.lifetime, "coins_earned", entry.reward.coins);
@@ -227,6 +241,8 @@ export async function claimSpecialRewards(db, { serverId, userId, bundle, badges
         addSafeAmount(player.inv_ingredients, itemId, quantity);
         outcome.items[itemId] = (outcome.items[itemId] ?? 0) + quantity;
       }
+      recipes.push(...grantItemRecipes(player, entry.reward, accepted, bundle));
+      if (recipes.length) outcome.recipeGrants.push({ eventName: entry.eventName, recipes });
       const complete = Object.keys(remaining).length === 0;
       if (!complete) outcome.pending = true;
       if (!first && !Object.keys(accepted).length) continue;
