@@ -1,6 +1,6 @@
 export const V2_SCENE_REGISTRY = Object.freeze({
   "orders.board": Object.freeze(["acc", "ck", "sv", "fg", "qs", "rf", "nm", "dm", "buy", "pn", "cnl", "tk"]),
-  "orders.accept_picker": Object.freeze(["sel", "cfm", "pg", "cnl", "bk"]),
+  "orders.accept_picker": Object.freeze(["sel", "all", "cfm", "pg", "cnl", "bk"]),
   "orders.accept_result": Object.freeze(["cfm", "cnl", "bk", "ord", "ck"]),
   "orders.cancel_picker": Object.freeze(["sel", "cfm", "cnl", "bk"]),
   "cook.recipe_picker": Object.freeze(["sel", "qty", "pg", "go", "cfa", "bk"]),

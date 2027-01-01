@@ -23,6 +23,7 @@ import {
   buildComponentsV2PayloadWithNoticeCards,
   isComponentsV2Payload
 } from "../ui/componentsV2.js";
+import { compareNames } from "../util/compareNames.js";
 import { runNoodle } from "./noodle.js";
 import { shouldForceTutorialCommand } from "../game/tutorialRouting.js";
 
@@ -361,7 +362,8 @@ function buildStaffComponents(userId, player, _server) {
         emoji: rarityEmoji(staff.rarity)
       };
     })
-    .filter(Boolean);
+    .filter(Boolean)
+    .sort((a, b) => compareNames(a.label, b.label));
 
   if (levelUpOptions.length > 0) {
     const levelUpMenu = new StringSelectMenuBuilder()

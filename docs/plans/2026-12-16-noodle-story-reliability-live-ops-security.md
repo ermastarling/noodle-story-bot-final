@@ -1324,7 +1324,7 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
 
 - [~] 2A settings and shared row policy completed and verified. Open: approval of the new settings wording (2A).
 - [x] 2B official counts and widget completed and verified. Live on 2027-01-01: the public address returns current counts and the widget works on the website.
-- [ ] 2C menus and order controls completed and verified.
+- [~] 2C menus and order controls completed and verified. Implemented 2027-01-01; open: approval of the new labels listed under 2C, and a live check.
 - [x] 2D giveaways completed and verified.
 - [ ] 2E Specials completed and verified under its activation gates.
 - [x] 2G runtime health and counting completed and verified.
@@ -1427,6 +1427,18 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
 - Use one order-acceptance picker. `/noodle accept` without an order and older messages still open `buildAcceptPickerPayload`; send them to `buildAcceptPickerScenePayload` and remove the older builder once it has no callers. Sort that picker by recipe name, then short ID, across all pages.
 - Add page-scoped Select All to it: select actionable orders on the current page, up to the player's free accept slots, then accept them together with the existing validation. A page shows seven orders and the default limit is five, so Select All often cannot take the whole page.
 - In normal cooking flow, make Serve green/success whenever an accepted order has a cooked bowl ready to serve; otherwise retain the existing not-ready style.
+
+Implementation notes (2027-01-01):
+
+- **Accept picker:** the older picker and its draft cache are removed. Its buttons and drop-down on messages that are still open lead to the new picker.
+- **Select All** adds the current page to the selection, up to the free slots; the player then presses Accept Selected.
+- **Forage and Fishing** reuse the market's Shopping List calculation and wording and list only what that menu can supply. The list also follows a successful forage or catch. It is left out when something else is still missing but not here, and during the tutorial.
+- **Broths** are pages in Recipes between the recipes and the clues. They cover the broths used by the player's recipes, with quantities from the Kitchen recipes.
+- **Ordering:** one comparison in `src/util/compareNames.js`. Changed: Kitchen, specializations, staff, upgrades, recent players, shared-order recipes and ingredients, cancel and serve drop-downs, and the accept and cancel lists. Serving sizes stay in numeric order. The serve list keeps ready orders first, because a long list is cut off at the component limit, and is alphabetical within that.
+- **Shared-order recipes** now have pages. The list was cut at 25 recipes, and 40 exist.
+- **Shared-order contributors** appear under each ingredient as mentions. The card is only ever sent as an edit, which does not ping. At most eight are listed per ingredient, followed by the number and total of the rest. Contributions of Fishing ingredients are shown to everyone; the rules for completing an order are unchanged.
+- **Serve** ignores expired orders. On the cook result it turns green as soon as one order can be served, no longer only when all can.
+- New labels to approve: `Select All`, `Broths`, `**Broths ({count})**`, and `…and **{count}** more (**{quantity}**)` for contributors.
 
 #### 2D Giveaways
 
@@ -1531,7 +1543,7 @@ Exit: every item belonging to the release is covered and passing, with exact com
 
 - [ ] Manual/auto-harvest daily quest parity and dedupe; assignment-based quest compensation completion, season-boundary preservation and exactly-once claims; update-gift snapshot and claim race; settings, independent reminder toggles/expiry, shared-order, rescue, sell and blessing tests.
 - [ ] Bot-wide command-window error audit and affected-path regressions; active-blessing and cooldown errors preserve feedback, controls and unchanged quest/achievement state.
-- [ ] Alphabetical picker-order tests and current-page Select All acceptance/capacity/page-boundary tests.
+- [x] Alphabetical picker-order tests and current-page Select All acceptance/capacity/page-boundary tests (`test/menu-pickers.test.js`).
 - [ ] Shared-order contributor/ingredient/quantity rendering, refresh parity, Fishing-locked viewer display, unchanged permissions and Discord payload limits.
 - [ ] Noodle Courier hire/level gating, placement, acceptance/capacity parity including full and reopened slots, matched/unmatched inventory, serve-reward and response parity, discoveries/unlocks, level-ups, quest credit, retry/idempotency, whole-action rollback, and green-button matching-state tests; normal Serve green-state tests for ready/not-ready cooking states.
 - [ ] Event overlay/season preservation, eligible-config parity and provenance, approved leaderboard tie cases, permanent-unlock upgrade guards including stale interactions, Fishing trial recipe lock and reward substitution, Starfall Grove exclusive grant and normal-discovery exclusions, partial-capacity claims/retries, banners, indicators, and end conversion tests.
@@ -1591,6 +1603,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] Improved the order, recipe, gathering and shared-order menus (2C)
+  - Date: 2027-01-01
+  - File(s): `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `src/commands/noodleStaff.js`, `src/commands/noodleUpgrades.js`, `src/ui/acceptFlowV2.js`, `src/ui/sceneRoutingV2.js`, `src/util/compareNames.js`, `test/menu-pickers.test.js`, `test/scene-render-snapshots-v2.test.js`, `test/takeout.test.js`, this plan
+  - Change: One accept picker with Select All, needed ingredients in Forage and Fishing, a Broths section in Recipes, contributor details on shared orders, pickers sorted by name, and a green Serve button whenever an order can be served.
+  - Behavior impact: Display and selection only. Accepting, cooking, serving, contributing and rewards follow the same code as before.
+  - Risk and mitigation: Controls of the removed picker on old messages open the new one. Short IDs of accepted orders are still checked against the current board when accepting.
+  - Verification: Nine tests cover each menu, page limits, capacity, former contributors and large shared orders. Full suite 925 of 925 and lint passed on 2027-01-01. Not checked in live Discord.
 
 - [x] Added Player Settings, the 24/7 House reminder and the approved button icons (2A)
   - Date: 2027-01-01

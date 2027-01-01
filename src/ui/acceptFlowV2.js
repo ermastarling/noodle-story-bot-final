@@ -85,6 +85,10 @@ export function buildAcceptPickerV2Message({
     : null;
   const selectionCapReached = safeMaxSelectable !== null && selectedCount >= safeMaxSelectable;
   const COMPONENT_BUDGET = 35;
+  const canSelectMore = !selectionCapReached && visibleEntries.some((entry) => {
+    const shortId = String(entry?.shortId ?? "").trim();
+    return shortId && !selectedSet.has(shortId);
+  });
   const confirmRowTemplate = {
     type: 1,
     components: [
@@ -97,6 +101,16 @@ export function buildAcceptPickerV2Message({
         icon: "orders",
         style: selectedCount > 0 ? 3 : 1,
         disabled: selectedCount <= 0
+      }),
+      button({
+        sceneKey,
+        actionKey: "all",
+        userId: safeUserId,
+        token: safeToken,
+        label: "Select All",
+        icon: "status_complete",
+        style: 2,
+        disabled: !canSelectMore
       }),
       button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", icon: "back", style: hasAcceptedOrders ? 3 : 2 }),
       button({ sceneKey, actionKey: "cnl", userId: safeUserId, token: safeToken, label: "Cancel", icon: "cancel", style: 2 })

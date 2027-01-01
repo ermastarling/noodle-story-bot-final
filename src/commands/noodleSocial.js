@@ -61,6 +61,7 @@ import { buildSettingsMap } from "../settings/resolve.js";
 import { grantEventBadgesForKnownRecipes } from "../game/badges.js";
 import { evaluatePlayerAchievements, hasClaimableAchievementRewards } from "../game/achievements.js";
 import { isFishingIngredientLocked } from "../game/fishing.js";
+import { compareNames } from "../util/compareNames.js";
 import { nowTs } from "../util/time.js";
 import { hasUnreadNewsUpdate } from "../util/news.js";
 import { shouldRetainPersistentPartyNotice } from "../game/socialNoticeRouting.js";
@@ -627,10 +628,15 @@ function formatRecentUserHandle(interaction, targetUserId) {
   return handle.length > 100 ? `${handle.slice(0, 97)}...` : handle;
 }
 
+function byRecentUserName(interaction) {
+  return (a, b) => compareNames(formatRecentUserOptionLabel(interaction, a), formatRecentUserOptionLabel(interaction, b));
+}
+
 function buildRecentUserOptions(interaction, targetUserIds, { descriptionPrefix = "Pick recent player" } = {}) {
   return targetUserIds
     .filter((id) => id && String(id).length > 0)
     .slice(0, RECENT_SOCIAL_PICKER_LIMIT)
+    .sort(byRecentUserName(interaction))
     .map((id) => ({
       label: formatRecentUserOptionLabel(interaction, id),
       value: String(id),
@@ -702,7 +708,8 @@ function buildRecentPickerPayload(interaction, {
   sourceMessageId,
   page = 0
 }) {
-  const targetIds = getRecentTargetIds(serverId, userId, { limit: RECENT_SOCIAL_PICKER_MAX_RESULTS });
+  const targetIds = getRecentTargetIds(serverId, userId, { limit: RECENT_SOCIAL_PICKER_MAX_RESULTS })
+    .sort(byRecentUserName(interaction));
   const { safePage, totalPages, pageIds } = getRecentPickerPage(targetIds, page);
   const options = buildRecentUserOptions(interaction, pageIds, { descriptionPrefix: `${verb} recent player` });
   const hasOptions = options.length > 0;
@@ -932,17 +939,43 @@ function hasNonLeaderContributor(contributions, leaderUserId) {
 
 const SHARED_ORDER_NEEDS_CONTRIBUTOR_TEXT = "At least one other party member must contribute before the leader can complete this shared order.";
 
-function buildSharedOrderCard({ recipe, sharedOrder, uiProgress, canComplete }) {
-  const ingredientLines = uiProgress.items.map((item) => {
-    const itemName = content.items[item.ingredientId]?.name || `Item #${item.ingredientId}`;
-    const bar = item.remaining > 0
-      ? `[${item.contributed}/${item.required}]`
-      : `${getIcon("status_complete")} [${item.required}/${item.required}]`;
-    return `${itemName} ${bar}`;
-  }).join("\n");
+function sharedOrderItemName(ingredientId) {
+  return content.items[ingredientId]?.name || `Item #${ingredientId}`;
+}
+
+// Party size caps the usual list; people who contributed and left can make it longer.
+const MAX_LISTED_CONTRIBUTORS = 8;
+
+function formatContributors(entries) {
+  const listed = entries.slice(0, MAX_LISTED_CONTRIBUTORS).map((entry) => `<@${entry.user_id}> **${entry.quantity}**`);
+  const rest = entries.slice(MAX_LISTED_CONTRIBUTORS);
+  if (rest.length) {
+    listed.push(`…and **${rest.length}** more (**${rest.reduce((sum, entry) => sum + entry.quantity, 0)}**)`);
+  }
+  return listed.join(" · ");
+}
+
+// Every party member sees every contribution, also of Fishing ingredients they have not unlocked.
+function buildSharedOrderCard({ recipe, sharedOrder, uiProgress, canComplete, contributions }) {
+  const servings = sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS;
+  const byIngredient = new Map();
+  for (const entry of contributions) {
+    byIngredient.set(entry.ingredient_id, [...(byIngredient.get(entry.ingredient_id) ?? []), entry]);
+  }
+  const visibleIds = new Set(uiProgress.items.map((item) => item.ingredientId));
+  const recipeItems = buildSharedOrderProgress({ recipe, servings, contributions }).items;
+  const ingredientLines = recipeItems
+    .filter((item) => visibleIds.has(item.ingredientId) || byIngredient.has(item.ingredientId))
+    .map((item) => {
+      const bar = item.remaining > 0
+        ? `[${item.contributed}/${item.required}]`
+        : `${getIcon("status_complete")} [${item.required}/${item.required}]`;
+      const contributors = byIngredient.get(item.ingredientId) ?? [];
+      return `${sharedOrderItemName(item.ingredientId)} ${bar}${contributors.length ? `\n-# ${formatContributors(contributors)}` : ""}`;
+    }).join("\n");
   return buildSocialCard({
     title: `${getIcon("serve")} Shared Order • ${recipe.name}`,
-    description: `**Recipe**: ${recipe.name}\n**Servings**: ${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS}`,
+    description: `**Recipe**: ${recipe.name}\n**Servings**: ${servings}`,
     fields: [
       { name: `${getIcon("ingredient_capacity")} Ingredients`, value: ingredientLines || "No ingredients" },
       { name: "Status", value: sharedOrderStatusText({ isComplete: uiProgress.isComplete, canComplete }) }
@@ -3726,7 +3759,7 @@ async function handleComponent(interaction) {
           const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
           canComplete = uiProgress.isComplete && hasOtherContributor;
 
-          card = buildSharedOrderCard({ recipe, sharedOrder: existingOrder, uiProgress, canComplete });
+          card = buildSharedOrderCard({ recipe, sharedOrder: existingOrder, uiProgress, canComplete, contributions });
         }
       }
 
@@ -3787,7 +3820,7 @@ async function handleComponent(interaction) {
       const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
       const canComplete = uiProgress.isComplete && hasOtherContributor;
 
-      const card = buildSharedOrderCard({ recipe, sharedOrder, uiProgress, canComplete });
+      const card = buildSharedOrderCard({ recipe, sharedOrder, uiProgress, canComplete, contributions });
       const targetMessageId = interaction.message?.id ?? null;
 
       return componentCommit(interaction, {
@@ -3827,9 +3860,13 @@ async function handleComponent(interaction) {
 
       const recipes = Object.entries(content.recipes)
         .filter(([id]) => commonRecipeIds.has(id))
-        .slice(0, 25); // Discord limit
+        .sort(([, a], [, b]) => compareNames(a.name, b.name));
+      const pageSize = 25; // Discord limit
+      const totalPages = Math.max(1, Math.ceil(recipes.length / pageSize));
+      const page = Math.min(Math.max(Math.floor(Number(parts[4]) || 0), 0), totalPages - 1);
       const viewer = recipes.length ? await prepareSocialProfile(serverId, userId) : null;
       const recipeOptions = recipes
+        .slice(page * pageSize, (page + 1) * pageSize)
         .map(([id, recipe]) => ({
           label: recipe.name.length > 100 ? recipe.name.slice(0, 97) + "..." : recipe.name,
           value: id,
@@ -3856,15 +3893,28 @@ async function handleComponent(interaction) {
           .setStyle(ButtonStyle.Secondary)
       );
 
+      const pageButton = (label, icon, target) => new ButtonBuilder()
+        .setCustomId(`noodle-social:action:shared_order_create:${userId}:${target}`)
+        .setLabel(label)
+        .setEmoji(getButtonEmoji(icon))
+        .setStyle(ButtonStyle.Secondary);
+      const pageRow = totalPages > 1
+        ? new ActionRowBuilder().addComponents(
+            pageButton("Prev", "back", (page - 1 + totalPages) % totalPages),
+            pageButton("Next", "next", (page + 1) % totalPages)
+          )
+        : null;
+
       const createCard = buildSocialCard({
         title: `${getIcon("serve")} Create Shared Order`,
-        description: "Step 1: Pick a recipe that your party members know."
+        description: "Step 1: Pick a recipe that your party members know.",
+        footer: totalPages > 1 ? `Page ${page + 1}/${totalPages}` : ""
       });
 
       return componentCommit(interaction, {
         mainComponents: createCard,
         notices: [],
-        components: [new ActionRowBuilder().addComponents(menu), backRow]
+        components: [new ActionRowBuilder().addComponents(menu), ...(pageRow ? [pageRow] : []), backRow]
       });
     }
 
@@ -3995,6 +4045,7 @@ async function handleComponent(interaction) {
 
       const ingredientOptions = progress.items
         .filter((i) => i.remaining > 0)
+        .sort((a, b) => compareNames(sharedOrderItemName(a.ingredientId), sharedOrderItemName(b.ingredientId)))
         .slice(0, 25)
         .map((i) => {
           const name = content.items?.[i.ingredientId]?.name ?? i.ingredientId;

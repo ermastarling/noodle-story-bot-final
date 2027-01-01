@@ -100,6 +100,7 @@ test("Scene snapshots V2: orders.accept_picker", () => {
     flags: 32768,
     heading: null,
     buttonIds: [
+      "noodle:v2:orders.accept_picker:all:123456789012345678:tok-fixed",
       "noodle:v2:orders.accept_picker:bk:123456789012345678:tok-fixed",
       "noodle:v2:orders.accept_picker:cfm:123456789012345678:tok-fixed",
       "noodle:v2:orders.accept_picker:cnl:123456789012345678:tok-fixed",

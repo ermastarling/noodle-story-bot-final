@@ -20,6 +20,7 @@ import {
   calculateUpgradeEffects
 } from "../game/upgrades.js";
 import { calculateStaffCost, levelUpStaff, getStaffUnlockStatus, filterUnlockedStaffEffects } from "../game/staff.js";
+import { compareNames } from "../util/compareNames.js";
 import { getIcon, getButtonEmoji, resolveIcon } from "../ui/icons.js";
 import {
   buildComponentsV2PayloadWithNoticeCards,
@@ -672,7 +673,8 @@ function buildUpgradesComponents(userId, player, { categoryId = null, staffRarit
             emoji: getButtonEmoji(staffCategoryIconId(staff.category))
           };
         })
-        .filter(Boolean);
+        .filter(Boolean)
+        .sort((a, b) => compareNames(a.label, b.label));
 
       if (staffOptions.length > 0) {
         const staffMenu = new StringSelectMenuBuilder()
@@ -721,6 +723,7 @@ function buildUpgradesComponents(userId, player, { categoryId = null, staffRarit
   }
 
   if (allOptions.length > 0) {
+    allOptions.sort((a, b) => compareNames(a.label, b.label));
     // Split into multiple menus if more than 25 options
     const chunks = [];
     for (let i = 0; i < allOptions.length; i += 25) {

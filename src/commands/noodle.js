@@ -150,6 +150,7 @@ import {
   PROFILE_BADGES_SHOWN as _PROFILE_BADGES_SHOWN,
   PROFILE_COLLECTIONS_SHOWN as _PROFILE_COLLECTIONS_SHOWN
 } from "../constants.js";
+import { compareNames } from "../util/compareNames.js";
 import { nowTs, dayKeyUTC, parseYYYYMMDD } from "../util/time.js";
 import { normalizeRawContainerPayload, dedupeComponentCustomIds } from "../util/rawPayload.js";
 import { containsProfanity } from "../util/profanity.js";
@@ -435,14 +436,12 @@ const compostSelectionCache = new Map();
 // Temporary cache for takeout menu draft selections across paginated picker pages
 const takeoutMenuSelectionCache = new Map();
 // Temporary cache for accept-order draft selections across paginated picker pages
-const acceptOrderSelectionCache = new Map();
 // Temporary cache for cancel-order draft selections across paginated picker pages
 const cancelOrderSelectionCache = new Map();
 const v2LoopTracker = new Map();
 
 const SELECTION_CACHE_TTL_MS = 5 * 60 * 1000;
 const TAKEOUT_MENU_SELECTION_CACHE_TTL_MS = 30 * 60 * 1000;
-const ACCEPT_ORDER_SELECTION_CACHE_TTL_MS = 15 * 60 * 1000;
 const CANCEL_ORDER_SELECTION_CACHE_TTL_MS = 15 * 60 * 1000;
 
 function makeSelectionToken() {
@@ -498,75 +497,6 @@ function hasTakeoutMenuDraftSelection({ serverId, userId, kind = "takeout" } = {
 function clearTakeoutMenuDraftSelection({ serverId, userId, kind = "takeout" } = {}) {
   const key = getTakeoutMenuSelectionCacheKey(serverId, userId, kind);
   takeoutMenuSelectionCache.delete(key);
-}
-
-function getAcceptOrderSelectionCacheKey(serverId, userId) {
-  return `${String(serverId || "")}:${String(userId || "")}`;
-}
-
-function normalizeAcceptOrderDraftSelection(ids = [], availableOrderIds = []) {
-  const availableSet = new Set((availableOrderIds || []).map((id) => String(id || "").trim()).filter(Boolean));
-  const out = [];
-  const seen = new Set();
-  for (const rawId of ids || []) {
-    const id = String(rawId || "").trim();
-    if (!id || seen.has(id) || !availableSet.has(id)) continue;
-    seen.add(id);
-    out.push(id);
-  }
-  return out;
-}
-
-function readAcceptOrderDraftSelection({ serverId, userId, availableOrderIds = [] } = {}) {
-  purgeExpiredSelectionCache(acceptOrderSelectionCache);
-  const key = getAcceptOrderSelectionCacheKey(serverId, userId);
-  const cached = acceptOrderSelectionCache.get(key);
-  const cachedIds = Array.isArray(cached?.selectedOrderIds) ? cached.selectedOrderIds : [];
-  if (!Array.isArray(availableOrderIds) || availableOrderIds.length === 0) {
-    return [...new Set(cachedIds.map((id) => String(id || "").trim()).filter(Boolean))];
-  }
-  return normalizeAcceptOrderDraftSelection(cachedIds, availableOrderIds);
-}
-
-function writeAcceptOrderDraftSelection({ serverId, userId, selectedOrderIds = [] } = {}) {
-  const key = getAcceptOrderSelectionCacheKey(serverId, userId);
-  acceptOrderSelectionCache.set(key, {
-    selectedOrderIds: [...selectedOrderIds],
-    expiresAt: Date.now() + ACCEPT_ORDER_SELECTION_CACHE_TTL_MS
-  });
-}
-
-function clearAcceptOrderDraftSelection({ serverId, userId } = {}) {
-  const key = getAcceptOrderSelectionCacheKey(serverId, userId);
-  acceptOrderSelectionCache.delete(key);
-}
-
-function mergeAcceptOrderPageSelection({ availableOrderIds = [], currentSelectedOrderIds = [], _pageOrderIds = [], pageSelectedOrderIds = [] } = {}) {
-  const availableSet = new Set((availableOrderIds || []).map((id) => String(id || "").trim()).filter(Boolean));
-  const pageSet = new Set((_pageOrderIds || []).map((id) => String(id || "").trim()).filter(Boolean));
-  const pageSelectedSet = new Set((pageSelectedOrderIds || []).map((id) => String(id || "").trim()).filter(Boolean));
-
-  const merged = [];
-  const seen = new Set();
-
-  for (const rawId of currentSelectedOrderIds || []) {
-    const id = String(rawId || "").trim();
-    if (!id || seen.has(id)) continue;
-    if (!availableSet.has(id)) continue;
-    if (pageSet.has(id)) continue;
-    seen.add(id);
-    merged.push(id);
-  }
-
-  for (const rawId of pageSelectedSet) {
-    const id = String(rawId || "").trim();
-    if (!id || seen.has(id)) continue;
-    if (!availableSet.has(id)) continue;
-    seen.add(id);
-    merged.push(id);
-  }
-
-  return merged;
 }
 
 function getCancelOrderSelectionCacheKey(serverId, userId) {
@@ -2750,11 +2680,11 @@ new ButtonBuilder().setCustomId(`noodle:nav:orders:${userId}`).setLabel("Back").
 }
 
 // Keeps the board's action rows on an all-failed serve so the player is never left without buttons.
-function buildServeFailurePayload({ userId, embed, hasAcceptedOrders = false, useV2 = true } = {}) {
+function buildServeFailurePayload({ userId, embed, hasAcceptedOrders = false, serveReady = false, useV2 = true } = {}) {
   const payload = {
     content: " ",
     components: [
-      noodleOrdersActionRow(userId, { highlightAccept: false, disableServe: !hasAcceptedOrders }),
+      noodleOrdersActionRow(userId, { highlightAccept: false, disableServe: !hasAcceptedOrders, serveReady }),
       noodleMainMenuRow(userId)
     ],
     mainComponents: legacyEmbedsToV2TextComponentsForLegacy([embed]),
@@ -2763,7 +2693,12 @@ function buildServeFailurePayload({ userId, embed, hasAcceptedOrders = false, us
   return useV2 ? convertLegacyEmbedPayloadToComponentsV2(payload) : payload;
 }
 
-function noodleOrdersActionRow(userId, { highlightAccept = true, disableAccept = false, disableServe = false } = {}) {
+function getServeButtonStyle({ disableServe, serveReady }) {
+  if (disableServe) return ButtonStyle.Secondary;
+  return serveReady ? ButtonStyle.Success : ButtonStyle.Primary;
+}
+
+function noodleOrdersActionRow(userId, { highlightAccept = true, disableAccept = false, disableServe = false, serveReady = false } = {}) {
   const acceptStyle = disableAccept ? ButtonStyle.Secondary : (highlightAccept ? ButtonStyle.Success : ButtonStyle.Secondary);
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -2773,11 +2708,11 @@ function noodleOrdersActionRow(userId, { highlightAccept = true, disableAccept =
       .setStyle(acceptStyle)
       .setDisabled(disableAccept),
     new ButtonBuilder().setCustomId(`noodle:pick:cook:${userId}`).setLabel("Cook").setEmoji(getButtonEmoji("cook")).setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(disableServe ? ButtonStyle.Secondary : ButtonStyle.Primary).setDisabled(disableServe)
+    new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(getServeButtonStyle({ disableServe, serveReady })).setDisabled(disableServe)
   );
 }
 
-function noodleOrdersActionRowWithBack(userId, { highlightAccept = true, disableAccept = false, disableServe = false, showServeAll = false, disableServeAll = false } = {}) {
+function noodleOrdersActionRowWithBack(userId, { highlightAccept = true, disableAccept = false, disableServe = false, serveReady = false, showServeAll = false, disableServeAll = false } = {}) {
   const acceptStyle = disableAccept ? ButtonStyle.Secondary : (highlightAccept ? ButtonStyle.Success : ButtonStyle.Secondary);
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -2787,7 +2722,7 @@ function noodleOrdersActionRowWithBack(userId, { highlightAccept = true, disable
       .setStyle(acceptStyle)
       .setDisabled(disableAccept),
     new ButtonBuilder().setCustomId(`noodle:pick:cook:${userId}`).setLabel("Cook").setEmoji(getButtonEmoji("cook")).setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(disableServe ? ButtonStyle.Secondary : ButtonStyle.Primary).setDisabled(disableServe),
+    new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(getServeButtonStyle({ disableServe, serveReady })).setDisabled(disableServe),
     ...(showServeAll
       ? [
           new ButtonBuilder()
@@ -2808,13 +2743,14 @@ function noodleOrdersMenuActionRow(userId, {
   disableAccept = false,
   disableCook = false,
   disableServe = false,
+  serveReady = false,
   showTakeout = false
 } = {}) {
 const acceptStyle = disableAccept ? ButtonStyle.Secondary : (highlightAccept ? ButtonStyle.Success : ButtonStyle.Secondary);
 const row = new ActionRowBuilder().addComponents(
 new ButtonBuilder().setCustomId(`noodle:pick:accept:${userId}`).setLabel("Accept").setEmoji(getButtonEmoji("status_complete")).setStyle(acceptStyle).setDisabled(disableAccept),
 new ButtonBuilder().setCustomId(`noodle:pick:cook:${userId}`).setLabel("Cook").setEmoji(getButtonEmoji("cook")).setStyle(disableCook ? ButtonStyle.Secondary : ButtonStyle.Primary).setDisabled(disableCook),
-new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(disableServe ? ButtonStyle.Secondary : ButtonStyle.Primary).setDisabled(disableServe)
+new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(getServeButtonStyle({ disableServe, serveReady })).setDisabled(disableServe)
 );
 
 if (showCancel) {
@@ -2911,7 +2847,7 @@ function buildTakeoutMenuPickerRows(userId, {
 } = {}) {
   const pageSize = 25;
   const sortedRecipeIds = [...availableRecipeIds]
-    .sort((a, b) => displayRecipeName(a).localeCompare(displayRecipeName(b), undefined, { sensitivity: "base" }))
+    .sort((a, b) => compareNames(displayRecipeName(a), displayRecipeName(b)))
     .filter(Boolean);
 
   if (!sortedRecipeIds.length) return null;
@@ -3312,6 +3248,15 @@ function getTotalBowlsForRecipe(player, recipeId) {
     .reduce((sum, { bowl }) => sum + (bowl?.qty ?? 0), 0);
 }
 
+// Serve is green whenever a cooked bowl is waiting for an accepted order that can still be served.
+function hasServeReadyOrder(player) {
+  const now = nowTs();
+  return Object.values(player?.orders?.accepted ?? {}).some((entry) => {
+    const expired = player?.tutorial?.active !== true && entry?.expires_at && now > entry.expires_at;
+    return !expired && Boolean(entry?.order?.recipe_id) && getTotalBowlsForRecipe(player, entry.order.recipe_id) > 0;
+  });
+}
+
 function canServeAllOrders(player) {
   const acceptedEntries = Object.values(player?.orders?.accepted ?? {});
   if (!acceptedEntries.length) return false;
@@ -3497,21 +3442,14 @@ function applyIngredientCapacityToDrops(drops, player, effects, options = {}) {
 }
 
 function getKitchenBrothItems(_player) {
-  const tierOrder = { common: 0, uncommon: 1, rare: 2, epic: 3, legendary: 4 };
-  const byTierThenName = (a, b) => {
-    const aTier = tierOrder[String(a?.tier ?? "common").toLowerCase()] ?? 99;
-    const bTier = tierOrder[String(b?.tier ?? "common").toLowerCase()] ?? 99;
-    if (aTier !== bTier) return aTier - bTier;
-    return String(a?.name ?? a?.item_id ?? "").localeCompare(String(b?.name ?? b?.item_id ?? ""));
-  };
-
   const brothItems = Object.values(content.items ?? {}).filter((item) => String(item?.category ?? "").toLowerCase() === "broth");
   const marketBroths = brothItems.filter((item) => String(item?.acquisition ?? "").toLowerCase() === "market");
   const kitchenBroths = brothItems.filter((item) => String(item?.acquisition ?? "").toLowerCase() === "kitchen");
 
   // Show all kitchen broths the player can potentially simmer, even if they don't yet have ingredients on hand.
   // The craftability check later will indicate if they can actually start it.
-  return [...marketBroths, ...kitchenBroths].sort(byTierThenName);
+  return [...marketBroths, ...kitchenBroths]
+    .sort((a, b) => compareNames(a?.name ?? a?.item_id, b?.name ?? b?.item_id));
 }
 
 function formatDurationShort(ms) {
@@ -3525,6 +3463,27 @@ function formatDurationShort(ms) {
   }
   if (minutes > 0) return `${minutes}m ${seconds}s`;
   return `${seconds}s`;
+}
+
+function getBrothIdsInRecipes(recipeIds) {
+  return new Set(recipeIds
+    .flatMap((recipeId) => content.recipes?.[recipeId]?.ingredients ?? [])
+    .map((ing) => ing.item_id)
+    .filter((id) => normalizeIngredientType(id) === "broth"));
+}
+
+// What each broth in the player's recipes needs in the Kitchen, for the Recipes menu.
+function buildBrothRequirementLines(player) {
+  return [...getBrothIdsInRecipes(getValidAvailableRecipeIds(player))]
+    .filter((brothId) => getBrothRecipe(brothId))
+    .sort((a, b) => compareNames(displayItemName(a), displayItemName(b)))
+    .map((brothId) => {
+      const tier = content.items?.[brothId]?.tier;
+      const ingredients = getBrothRecipe(brothId)
+        .map((ing) => `${displayItemName(ing.item_id)} ×${ing.qty}`)
+        .join(", ");
+      return `• **${displayItemName(brothId)}**${tier ? ` (${tier})` : ""}\n  ${ingredients}`;
+    });
 }
 
 function buildKitchenViewPayload({ player, user, userId, server = null, pendingMessages = [], banner = null, now = nowTs(), kitchenUnlocked = false, kitchenJustUnlocked = false, effects = {}, page = 0 }) {
@@ -3549,15 +3508,7 @@ function buildKitchenViewPayload({ player, user, userId, server = null, pendingM
     return !!activeSeason && r.season === activeSeason;
   });
 
-  const unlockedBrothIds = new Set();
-  seasonFilteredRecipes.forEach((rid) => {
-    const r = content.recipes?.[rid];
-    (r?.ingredients ?? []).forEach((ing) => {
-      if (normalizeIngredientType(ing.item_id) === "broth") {
-        unlockedBrothIds.add(ing.item_id);
-      }
-    });
-  });
+  const unlockedBrothIds = getBrothIdsInRecipes(seasonFilteredRecipes);
 
   const unlockedBrothKey = [...unlockedBrothIds].sort().join(",");
   const lastNoticeKey = player?.kitchen?.broth_notice_key ?? "";
@@ -4272,7 +4223,7 @@ function buildSpecializationListData(player, now = nowTs(), page = 0, pageSize =
     label: spec.name?.slice(0, 100) ?? spec.spec_id,
     description: (spec.description ?? "").slice(0, 100) || "No description yet.",
     value: spec.spec_id
-  }));
+  })).sort((a, b) => compareNames(a.label, b.label));
 
   return {
     entries,
@@ -5410,6 +5361,29 @@ function computeMarketShoppingShortages(player, _serverState) {
   };
 }
 
+const MAX_SHOPPING_LINES = 8;
+
+function buildShoppingListText(shortages, emptyText) {
+  const liveSpecial = getLiveSpecial(specialsSchedule, nowTs());
+  const lines = shortages
+    .slice(0, MAX_SHOPPING_LINES)
+    .map((s) => `• ${formatSpecialItemName(displayItemName(s.id), s.id, liveSpecial)} — need **${s.short}**`);
+  if (shortages.length > MAX_SHOPPING_LINES) {
+    lines.push(`…and **${shortages.length - MAX_SHOPPING_LINES}** more`);
+  }
+  return `${getIcon("basket")} **Shopping List**\n${lines.join("\n") || emptyText}`;
+}
+
+// What active orders still need from foraging or fishing. Empty when another source covers the rest.
+function buildGatherShoppingList(player, gatherableIds) {
+  if (player?.tutorial?.active === true) return "";
+  const { shortages, hasActiveOrders } = computeMarketShoppingShortages(player);
+  if (!hasActiveOrders) return "";
+  const gatherable = shortages.filter((s) => gatherableIds.includes(s.id));
+  if (!gatherable.length && shortages.length) return "";
+  return `\n\n${buildShoppingListText(gatherable, "_All ingredients ready for accepted orders._")}`;
+}
+
 export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, showSellButton = true }) {
   if (!s.market_prices) s.market_prices = {};
   if (!p.market_stock) p.market_stock = {};
@@ -5438,7 +5412,7 @@ export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, 
       return { label, value: id };
     })
     .filter(Boolean)
-    .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+    .sort((a, b) => compareNames(displayItemName(a.value), displayItemName(b.value)));
 
   const pageSize = 25;
   const totalPages = Math.max(1, Math.ceil(allOpts.length / pageSize));
@@ -5502,20 +5476,10 @@ export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, 
 
   const { acceptedEntries, shortages, shoppingShortages, takeoutActive } = computeMarketShoppingShortages(p, s);
 
-  const showShoppingList = acceptedEntries.length > 0 || takeoutActive;
-  const maxShoppingLines = 8;
-  const shoppingLines = shoppingShortages
-    .slice(0, maxShoppingLines)
-    .map((s) => `• ${formatSpecialItemName(displayItemName(s.id), s.id, liveSpecial)} — need **${s.short}**`);
-  const shoppingSummary = shoppingShortages.length > maxShoppingLines
-    ? `\n…and **${shoppingShortages.length - maxShoppingLines}** more`
-    : "";
-  const shoppingList = showShoppingList
-    ? (shoppingShortages.length
-      ? `\n${getIcon("basket")} **Shopping List**\n${shoppingLines.join("\n")}${shoppingSummary}`
-      : shortages.length
-        ? `\n${getIcon("basket")} **Shopping List**\n_Forage-only ingredients aren't shown here. Forage to gather what's left._`
-        : `\n${getIcon("basket")} **Shopping List**\n_All ingredients ready for accepted orders._`)
+  const shoppingList = acceptedEntries.length > 0 || takeoutActive
+    ? `\n${buildShoppingListText(shoppingShortages, shortages.length
+      ? "_Forage-only ingredients aren't shown here. Forage to gather what's left._"
+      : "_All ingredients ready for accepted orders._")}`
     : null;
 
   const descriptionLines = [
@@ -5758,198 +5722,10 @@ function buildSellPickerPayload({ userId, p, s, ownerUser: _ownerUser, page = 0 
   });
 }
 
-function buildAcceptPickerPayload({ userId, serverId, p, s, ownerUser, page = 0 }) {
-  const set = buildSettingsMap(settingsCatalog, s.settings);
-  syncServerSeasonFromSettings(s, set);
-  const activeEventEffects = getActiveEventEffects(eventsContent, s);
-  const activeEventId = s.active_event_id ?? null;
-  rollMarket({ serverId, content, serverState: s, eventEffects: activeEventEffects });
-  ensureDailyOrdersForPlayer(p, set, content, s.season, serverId, userId, activeEventId);
-  applyHouse247OrderBoardOverride(p);
-
-  const pageSize = 25;
-  const { totalCount, consumedSet, availableCount } = getOrdersMeta(p);
-  const totalPages = Math.max(1, Math.ceil(Math.max(0, totalCount) / pageSize));
-  const rawPage = Number.isFinite(page) ? page : 0;
-  const requestedPage = rawPage < 0 ? totalPages - 1 : Math.max(0, rawPage);
-  const boundedPage = Math.min(requestedPage, totalPages - 1);
-  const availablePageSet = new Set();
-  if (availableCount > 0) {
-    for (let idx = 0; idx < totalCount; idx++) {
-      if (consumedSet.has(idx)) continue;
-      availablePageSet.add(Math.floor(idx / pageSize));
-      if (availablePageSet.size >= totalPages) break;
-    }
-  }
-  const availablePages = Array.from(availablePageSet).sort((a, b) => a - b);
-  let safePage = boundedPage;
-  if (availablePages.length > 0) {
-    safePage = availablePageSet.has(boundedPage) ? boundedPage : availablePages[0];
-  }
-
-  const loadPage = (pageNumber) => generateOrderPageForPlayer({
-    playerState: p,
-    settings: set,
-    content,
-    activeSeason: s.season,
-    serverId,
-    userId,
-    activeEventId,
-    page: pageNumber,
-    pageSize
-  });
-
-  let pageData = loadPage(safePage);
-
-  // If the requested page is empty but there are still available orders, jump to a page with orders
-  if (!pageData.orders.length && availableCount > 0) {
-    let fallbackPage = null;
-    if (availablePages.length > 0) {
-      fallbackPage = availablePages[0];
-    } else {
-      for (let i = 0; i < totalCount; i++) {
-        if (!consumedSet.has(i)) {
-          fallbackPage = Math.floor(i / pageSize);
-          break;
-        }
-      }
-    }
-    if (fallbackPage !== null && fallbackPage !== safePage) {
-      safePage = fallbackPage;
-      pageData = loadPage(safePage);
-    }
-  }
-
-  if (!pageData.orders.length) {
-    clearAcceptOrderDraftSelection({ serverId, userId });
-    return { content: "No orders available to accept.", ephemeral: true };
-  }
-
-  const availableOrderIds = [];
-  const pageOrderIdsByPage = new Map();
-  const pagesToScan = availablePages.length > 0 ? availablePages : [safePage];
-  for (const pg of pagesToScan) {
-    const data = Number(pg) === safePage ? pageData : loadPage(pg);
-    const _pageOrderIds = (data?.orders ?? []).map((o) => String(o.order_id));
-    pageOrderIdsByPage.set(Number(pg), _pageOrderIds);
-    availableOrderIds.push(..._pageOrderIds);
-  }
-
-  const selectedOrderIds = readAcceptOrderDraftSelection({
-    serverId,
-    userId,
-    availableOrderIds
-  });
-  const selectedSet = new Set(selectedOrderIds);
-
-  const opts = pageData.orders.map((o) => {
-    const rName = content.recipes[o.recipe_id]?.name ?? "a dish";
-    const npcName = content.npcs[o.npc_archetype]?.name ?? "a customer";
-    const readyBowls = getTotalBowlsForRecipe(p, o.recipe_id);
-    const labelRaw = `${shortOrderId(o.order_id)} — ${readyBowls} ready — ${rName}`;
-    const label = labelRaw.length > 100 ? labelRaw.slice(0, 97) + "…" : labelRaw;
-    const descRaw = `${npcName}`;
-    const description = descRaw.length > 100 ? descRaw.slice(0, 97) + "…" : descRaw;
-    const option = { label, value: String(o.order_id), description, default: selectedSet.has(String(o.order_id)) };
-    if (readyBowls > 0) {
-      const emoji = getButtonEmoji("status_complete");
-      if (emoji) option.emoji = emoji;
-    }
-    return option;
-  });
-
-  const menu = new StringSelectMenuBuilder()
-    .setCustomId(`noodle:pick:accept_select:${userId}:${safePage}`)
-    .setPlaceholder("Select orders to accept (up to 5)")
-    .setMinValues(1)
-    .setMaxValues(Math.min(5, opts.length))
-    .addOptions(opts);
-
-  const navigablePages = availablePages.length > 1 ? availablePages : null;
-  let navRow = null;
-  if (navigablePages) {
-    const currentIndex = Math.max(0, navigablePages.indexOf(safePage));
-    const prevIndex = (currentIndex - 1 + navigablePages.length) % navigablePages.length;
-    const nextIndex = (currentIndex + 1) % navigablePages.length;
-    const prevTarget = navigablePages[prevIndex];
-    const nextTarget = navigablePages[nextIndex];
-    navRow = new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`noodle:pick:accept:${userId}:${prevTarget}`)
-        .setLabel("Prev")
-        .setEmoji(getButtonEmoji("back"))
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId(`noodle:pick:accept:${userId}:${nextTarget}`)
-        .setLabel("Next")
-        .setEmoji(getButtonEmoji("next"))
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(false)
-    );
-  }
-
-  const rows = [new ActionRowBuilder().addComponents(menu)];
-  rows.push(
-    new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`noodle:pick:accept_commit:${userId}`)
-        .setLabel(`Accept Selected (${selectedOrderIds.length})`)
-        .setEmoji(getButtonEmoji("orders"))
-        .setStyle(selectedOrderIds.length > 0 ? ButtonStyle.Success : ButtonStyle.Secondary)
-        .setDisabled(selectedOrderIds.length === 0),
-      new ButtonBuilder()
-        .setCustomId(`noodle:pick:accept_clear:${userId}:${safePage}`)
-        .setLabel("Clear Selection")
-        .setEmoji(getButtonEmoji("cancel"))
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(selectedOrderIds.length === 0)
-    )
-  );
-  if (navRow) rows.push(navRow);
-  const showBackButton = resolveTutorialGateValue({
-    player: p,
-    gate: "acceptPickerShowBackButton",
-    fallbackValue: true
-  });
-  if (showBackButton) {
-    rows.push(
-      new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId(`noodle:nav:orders:${userId}`)
-          .setLabel("Back")
-          .setEmoji(getButtonEmoji("back"))
-          .setStyle(ButtonStyle.Secondary)
-      )
-    );
-  }
-
-  const acceptEmbed = buildMenuEmbed({
-    title: `${getIcon("status_complete")} Accept Orders`,
-    description: `Select orders across pages, then use **Accept Selected**.\nSelected now: **${selectedOrderIds.length}**.\nWhen you're done selecting, if on Desktop, press **Esc** to continue.`,
-    user: ownerUser
-  });
-
-  const pageLabel = `Page ${safePage + 1}/${totalPages}`;
-  const existingFooter = acceptEmbed?.data?.footer?.text ?? acceptEmbed?.footer?.text ?? "";
-  const footerText = existingFooter ? `${pageLabel} • ${existingFooter}` : pageLabel;
-  acceptEmbed.setFooter({ text: footerText });
-
-  return {
-    content: " ",
-    ...buildComponentsV2PayloadWithNoticeCards({
-      mainComponents: [
-        ...legacyEmbedsToV2TextComponentsForLegacy([acceptEmbed]),
-        ...normalizeComponents(rows, 0)
-      ],
-      notices: [],
-      ownerId: userId,
-      includeGreenButtonTip: false
-    })
-  };
-}
-
 function buildCancelServePickerPayload({ action, userId, serverId, p, ownerUser, page = 0 }) {
-  const accepted = Object.entries(p.orders?.accepted ?? {});
+  const orderName = (entry) => (entry?.order ? displayRecipeName(entry.order.recipe_id) : "Unknown Recipe");
+  const accepted = Object.entries(p.orders?.accepted ?? {})
+    .sort(([aId, a], [bId, b]) => compareNames(orderName(a), orderName(b)) || shortOrderId(aId).localeCompare(shortOrderId(bId)));
   const hasAcceptedOrders = accepted.length > 0;
   const canServeAll = action === "serve" ? canServeAllOrders(p) : false;
   const availableOrderIds = accepted.map(([oid]) => String(oid));
@@ -5986,7 +5762,7 @@ function buildCancelServePickerPayload({ action, userId, serverId, p, ownerUser,
 
   const opts = pagedAccepted.map(([oid, entry]) => {
     const snap = entry?.order ?? null;
-    const rName = snap ? displayRecipeName(snap.recipe_id) : "Unknown Recipe";
+    const rName = orderName(entry);
     const npcName = snap ? (content.npcs[snap.npc_archetype]?.name ?? snap.npc_archetype) : "Unknown NPC";
     const labelRaw = `${shortOrderId(oid)} — ${rName}`;
     const label = labelRaw.length > 100 ? labelRaw.slice(0, 97) + "…" : labelRaw;
@@ -6074,10 +5850,11 @@ function buildCancelServePickerPayload({ action, userId, serverId, p, ownerUser,
         ? noodleOrdersActionRowWithBack(userId, {
             highlightAccept: !hasAcceptedOrders,
             disableServe: !hasAcceptedOrders,
+            serveReady: hasServeReadyOrder(p),
             showServeAll: true,
             disableServeAll: !canServeAll
           })
-        : noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders })
+        : noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders, serveReady: hasServeReadyOrder(p) })
     );
   }
 
@@ -6093,6 +5870,10 @@ function buildCancelServePickerPayload({ action, userId, serverId, p, ownerUser,
       includeGreenButtonTip: false
     })
   };
+}
+
+function compareOrderEntries(a, b) {
+  return compareNames(a.recipeName, b.recipeName) || String(a.shortId).localeCompare(String(b.shortId));
 }
 
 function buildAcceptPickerSceneEntries({ serverId, userId, p, s, page = 0, pageSize = 7 }) {
@@ -6139,13 +5920,14 @@ function buildAcceptPickerSceneEntries({ serverId, userId, p, s, page = 0, pageS
       const ready = getTotalBowlsForRecipe(p, o.recipe_id);
       allEntries.push({
         shortId,
+        recipeName,
         recipeId: String(o.recipe_id || "").trim(),
         line: `\`${shortId}\` • **${recipeName}** — *${npcName}* (${o.tier}) • ready bowls: **${ready}**`
       });
     }
   }
 
-  allEntries.sort((a, b) => String(a.shortId).localeCompare(String(b.shortId)));
+  allEntries.sort(compareOrderEntries);
   const safePageSize = Math.max(1, Math.floor(Number(pageSize) || 10));
   const totalPages = Math.max(1, Math.ceil(allEntries.length / safePageSize));
   const safePage = Math.max(0, Math.min(Math.floor(Number(page) || 0), totalPages - 1));
@@ -6502,6 +6284,7 @@ function buildServePickerSceneEntries({ p, readyOnly = false }) {
     return {
       shortId,
       fullOrderId: String(fullOrderId),
+      recipeName,
       recipeId,
       ready,
       expired,
@@ -6516,7 +6299,7 @@ function buildServePickerSceneEntries({ p, readyOnly = false }) {
   entries.sort((a, b) => {
     if (a.ready !== b.ready) return a.ready ? -1 : 1;
     if (a.expired !== b.expired) return a.expired ? 1 : -1;
-    return String(a.shortId).localeCompare(String(b.shortId));
+    return compareOrderEntries(a, b);
   });
 
   return { entries, orderTokenByShortId };
@@ -6570,11 +6353,12 @@ function buildCancelPickerSceneEntries({ p }) {
     return {
       shortId,
       fullOrderId: String(fullOrderId),
+      recipeName,
       line: `\`${shortId}\` • **${recipeName}** — *${npcName}*`
     };
   });
 
-  entries.sort((a, b) => String(a.shortId).localeCompare(String(b.shortId)));
+  entries.sort(compareOrderEntries);
 
   return { entries, orderTokenByShortId };
 }
@@ -7180,7 +6964,7 @@ function buildForageMenuPayload({
 
   const embed = buildMenuEmbed({
     title: `${getIcon("forage")} Forage`,
-    description: `${forageBaseDescription}\n\n${forageReadyLine}`,
+    description: `${forageBaseDescription}\n\n${forageReadyLine}${buildGatherShoppingList(player, FORAGE_ITEM_IDS)}`,
     user: ownerUser,
     color: theme.colors.success
   });
@@ -7315,7 +7099,7 @@ function buildFishingMenuPayload({
 
   const embed = buildMenuEmbed({
     title: `${getIcon("fishing")} Fishing`,
-    description: `${fishingBaseDescription}\n\n${fishingReadyLine}`,
+    description: `${fishingBaseDescription}\n\n${fishingReadyLine}${buildGatherShoppingList(player, FISHING_ITEM_IDS)}`,
     user: ownerUser,
     color: theme.colors.success
   });
@@ -11153,7 +10937,9 @@ if (sub === "recipes") {
 
   const recipesPerPage = 5;
   const recipePages = Math.max(1, Math.ceil((knownLines.length || 0) / recipesPerPage));
-  const totalPages = recipePages + 1; // recipe pages + clues page
+  const brothLines = buildBrothRequirementLines(p);
+  const brothPages = Math.ceil(brothLines.length / recipesPerPage);
+  const totalPages = recipePages + brothPages + 1; // recipe pages + broth pages + clues page
 
   const rawPageInput = opt.getInteger("page");
   const navParts = interaction.customId?.split?.(":") ?? [];
@@ -11162,20 +10948,29 @@ if (sub === "recipes") {
   const rawPage = Number.isInteger(rawPageInput) ? rawPageInput : Number(rawPageParam);
   const page = isClueNav
     ? totalPages - 1
+    : rawPageParam === "broths"
+    ? Math.min(recipePages, totalPages - 1)
     : Math.min(Math.max(Number.isFinite(rawPage) ? rawPage : 0, 0), totalPages - 1);
 
-  const isCluePage = page >= recipePages;
+  const isCluePage = page === totalPages - 1;
+  const isBrothPage = !isCluePage && page >= recipePages;
+  const brothPageIndex = page - recipePages;
   const recipePageIndex = Math.min(page, recipePages - 1);
   const recipeStart = recipePageIndex * recipesPerPage;
   const recipeSlice = knownLines.slice(recipeStart, recipeStart + recipesPerPage);
 
-  const pageTitle = !isCluePage
-    ? `**Discovered Recipes (${unlockedTotal}/${totalRecipes})**${recipePages > 1 ? ` — Page ${recipePageIndex + 1}/${recipePages}` : ""}`
-    : `**Clues Collected (${clueEntries.length})**`;
-
-  const pageBody = !isCluePage
-    ? (recipeSlice.length ? recipeSlice.join("\n\n") : "_None yet._")
-    : (clueLines.length ? clueLines.join("\n\n") : "_No clues yet._");
+  let pageTitle = `**Discovered Recipes (${unlockedTotal}/${totalRecipes})**${recipePages > 1 ? ` — Page ${recipePageIndex + 1}/${recipePages}` : ""}`;
+  let pageBody = recipeSlice.join("\n\n") || "_None yet._";
+  if (isBrothPage) {
+    pageTitle = `**Broths (${brothLines.length})**${brothPages > 1 ? ` — Page ${brothPageIndex + 1}/${brothPages}` : ""}`;
+    pageBody = [
+      getKitchenUnlockState(p).unlocked ? null : `${getIcon("lock")} Reach shop level ${KITCHEN_UNLOCK_LEVEL} to unlock the kitchen.`,
+      ...brothLines.slice(brothPageIndex * recipesPerPage, (brothPageIndex + 1) * recipesPerPage)
+    ].filter(Boolean).join("\n\n");
+  } else if (isCluePage) {
+    pageTitle = `**Clues Collected (${clueEntries.length})**`;
+    pageBody = clueLines.join("\n\n") || "_No clues yet._";
+  }
 
   const section = `${pageTitle}\n${pageBody}`;
 
@@ -11206,6 +11001,15 @@ if (sub === "recipes") {
         .setLabel("Next")
         .setEmoji(getButtonEmoji("next"))
         .setStyle(ButtonStyle.Secondary)
+    );
+  }
+  if (brothPages > 0) {
+    navButtons.push(
+      new ButtonBuilder()
+        .setCustomId(`noodle:nav:recipes:${userId}:broths`)
+        .setLabel("Broths")
+        .setEmoji(getButtonEmoji("pot"))
+        .setStyle(isBrothPage ? ButtonStyle.Primary : ButtonStyle.Secondary)
     );
   }
   navButtons.push(
@@ -12744,6 +12548,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
       : "";
     if (rejectedText) description += rejectedText;
     description += `\n\n${getIcon("cooldown")} You can forage again at <t:${nextForageTs}:t>, <t:${nextForageTs}:R>.`;
+    description += buildGatherShoppingList(p, FORAGE_ITEM_IDS);
     const forageEmbed = buildMenuEmbed({
       title: `${getIcon("forage")} Forage`,
       description: `${header}${bodyLines.join("\n\n")}${rejectedText}${tutorialSuffix(p)}`,
@@ -13054,7 +12859,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
       description: [
         header,
         unlockLines.join("\n"),
-        `${getIcon("cooldown")} You can fish again at <t:${nextFishingTs}:t>, <t:${nextFishingTs}:R>.`
+        `${getIcon("cooldown")} You can fish again at <t:${nextFishingTs}:t>, <t:${nextFishingTs}:R>.${buildGatherShoppingList(p, FISHING_ITEM_IDS)}`
       ].filter(Boolean).join("\n\n"),
       user: interaction.member ?? interaction.user,
       color: theme.colors.success
@@ -13855,7 +13660,7 @@ ${lines.join("\n")}`;
       mainComponents: legacyEmbedsToV2TextComponentsForLegacy([cookEmbed]), notices: [],
       components: showTutorialServeRowAfterCook
         ? [noodleTutorialServeRow(userId)]
-        : [noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders })]
+        : [noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders, serveReady: hasServeReadyOrder(p) })]
     });
   }
 
@@ -14043,6 +13848,7 @@ ${lines.join("\n")}`;
     const disableAccept = takeoutShiftActive || remaining <= 0;
     const disableCook = takeoutShiftActive;
     const disableServe = takeoutShiftActive || acceptedEntries.length === 0;
+    const serveReady = hasServeReadyOrder(p);
     const showTakeout = hasActivePerk(p, SUBSCRIPTION_PERKS.TAKEOUT_COUNTER, nowTs());
 
     if (isComponentsV2Enabled({ guildId: serverId, userId, player: p })) {
@@ -14115,7 +13921,7 @@ ${lines.join("\n")}`;
       const quickActions = tutorialQuickActions ?? [
         { label: "Accept", actionKey: "acc", style: highlightAccept ? 3 : 1, disabled: disableAccept, emoji: getButtonEmoji("orders") },
         { label: "Cook", actionKey: "ck", style: 2, disabled: disableCook, emoji: getButtonEmoji("cook") },
-        { label: "Serve", actionKey: "sv", style: disableServe ? 2 : 1, disabled: disableServe, emoji: getButtonEmoji("serve") },
+        { label: "Serve", actionKey: "sv", style: getServeButtonStyle({ disableServe, serveReady }), disabled: disableServe, emoji: getButtonEmoji("serve") },
         { label: "Cancel", actionKey: "cnl", style: 2, disabled: !showCancel, emoji: getButtonEmoji("cancel") },
         { label: "Back", actionKey: "nm", style: 2, disabled: false, emoji: getButtonEmoji("back") },
         { label: "Menu", actionKey: "dm", style: 2, disabled: false, emoji: getButtonEmoji("recipes") },
@@ -14163,6 +13969,7 @@ ${lines.join("\n")}`;
               disableAccept,
               disableCook,
               disableServe,
+              serveReady,
               showTakeout
             }),
             noodleOrdersDailyMenuRow(userId),
@@ -14185,15 +13992,7 @@ ${lines.join("\n")}`;
     const tutorialActive = p?.tutorial?.active === true;
     const rawInput = String(opt.getString("order_id") ?? "").trim();
     if (!rawInput) {
-      const payload = buildAcceptPickerPayload({
-        userId,
-        serverId,
-        p,
-        s,
-        ownerUser: interaction.member ?? interaction.user
-      });
-
-      return commitState(payload);
+      return commitState(buildAcceptPickerScenePayload({ serverId, userId, p, s }));
     }
     const tokens = rawInput
       .split(/[\s,]+/)
@@ -14394,7 +14193,7 @@ ${lines.join("\n")}`;
       components: showTutorialBuyRowAfterAccept
         ? [noodleTutorialBuyRow(userId)]
         : [
-            noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders }),
+            noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders, serveReady: hasServeReadyOrder(p) }),
             noodleMainMenuRow(userId)
           ]
     });
@@ -14475,7 +14274,7 @@ ${lines.join("\n")}`;
       mainComponents: legacyEmbedsToV2TextComponentsForLegacy([cancelEmbed]),
       notices: [],
       components: [
-        noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedAfterCancel, disableServe: !hasAcceptedAfterCancel }),
+        noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedAfterCancel, disableServe: !hasAcceptedAfterCancel, serveReady: hasServeReadyOrder(p) }),
         noodleMainMenuRow(userId)
       ]
     });
@@ -14863,6 +14662,7 @@ ${lines.join("\n")}`;
         userId,
         embed: failEmbed,
         hasAcceptedOrders: Object.keys(acceptedMap).length > 0,
+        serveReady: hasServeReadyOrder(p),
         useV2: isComponentsV2Enabled({ guildId: serverId, userId, player: p })
       }));
     }
@@ -14934,7 +14734,7 @@ ${lines.join("\n")}`;
     const components = tut.finished
       ? [noodleMainMenuRow(userId)]
       : [
-          noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders }),
+          noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders, serveReady: hasServeReadyOrder(p) }),
           noodleMainMenuRow(userId)
         ];
     const embeds = [];
@@ -15447,6 +15247,19 @@ if (v2Parsed.isV2) {
 
     if (action === "bk" || action === "cnl") {
       return runNoodle(interaction, { sub: "orders" });
+    }
+
+    if (action === "all") {
+      // The builder drops orders that are gone and stops at the free accept slots.
+      const payload = buildAcceptPickerScenePayload({
+        serverId,
+        userId,
+        p: ensurePlayer(serverId, userId),
+        s: ensureServer(serverId),
+        selectedShortIds: [...(state.selectedShortIds ?? []), ...(state.entries ?? []).map((entry) => entry.shortId)],
+        page: Number(state.page) || 0
+      });
+      return componentCommit(interaction, payload);
     }
 
     if (action === "sel") {
@@ -16233,7 +16046,7 @@ if (v2Parsed.isV2) {
         summaryLines,
         tutorialNextOnly: tutorialMode,
           tutorialNextLabel: "Serve",
-          preferServe: canServeAllOrders(afterPlayer)
+          preferServe: hasServeReadyOrder(afterPlayer)
       }));
     }
   }
@@ -16679,7 +16492,7 @@ if (kind === "profile" && action === "specialize_select") {
     label: spec.name?.slice(0, 100) ?? spec.spec_id,
     description: (spec.description ?? "").slice(0, 100) || "No description yet.",
     value: spec.spec_id
-  }));
+  })).sort((a, b) => compareNames(a.label, b.label));
 
   if (isComponentsV2Enabled({ guildId: serverId, userId, player: p })) {
     return componentCommit(interaction, {
@@ -17484,7 +17297,7 @@ if (kind === "action") {
 
 /* ---------------- QUICK PICKERS (BUTTONS ONLY) ---------------- */
 // Skip modals - they're handled separately below
-if (kind === "pick" && !action.endsWith("_select") && !interaction.isModalSubmit?.()) {
+if (kind === "pick" && (!action.endsWith("_select") || action === "accept_select") && !interaction.isModalSubmit?.()) {
 // noodle:pick:<what>:<ownerId>
 if (action === "daily_menu_cancel") {
   if (parts[3] !== userId) {
@@ -17592,67 +17405,18 @@ if (action === "fishing_qty") {
   });
 }
 
-if (action === "accept") {
+// The last three come from the picker that this one replaced; messages with it can still be open.
+if (["accept", "accept_select", "accept_commit", "accept_clear"].includes(action)) {
   const s = ensureServer(serverId);
   const p = ensurePlayer(serverId, userId);
-  const rawPage = Number(parts[4] ?? 0);
-  const sourceMessageFlags = Number(interaction.message?.flags?.bitfield ?? interaction.message?.flags ?? 0);
-  const sourceMessageIsV2 = (sourceMessageFlags & MESSAGE_FLAG_IS_COMPONENTS_V2) !== 0;
-
-  if (sourceMessageIsV2) {
-    const payload = buildAcceptPickerScenePayload({
-      serverId,
-      userId,
-      p,
-      s,
-      page: Number.isFinite(rawPage) ? Math.max(0, rawPage) : 0
-    });
-    return componentCommit(interaction, payload);
-  }
-
-  if (!parts[4]) {
-    clearAcceptOrderDraftSelection({ serverId, userId });
-  }
-  const payload = buildAcceptPickerPayload({
-    userId,
+  const rawPage = action === "accept" ? Number(parts[4] ?? 0) : 0;
+  const payload = buildAcceptPickerScenePayload({
     serverId,
+    userId,
     p,
     s,
-    ownerUser: interaction.member ?? interaction.user,
-    page: rawPage
-  });
-
-  return componentCommit(interaction, payload);
-}
-
-if (action === "accept_commit") {
-  const selectedOrderIds = readAcceptOrderDraftSelection({ serverId, userId });
-  if (!selectedOrderIds.length) {
-    return componentCommit(interaction, { content: "Select at least one order first.", ephemeral: true });
-  }
-
-  clearAcceptOrderDraftSelection({ serverId, userId });
-  return runNoodle(interaction, {
-    sub: "accept",
-    overrides: {
-      strings: { order_id: selectedOrderIds.join(",") },
-      messageId: interaction.message?.id ?? null
-    }
-  });
-}
-
-if (action === "accept_clear") {
-  clearAcceptOrderDraftSelection({ serverId, userId });
-  const s = ensureServer(serverId);
-  const p = ensurePlayer(serverId, userId);
-  const rawPage = Number(parts[4] ?? 0);
-  const payload = buildAcceptPickerPayload({
-    userId,
-    serverId,
-    p,
-    s,
-    ownerUser: interaction.member ?? interaction.user,
-    page: Number.isFinite(rawPage) ? rawPage : 0
+    selectedShortIds: action === "accept_select" ? (interaction.values ?? []).map(shortOrderId) : [],
+    page: Number.isFinite(rawPage) ? Math.max(0, rawPage) : 0
   });
   return componentCommit(interaction, payload);
 }
@@ -17886,71 +17650,6 @@ if (cid.startsWith("noodle:takeout:menu_select:") || cid.startsWith("noodle:dail
       messageId: interaction.message?.id ?? null
     }
   });
-}
-
-// accept picker
-if (cid.startsWith("noodle:pick:accept_select:")) {
-  const parts2 = cid.split(":");
-  const rawPage = Number(parts2[4] ?? 0);
-  const page = Number.isFinite(rawPage) ? Math.max(0, rawPage) : 0;
-
-  const s = ensureServer(serverId);
-  const p = ensurePlayer(serverId, userId);
-  const set = buildSettingsMap(settingsCatalog, s.settings);
-  syncServerSeasonFromSettings(s, set);
-  const activeEventEffects = getActiveEventEffects(eventsContent, s);
-  const activeEventId = s.active_event_id ?? null;
-  rollMarket({ serverId, content, serverState: s, eventEffects: activeEventEffects });
-  ensureDailyOrdersForPlayer(p, set, content, s.season, serverId, userId, activeEventId);
-  applyHouse247OrderBoardOverride(p);
-
-  const pageSize = 25;
-  const { totalCount, consumedSet } = getOrdersMeta(p);
-  const availablePages = [];
-  for (let idx = 0; idx < totalCount; idx++) {
-    if (consumedSet.has(idx)) continue;
-    const pageIdx = Math.floor(idx / pageSize);
-    if (!availablePages.includes(pageIdx)) availablePages.push(pageIdx);
-  }
-
-  const loadPage = (pageNumber) => generateOrderPageForPlayer({
-    playerState: p,
-    settings: set,
-    content,
-    activeSeason: s.season,
-    serverId,
-    userId,
-    activeEventId,
-    page: pageNumber,
-    pageSize
-  });
-
-  const availableOrderIds = [];
-  const pageData = loadPage(page);
-  const _pageOrderIds = (pageData?.orders ?? []).map((o) => String(o.order_id));
-  for (const pg of availablePages.length ? availablePages : [page]) {
-    const data = Number(pg) === page ? pageData : loadPage(pg);
-    availableOrderIds.push(...((data?.orders ?? []).map((o) => String(o.order_id))));
-  }
-
-  const currentSelected = readAcceptOrderDraftSelection({ serverId, userId, availableOrderIds });
-  const merged = mergeAcceptOrderPageSelection({
-    availableOrderIds,
-    currentSelectedOrderIds: currentSelected,
-    _pageOrderIds,
-    pageSelectedOrderIds: interaction.values ?? []
-  });
-  writeAcceptOrderDraftSelection({ serverId, userId, selectedOrderIds: merged });
-
-  const payload = buildAcceptPickerPayload({
-    userId,
-    serverId,
-    p,
-    s,
-    ownerUser: interaction.member ?? interaction.user,
-    page
-  });
-  return componentCommit(interaction, payload);
 }
 
 // cancel picker
