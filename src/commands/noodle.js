@@ -115,6 +115,7 @@ import {
 } from "../game/orders.js";
 import {
   DAILY_ORDER_MENU_MAX_RECIPES,
+  clearDailyOrderMenu,
   setDailyOrderMenu,
   shouldCommitDailyOrderMenu
 } from "../game/dailyMenu.js";
@@ -479,6 +480,11 @@ function writeTakeoutMenuDraftSelection({ serverId, userId, selectedRecipeIds = 
     selectedRecipeIds: [...selectedRecipeIds],
     expiresAt: Date.now() + TAKEOUT_MENU_SELECTION_CACHE_TTL_MS
   });
+}
+
+function hasTakeoutMenuDraftSelection({ serverId, userId, kind = "takeout" } = {}) {
+  purgeExpiredSelectionCache(takeoutMenuSelectionCache);
+  return takeoutMenuSelectionCache.has(getTakeoutMenuSelectionCacheKey(serverId, userId, kind));
 }
 
 function clearTakeoutMenuDraftSelection({ serverId, userId, kind = "takeout" } = {}) {
@@ -10137,8 +10143,8 @@ if (sub === "daily_menu") {
   if (!db) {
     return commit({ content: `${getIcon("error")} Database unavailable in this environment.`, ephemeral: true });
   }
-  const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
-    const p = ensurePlayer(serverId, userId);
+  const lockedPayload = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
+    const p = normalizePlayer(player);
     const s = ensureServer(serverId);
     const settings = buildSettingsMap(settingsCatalog, s.settings);
     syncServerSeasonFromSettings(s, settings);
@@ -10181,9 +10187,25 @@ if (sub === "daily_menu") {
         pickerRows: picker?.rows ?? [],
         draftSelectionCount: selectedRecipeIds.length,
         showSaveButton: draftMode,
+        showClearButton: canClearMenu(),
         ephemeral
       });
     };
+    const canClearMenu = () => (p.daily_order_menu_recipe_ids ?? []).length > 0
+      || hasTakeoutMenuDraftSelection({ serverId, userId, kind: "daily_menu" });
+    const show = (payload) => ({ result: payload, save: isNew });
+    const saved = (notice) => {
+      clearTakeoutMenuDraftSelection({ serverId, userId, kind: "daily_menu" });
+      ensureDailyOrdersForPlayer(p, settings, content, s.season, serverId, userId, s.active_event_id ?? null);
+      upsertServer(db, serverId, s, null);
+      return { result: renderPicker(`${getIcon("status_complete")} ${notice}`, false) };
+    };
+
+    if (overrides?.booleans?.menu_clear === true) {
+      clearDailyOrderMenu(p, { dayKey: dayKeyUTC() });
+      currentMenu = [];
+      return saved("Your shop's menu has been cleared! Your order board now offers any recipe you've discovered.");
+    }
 
     if (overrides?.booleans?.menu_confirm === true) {
       const draftRecipeIds = readTakeoutMenuDraftSelection({
@@ -10194,7 +10216,7 @@ if (sub === "daily_menu") {
         kind: "daily_menu"
       });
       if (!draftRecipeIds.length) {
-        return commit(renderPicker(`${getIcon("warning")} Select at least one recipe before saving your menu.`, true, true));
+        return show(renderPicker(`${getIcon("warning")} Select at least one recipe before saving your menu.`, true, true));
       }
       const menuResult = setDailyOrderMenu(p, draftRecipeIds, {
         availableRecipeIds,
@@ -10208,26 +10230,23 @@ if (sub === "daily_menu") {
           : menuResult.reason === "menu_too_large"
             ? `Choose no more than ${DAILY_ORDER_MENU_MAX_RECIPES} recipes for your shop's order board menu.`
             : "Choose at least one recipe you have learned for your shop's order board menu.";
-        return commit(renderPicker(`${getIcon("warning")} ${failureText}`, true, true));
+        return show(renderPicker(`${getIcon("warning")} ${failureText}`, true, true));
       }
 
       currentMenu = [...draftRecipeIds];
-      clearTakeoutMenuDraftSelection({ serverId, userId, kind: "daily_menu" });
-      ensureDailyOrdersForPlayer(p, settings, content, s.season, serverId, userId, s.active_event_id ?? null);
-      upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-      upsertServer(db, serverId, s, null);
-      return commit(renderPicker(`${getIcon("status_complete")} Your shop's order board menu has been updated!`, false));
+      return saved("Your shop's order board menu has been updated!");
     }
 
     if (!rawRecipes) {
       if (!availableRecipeIds.length) {
-        return commit(buildDailyMenuV2Message({
+        return show(buildDailyMenuV2Message({
           userId,
           notice: `${getIcon("warning")} Learn more recipes before changing your shop's order board menu.`,
+          showClearButton: canClearMenu(),
           ephemeral: true
         }));
       }
-      return commit(renderPicker("Pick the recipes you would like to see on your shop's order board menu.", true));
+      return show(renderPicker("Pick the recipes you would like to see on your shop's order board menu.", true));
     }
 
     const requestedIds = rawRecipes.split(",").map((id) => resolveCanonicalRecipeId(id)).filter(Boolean);
@@ -10235,14 +10254,14 @@ if (sub === "daily_menu") {
     if (!selectedIds.length) {
       if (!shouldCommitMenu) {
         writeTakeoutMenuDraftSelection({ serverId, userId, selectedRecipeIds: [], kind: "daily_menu" });
-        return commit(renderPicker(`${getIcon("warning")} Select at least one recipe for your shop's order board menu.`, true, true));
+        return show(renderPicker(`${getIcon("warning")} Select at least one recipe for your shop's order board menu.`, true, true));
       }
-      return commit(renderPicker(`${getIcon("warning")} Select at least one recipe for your shop's order board menu.`, true));
+      return show(renderPicker(`${getIcon("warning")} Select at least one recipe for your shop's order board menu.`, true));
     }
 
     if (!shouldCommitMenu) {
       writeTakeoutMenuDraftSelection({ serverId, userId, selectedRecipeIds: selectedIds, kind: "daily_menu" });
-      return commit(renderPicker(`${getIcon("status_complete")} Menu draft saved. Continue selecting across pages, then save your menu.`, true, true));
+      return show(renderPicker(`${getIcon("status_complete")} Menu draft saved. Continue selecting across pages, then save your menu.`, true, true));
     }
 
     const menuResult = setDailyOrderMenu(p, selectedIds, {
@@ -10257,17 +10276,13 @@ if (sub === "daily_menu") {
         : menuResult.reason === "menu_too_large"
           ? `Choose no more than ${DAILY_ORDER_MENU_MAX_RECIPES} recipes for your shop's order board menu.`
           : "Choose at least one recipe you have learned for your shop's order board menu.";
-      return commit(renderPicker(`${getIcon("warning")} ${failureText}`, true));
+      return show(renderPicker(`${getIcon("warning")} ${failureText}`, true));
     }
 
     currentMenu = [...selectedIds];
-    clearTakeoutMenuDraftSelection({ serverId, userId, kind: "daily_menu" });
-    ensureDailyOrdersForPlayer(p, settings, content, s.season, serverId, userId, s.active_event_id ?? null);
-    upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-    upsertServer(db, serverId, s, null);
-    return commit(renderPicker(`${getIcon("status_complete")} Your shop's order board menu has been updated!`, false));
+    return saved("Your shop's order board menu has been updated!");
   });
-  return lockedPayload;
+  return commit(lockedPayload);
 }
 
 if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub === "takeout_claim" || sub === "takeout_cook" || sub === "takeout_serve" || sub === "takeout_needs") {
@@ -17560,14 +17575,14 @@ if (action === "daily_menu_cancel") {
   });
 }
 
-if (action === "daily_menu_confirm") {
+if (action === "daily_menu_confirm" || action === "daily_menu_clear") {
   if (parts[3] !== userId) {
     return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
   }
   return runNoodle(interaction, {
     sub: "daily_menu",
     overrides: {
-      booleans: { menu_confirm: true },
+      booleans: action === "daily_menu_clear" ? { menu_clear: true } : { menu_confirm: true },
       messageId: interaction.message?.id ?? null
     }
   });

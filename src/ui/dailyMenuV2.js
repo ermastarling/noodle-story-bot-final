@@ -1,5 +1,6 @@
 import { theme } from "./theme.js";
 import { buildComponentsV2MenuPayload } from "./componentsV2.js";
+import { getButtonEmoji } from "./icons.js";
 
 export function buildDailyMenuV2Message({
   userId,
@@ -9,6 +10,7 @@ export function buildDailyMenuV2Message({
   pickerRows = [],
   draftSelectionCount = 0,
   showSaveButton = false,
+  showClearButton = false,
   ephemeral = false
 } = {}) {
   const safeUserId = String(userId ?? "").trim();
@@ -26,31 +28,41 @@ export function buildDailyMenuV2Message({
     String(nextChangeAt ?? "").trim(),
     `**Current menu**\n${menuText}`
   ].filter(Boolean);
+  const clearEmoji = getButtonEmoji("cancel");
+  const menuButtons = [
+    ...(showSaveButton
+      ? [
+          {
+            type: 2,
+            style: 3,
+            label: "Save Menu",
+            custom_id: `noodle:pick:daily_menu_confirm:${safeUserId}`
+          },
+          {
+            type: 2,
+            style: 2,
+            label: "Cancel Draft",
+            custom_id: `noodle:pick:daily_menu_cancel:${safeUserId}`
+          }
+        ]
+      : []),
+    ...(showClearButton
+      ? [{
+          type: 2,
+          style: 2,
+          label: "Clear Menu",
+          ...(clearEmoji ? { emoji: typeof clearEmoji === "string" ? { name: clearEmoji } : clearEmoji } : {}),
+          custom_id: `noodle:pick:daily_menu_clear:${safeUserId}`
+        }]
+      : [])
+  ];
   const components = [
     { type: 10, content: "## Daily Order Board Menu" },
     { type: 10, content: details.join("\n\n") },
     ...(Array.isArray(pickerRows)
       ? pickerRows.map((row) => row?.toJSON?.() ?? row).filter(Boolean)
       : []),
-    ...(showSaveButton
-      ? [{
-          type: 1,
-          components: [
-            {
-              type: 2,
-              style: 3,
-              label: "Save Menu",
-              custom_id: `noodle:pick:daily_menu_confirm:${safeUserId}`
-            },
-            {
-              type: 2,
-              style: 2,
-              label: "Cancel Draft",
-              custom_id: `noodle:pick:daily_menu_cancel:${safeUserId}`
-            }
-          ]
-        }]
-      : []),
+    ...(menuButtons.length ? [{ type: 1, components: menuButtons }] : []),
     {
       type: 1,
       components: [{
