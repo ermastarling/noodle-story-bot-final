@@ -27,6 +27,7 @@ function setup({ permissions = VIEW | SEND | PIN | HISTORY } = {}) {
       channels: (channelId) => ({
         messages: {
           post: async ({ data }) => {
+            await discord.postGate;
             const message = { id: String(800 + discord.posts.length), author: { id: "900" }, components: data.components };
             const error = discord.onSend?.();
             if (!error || error.afterPosting) discord.posts.push({ channelId, ...message });
@@ -113,6 +114,31 @@ test("an uncertain post is looked up instead of repeated", async () => {
   lost.discord.history = null;
   assert.equal(await lost.start(), true);
   assert.equal(lost.discord.posts.length, 1);
+});
+
+test("two startups that look up the same uncertain post do not both post it again", async () => {
+  const { discord, start, status } = setup();
+  discord.onSend = () => refused(500);
+  await start();
+  discord.onSend = null;
+  const looks = [];
+  // Both lookups are answered with "not there" before the first startup posts again; the second resumes later.
+  discord.history = { then: (resolve) => { looks.push(() => resolve([])); } };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const first = start();
+  const second = start();
+  await settle();
+  assert.equal(looks.length, 2);
+  let releasePost;
+  discord.postGate = new Promise((resolve) => { releasePost = resolve; });
+  looks[0]();
+  await settle();
+  assert.equal(status(), "pending");
+  looks[1]();
+  await settle();
+  releasePost();
+  assert.deepEqual([await first, await second], [true, "skipped"]);
+  assert.deepEqual([discord.posts.length, discord.pins, status()], [1, [`${CHANNEL}/800`], "complete"]);
 });
 
 test("an empty channel history proves nothing without permission to read it", async () => {

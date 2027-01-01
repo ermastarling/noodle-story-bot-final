@@ -48,14 +48,17 @@ export async function deliverCountingOverview({ db, client, settings, env = proc
   if (!db || !settings?.ready) return "skipped";
 
   const key = [CAMPAIGN_ID, settings.canaryEnabled ? "canary" : "production"];
-  const read = () => db.prepare("SELECT * FROM counting_overview_posts WHERE campaign_id=? AND environment=?").get(...key);
+  let row = db.prepare("SELECT * FROM counting_overview_posts WHERE campaign_id=? AND environment=?").get(...key);
+  // Another startup can run at the same time. Only the one whose attempt and status still match may write.
   const update = (fields) => {
     const names = Object.keys(fields);
-    db.prepare(`UPDATE counting_overview_posts SET ${names.map((name) => `${name}=?`).join(", ")}, updated_at=?
-      WHERE campaign_id=? AND environment=?`).run(...names.map((name) => fields[name]), now(), ...key);
+    const { changes } = db.prepare(`UPDATE counting_overview_posts SET ${names.map((name) => `${name}=?`).join(", ")}, updated_at=?
+      WHERE campaign_id=? AND environment=? AND attempts=? AND status=?`)
+      .run(...names.map((name) => fields[name]), now(), ...key, row.attempts, row.status);
+    if (changes === 1) row = { ...row, ...fields };
+    return changes === 1;
   };
 
-  let row = read();
   if (row?.status === "complete") return "skipped";
   if (row?.status === "pending" && now() - row.attempt_started_at < ATTEMPT_GRACE_MS) {
     logger.warn("Counting overview: an earlier attempt may still be running. The next startup checks it.");
@@ -70,12 +73,11 @@ export async function deliverCountingOverview({ db, client, settings, env = proc
       logger.error("Counting overview: the channel could not be read.", error);
     }
     if (postedId === undefined) {
-      update({ status: "unknown" });
+      if (!update({ status: "unknown" })) return "skipped";
       logger.error(`Counting overview: it is not certain whether it was posted in channel ${row.channel_id}. It will not be posted again until that is clear.`);
       return false;
     }
-    update(postedId ? { status: "sent", message_id: postedId } : { status: "failed" });
-    row = read();
+    if (!update(postedId ? { status: "sent", message_id: postedId } : { status: "failed" })) return "skipped";
   }
 
   // Once posted, the overview stays in its channel, even if counting moves.
@@ -95,24 +97,24 @@ export async function deliverCountingOverview({ db, client, settings, env = proc
   }
 
   if (!row?.message_id) {
-    const claimed = db.prepare(`
+    row = db.prepare(`
       INSERT INTO counting_overview_posts (campaign_id, environment, channel_id, status, attempt_started_at, updated_at)
       VALUES (?, ?, ?, 'pending', ?, ?)
       ON CONFLICT(campaign_id, environment) DO UPDATE SET channel_id=excluded.channel_id, status='pending',
         attempts=attempts+1, attempt_started_at=excluded.attempt_started_at, last_error=NULL, updated_at=excluded.updated_at
       WHERE counting_overview_posts.status='failed'
-    `).run(...key, channelId, now(), now());
-    if (claimed.changes !== 1) return "skipped";
+      RETURNING *
+    `).get(...key, channelId, now(), now());
+    if (!row) return "skipped";
     try {
       const sent = await rawChannelSendMessage(client, channelId, buildCountingOverviewPayload(), { botToken: env.DISCORD_TOKEN || "" });
       if (!sent?.id) throw new Error("Discord did not return a message ID");
-      update({ status: "sent", message_id: String(sent.id) });
+      if (!update({ status: "sent", message_id: String(sent.id) })) return "skipped";
     } catch (error) {
       update({ status: isRefusedByDiscord(error) ? "failed" : "unknown", last_error: describeError(error) });
       logger.error("Counting overview: posting failed. The next startup checks it again.", error);
       return false;
     }
-    row = read();
   }
 
   // Pinning twice has no effect, so a failed pin is simply tried again at the next startup.
@@ -123,6 +125,5 @@ export async function deliverCountingOverview({ db, client, settings, env = proc
     logger.error(`Counting overview: message ${row.message_id} could not be pinned. The next startup tries again.`, error);
     return false;
   }
-  update({ status: "complete", pinned_at: now(), last_error: null });
-  return true;
+  return update({ status: "complete", pinned_at: now(), last_error: null }) ? true : "skipped";
 }

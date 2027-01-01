@@ -385,11 +385,11 @@ function addGiveaway(db, { id, weekKey = "week", contest = 1, messageId = MESSAG
     .run(id, GUILD, CHANNEL, weekKey, contest, JSON.stringify(prize ?? { type: "valor", amount: 250 }), closesAt, status, award, winner, messageId);
 }
 
-function makeClient({ onThread = () => ({ id: MESSAGE }), onSend = () => ({ id: "sent" }), threads = [] } = {}) {
+function makeClient({ onThread = () => ({ id: MESSAGE }), onSend = () => ({ id: "sent" }), onFetch = refuse(10003), threads = [] } = {}) {
   const calls = { threads: [], sends: [] };
   return {
     calls,
-    channels: { fetch: async (id) => { if (!threads.includes(id)) throw new Error("Unknown Channel"); return { id }; } },
+    channels: { fetch: async (id) => { return threads.includes(id) ? { id } : onFetch(); } },
     api: {
       channels: (channelId) => ({
         messages: Object.assign((messageId) => ({
@@ -470,6 +470,10 @@ test("The winner thread falls back to the channel only when there is no message 
   assert.ok(created.calls.threads[0].data.name.length <= 100);
   assert.equal(await openGiveawayWinnerThread(makeClient({ onThread: refuse(10008) }), giveaway, {}), CHANNEL);
   assert.equal(await openGiveawayWinnerThread(makeClient({ onThread: refuse(10008), threads: [MESSAGE] }), giveaway, {}), MESSAGE);
+  // A timeout or missing access does not prove that the thread is gone: keep the notice due.
+  for (const code of [50001, 500]) {
+    await assert.rejects(openGiveawayWinnerThread(makeClient({ onThread: refuse(10008), onFetch: refuse(code) }), giveaway, {}), { code });
+  }
   await assert.rejects(openGiveawayWinnerThread(makeClient({ onThread: refuse(50013) }), giveaway, {}), { code: 50013 });
   const off = makeClient();
   assert.equal(await openGiveawayWinnerThread(off, giveaway, { NOODLE_GIVEAWAY_WINNER_THREAD_ENABLED: "0" }), CHANNEL);

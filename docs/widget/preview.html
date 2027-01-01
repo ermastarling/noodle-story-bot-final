@@ -27,7 +27,7 @@ main{padding:40px 16px 56px}
 .noodle-stats .ns-text strong{display:block;font-size:30px;line-height:1.1;font-variant-numeric:tabular-nums}
 .noodle-stats .ns-text span{font-size:15px;color:var(--ns-soft)}
 .noodle-stats .ns-status{font-size:14px;text-align:center;color:var(--ns-soft)}
-.noodle-stats[data-state="stale"] .ns-list{opacity:.6}
+.noodle-stats[data-state="stale"] .ns-item img{opacity:.6}
 @container (max-width:460px){.noodle-stats .ns-list{grid-template-columns:minmax(0,1fr);gap:12px}.noodle-stats .ns-item{flex-direction:row;gap:14px;text-align:start}.noodle-stats .ns-item img{width:52px;height:52px}.noodle-stats .ns-text strong{font-size:26px}}
 </style>
 </head><body>
@@ -101,6 +101,7 @@ window.fetch = function (url) {
 (function () {
   var STATS_URL = "https://webhook.noodlestory.lol/public/noodle-stats";
   var REFRESH_MS = 5 * 60 * 1000;
+  var TIMEOUT_MS = 20 * 1000;
   var STALE_MS = 30 * 60 * 1000;
   var NAMES = ["servers", "shops", "members"];
   function isValid(data) {
@@ -126,7 +127,8 @@ window.fetch = function (url) {
       status.textContent = stale ? "Stats temporarily unavailable. Last updated: " + when : "Updated: " + when;
     }
     function load() {
-      fetch(root.getAttribute("data-src") || STATS_URL).then(function (response) {
+      var signal = AbortSignal.timeout ? AbortSignal.timeout(TIMEOUT_MS) : undefined;
+      fetch(root.getAttribute("data-src") || STATS_URL, { signal: signal }).then(function (response) {
         if (!response.ok) throw new Error("HTTP " + response.status);
         return response.json();
       }).then(function (data) {

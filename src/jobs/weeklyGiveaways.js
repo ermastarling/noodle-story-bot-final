@@ -36,6 +36,7 @@ const REMINDER_WINDOW_MS = 6 * 60 * 60 * 1000;
 const THREAD_ARCHIVE_MINUTES = 4320;
 const THREAD_ALREADY_EXISTS = 160004;
 const UNKNOWN_MESSAGE = 10008;
+const UNKNOWN_CHANNEL = 10003;
 const ACCESS_REFUSED = new Set([50001, 50013]);
 let scheduler = null;
 
@@ -228,11 +229,14 @@ export async function openGiveawayWinnerThread(client, giveaway, env = process.e
   } catch (error) {
     const code = Number(error?.code);
     if (code === THREAD_ALREADY_EXISTS) return giveaway.message_id;
-    // The giveaway message was deleted. Its thread survives; without one, use the channel.
-    if (code === UNKNOWN_MESSAGE) {
-      const thread = await client.channels.fetch(giveaway.message_id).catch(() => null);
-      return thread ? giveaway.message_id : giveaway.channel_id;
-    }
+    if (code !== UNKNOWN_MESSAGE) throw error;
+  }
+  // The giveaway message was deleted. Its thread survives; only when Discord says there is none, use the channel.
+  try {
+    await client.channels.fetch(giveaway.message_id);
+    return giveaway.message_id;
+  } catch (error) {
+    if (Number(error?.code) === UNKNOWN_CHANNEL) return giveaway.channel_id;
     throw error;
   }
 }

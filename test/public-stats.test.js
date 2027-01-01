@@ -133,15 +133,15 @@ const widget = fs.readFileSync(path.join(root, "docs/widget/noodle-stats-widget.
 const between = (open, close) => widget.slice(widget.indexOf(open) + open.length, widget.lastIndexOf(close));
 const widgetScript = between("<script>", "</script>");
 
-async function runWidget(answer) {
+async function runWidget(answer, AbortSignalStub = AbortSignal) {
   const makeNode = () => ({ textContent: "–", attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }, getAttribute: () => null });
   const nodes = {};
   const widgetRoot = { ...makeNode(), querySelector: (selector) => (nodes[selector] ??= makeNode()) };
   let refresh;
   const urls = [];
-  const fetchStub = async (url) => { urls.push(url); return answer(); };
-  new Function("document", "fetch", "setInterval", widgetScript)(
-    { querySelectorAll: () => [widgetRoot] }, fetchStub, (callback) => { refresh = callback; }
+  const fetchStub = async (url, options) => { urls.push(url); return answer(options); };
+  new Function("document", "fetch", "setInterval", "AbortSignal", widgetScript)(
+    { querySelectorAll: () => [widgetRoot] }, fetchStub, (callback) => { refresh = callback; }, AbortSignalStub
   );
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   await settle();
@@ -172,6 +172,24 @@ test("The website widget shows real counts, and never invents any when they are 
   assert.deepEqual(live.read().values, ["12", "34", "56"]);
   assert.match(live.read().status, /^Stats temporarily unavailable\. Last updated: /);
 
+  // A connection that hangs, before or during the answer, is given up instead of leaving old counts marked as current.
+  const hang = ({ signal } = {}) => new Promise((resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+  for (const stalled of [hang, (options) => ({ ok: true, json: () => hang(options) })]) {
+    let timeout;
+    let respond = () => data(60_000);
+    const slow = await runWidget((options) => respond(options), {
+      timeout: (ms) => { assert.ok(ms <= 30_000); timeout = new AbortController(); return timeout.signal; }
+    });
+    respond = stalled;
+    await slow.refresh();
+    timeout.abort();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(slow.read().state, "stale");
+    assert.deepEqual(slow.read().values, ["12", "34", "56"]);
+  }
+  const unsupported = await runWidget(() => data(60_000), {});
+  assert.equal(unsupported.read().state, "ready");
+
   const old = await runWidget(() => data(31 * 60_000));
   assert.equal(old.read().state, "stale");
   for (const broken of [
@@ -185,6 +203,7 @@ test("The website widget shows real counts, and never invents any when they are 
 test("The widget can be pasted into WordPress and matches its preview page", () => {
   assert.doesNotMatch(widget, /&|\n\s*\n/, "WordPress changes ampersands and blank lines inside pasted scripts");
   assert.doesNotMatch(widgetScript, /innerHTML|secret|token/i);
+  assert.doesNotMatch(widget, /\.ns-(list|item|text)\{[^}]*opacity/, "fading the text makes it too hard to read");
   const preview = fs.readFileSync(path.join(root, "docs/widget/preview.html"), "utf8");
   for (const part of [widgetScript, between("<style>", "</style>")]) assert.ok(preview.includes(part));
 });

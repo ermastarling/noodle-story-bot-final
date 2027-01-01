@@ -1577,6 +1577,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Fixed four more findings from the #274 review
+  - Date: 2027-01-01
+  - File(s): `src/jobs/countingOverview.js`, `src/jobs/weeklyGiveaways.js`, `docs/widget/noodle-stats-widget.html`, `docs/widget/preview.html`, `test/counting-overview.test.js`, `test/giveaways.test.js`, `test/public-stats.test.js`, this plan
+  - Change: The counting rules record is only changed by the startup whose attempt and status still match. After a deleted giveaway message, the winner notice uses the channel only when Discord says there is no thread (`10003`). The widget gives up on a stalled request after 20 seconds and fades only the icons, not the text, when counts are old.
+  - Behavior impact: No second counting rules post when two startups overlap. A timeout or missing access delays a winner notice instead of moving it to the channel. Old counts on the website stay readable and are marked as old.
+  - Risk and mitigation: Browsers without `AbortSignal.timeout` load the widget as before, without the 20-second limit.
+  - Verification: Four tests cover the fixes and fail against the previous source. The full suite result is recorded in #274.
+
 - [x] Required history access before treating the counting rules as not posted
   - Date: 2027-01-01
   - File(s): `src/jobs/countingOverview.js`, `test/counting-overview.test.js`, `docs/ENVIRONMENT.md`, `docs/FEATURE_ROLLOUT_CHECKLIST.md`, this plan
