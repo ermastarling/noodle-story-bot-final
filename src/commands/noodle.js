@@ -150,6 +150,9 @@ import {
   PROFILE_BADGES_SHOWN as _PROFILE_BADGES_SHOWN,
   PROFILE_COLLECTIONS_SHOWN as _PROFILE_COLLECTIONS_SHOWN
 } from "../constants.js";
+import {
+  COURIER_COPY, getCourierLevel, getCourierOrderLimit, sortAcceptedForCourier, sortBoardForCourier
+} from "../game/courier.js";
 import { compareNames } from "../util/compareNames.js";
 import { nowTs, dayKeyUTC, parseYYYYMMDD } from "../util/time.js";
 import { normalizeRawContainerPayload, dedupeComponentCustomIds } from "../util/rawPayload.js";
@@ -2698,7 +2701,19 @@ function getServeButtonStyle({ disableServe, serveReady }) {
   return serveReady ? ButtonStyle.Success : ButtonStyle.Primary;
 }
 
-function noodleOrdersActionRow(userId, { highlightAccept = true, disableAccept = false, disableServe = false, serveReady = false } = {}) {
+const getCourierButtonStyle = ({ ready, disabled }) => (ready && !disabled ? ButtonStyle.Success : ButtonStyle.Secondary);
+
+function courierButton(userId, { ready = false, disabled = false } = {}) {
+  return new ButtonBuilder()
+    .setCustomId(`noodle:nav:courier:${userId}`)
+    .setLabel("Courier")
+    .setEmoji(getButtonEmoji("staff_noodle_courier"))
+    .setStyle(getCourierButtonStyle({ ready, disabled }))
+    .setDisabled(disabled);
+}
+
+// `courier` is null until the Courier is hired.
+function noodleOrdersActionRow(userId, { highlightAccept = true, disableAccept = false, disableServe = false, serveReady = false, courier = null } = {}) {
   const acceptStyle = disableAccept ? ButtonStyle.Secondary : (highlightAccept ? ButtonStyle.Success : ButtonStyle.Secondary);
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -2708,7 +2723,8 @@ function noodleOrdersActionRow(userId, { highlightAccept = true, disableAccept =
       .setStyle(acceptStyle)
       .setDisabled(disableAccept),
     new ButtonBuilder().setCustomId(`noodle:pick:cook:${userId}`).setLabel("Cook").setEmoji(getButtonEmoji("cook")).setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(getServeButtonStyle({ disableServe, serveReady })).setDisabled(disableServe)
+    new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(getServeButtonStyle({ disableServe, serveReady })).setDisabled(disableServe),
+    ...(courier ? [courierButton(userId, courier)] : [])
   );
 }
 
@@ -2768,13 +2784,14 @@ if (showTakeout) {
 return row;
 }
 
-function noodleOrdersDailyMenuRow(userId) {
+function noodleOrdersDailyMenuRow(userId, { courier = null } = {}) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`noodle:nav:daily_menu:${userId}`)
       .setLabel("Menu")
       .setEmoji(getButtonEmoji("recipes"))
-      .setStyle(ButtonStyle.Secondary)
+      .setStyle(ButtonStyle.Secondary),
+    ...(courier ? [courierButton(userId, courier)] : [])
   );
 }
 
@@ -3754,6 +3771,39 @@ function buildKitchenViewPayload({ player, user, userId, server = null, pendingM
   return { content: " ", mainComponents: legacyEmbedsToV2TextComponentsForLegacy([embed]), notices: [], components };
 }
 
+function ensureAcceptedOrders(player) {
+  if (!player.orders || typeof player.orders !== "object" || Array.isArray(player.orders)) {
+    player.orders = { accepted: {}, seasonal_served_today: 0, epic_served_today: 0 };
+  }
+  if (!player.orders.accepted) player.orders.accepted = {};
+}
+
+// Puts an order from the board into the player's accepted orders. The caller checks the free slots.
+function acceptBoardOrder(player, order) {
+  const acceptedAt = nowTs();
+  const baseSpeedWindowSeconds = order.speed_window_seconds ?? 180;
+  const isLimitedTimeOrder = player?.tutorial?.active === true ? false : Boolean(order.is_limited_time);
+  const speedWindowSeconds = isLimitedTimeOrder
+    ? getLimitedTimeWindowSeconds(player, baseSpeedWindowSeconds)
+    : baseSpeedWindowSeconds;
+  const entry = {
+    accepted_at: acceptedAt,
+    expires_at: isLimitedTimeOrder ? acceptedAt + (speedWindowSeconds * 1000) : null,
+    order: {
+      order_index: order.order_index,
+      order_id: order.order_id,
+      recipe_id: order.recipe_id,
+      tier: order.tier,
+      npc_archetype: order.npc_archetype,
+      is_limited_time: isLimitedTimeOrder,
+      speed_window_seconds: speedWindowSeconds,
+      base_speed_window_seconds: baseSpeedWindowSeconds
+    }
+  };
+  player.orders.accepted[order.order_id] = entry;
+  return entry;
+}
+
 function getLimitedTimeWindowSeconds(player, baseSeconds) {
 const blessing = getActiveBlessing(player);
 if (blessing?.type !== "limited_time_window_add") return baseSeconds;
@@ -4607,9 +4657,16 @@ function convertLegacyEmbedPayloadToComponentsV2(payload = {}) {
       }
     }
     const explicitMainComponents = Array.isArray(payload.mainComponents) ? payload.mainComponents : [];
-    const effectiveMainComponents = explicitMainComponents.length > 0
+    const nativeMainComponents = explicitMainComponents.length > 0
       ? explicitMainComponents
       : extractedMainComponents;
+    // A plain text reply that got a notice card: its text is the message, and V2 messages have no `content`.
+    const plainText = String(payload.content ?? "").trim();
+    const usePlainText = Boolean(plainText) && !nativeMainComponents.some((entry) => Number(entry?.type) !== 1);
+    // Rows found in `components` are added below through `normalizedRows`.
+    const effectiveMainComponents = usePlainText
+      ? [{ type: 10, content: plainText }, ...explicitMainComponents]
+      : nativeMainComponents;
     const isEphemeral = payload.ephemeral === true || ((Number(payload.flags) & MESSAGE_FLAG_EPHEMERAL) !== 0);
     const ownerId = payload.ownerId || detectOwnerIdFromComponents(effectiveMainComponents) || detectOwnerIdFromComponents(normalizedRows);
 
@@ -4634,6 +4691,7 @@ function convertLegacyEmbedPayloadToComponentsV2(payload = {}) {
       disableGreenButtonTip,
       ...rest
     } = payload;
+    if (usePlainText) delete rest.content;
 
     return {
       ...rest,
@@ -4712,7 +4770,8 @@ const LEGACY_TO_V2_SUBS = new Set([
   "harvest",
   "kitchen",
   "kitchen_start",
-  "kitchen_collect"
+  "kitchen_collect",
+  "courier"
 ]);
 
 function shouldConvertLegacyPayloadToV2ForSub({ sub = "", navSource = "", _rolloutEnabled = false, sourceMessageIsV2 = false } = {}) {
@@ -4730,7 +4789,7 @@ function shouldAutoConvertCommerceComponentPayload(interaction, payload = {}) {
   const customId = String(interaction?.customId ?? "").trim();
   const isConvertibleComponent =
     /^noodle:(multibuy|sell):/.test(customId)
-    || /^noodle:nav:(orders|buy|sell|pantry|cook|serve|cancel|help|recipes|regulars|season|event|event_schedule|event_leaderboard|profile|profile_edit|specialize|decor|about|news|takeout|takeout_menu|daily_menu|takeout_open|takeout_claim|takeout_needs|forage|fishing|garden|compost|kitchen):/.test(customId)
+    || /^noodle:nav:(orders|buy|sell|pantry|cook|serve|courier|cancel|help|recipes|regulars|season|event|event_schedule|event_leaderboard|profile|profile_edit|specialize|decor|about|news|takeout|takeout_menu|daily_menu|takeout_open|takeout_claim|takeout_needs|forage|fishing|garden|compost|kitchen):/.test(customId)
     || /^noodle:action:(store):/.test(customId)
     || /^noodle:profile:(edit_shop_name|edit_tagline|specialize_select|specialize_confirm|specialize_cancel):/.test(customId)
     || /^noodle:profile:specialize_pick:/.test(customId)
@@ -11295,11 +11354,11 @@ if (cached) {
 if (!db) {
   return commit({ content: "Database unavailable in this environment.", ephemeral: true });
 }
-const producerActions = new Set(["forage_menu", "forage", "fishing", "garden", "compost", "plant", "harvest", "orders", "accept", "buy", "serve", "cook"]);
+const producerActions = new Set(["forage_menu", "forage", "fishing", "garden", "compost", "plant", "harvest", "orders", "accept", "buy", "serve", "courier", "cook"]);
 const progressionSubcommands = new Set([
   "quests", "quests_vote", "quests_vote_claim", "quests_daily", "quests_claim",
   "forage", "fishing", "garden", "compost", "plant", "harvest",
-  "buy", "sell", "cook", "orders", "accept", "cancel", "serve"
+  "buy", "sell", "cook", "orders", "accept", "cancel", "serve", "courier"
 ]);
 const cookRunId = sub === "cook" && overrides?.silentResponse === true
   ? String(overrides?.cookRunId ?? "").trim()
@@ -11341,6 +11400,23 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
       combinedEffects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
     }
     return combinedEffects;
+  };
+
+  // Generating the board takes the same time for one order as for all of them.
+  const listBoardOrders = () => {
+    const { totalCount, availableCount } = getOrdersMeta(p);
+    if (availableCount <= 0) return [];
+    return generateOrderPageForPlayer({
+      playerState: p, settings: set, content, activeSeason: s.season,
+      serverId, userId, activeEventId, pageSize: totalCount
+    }).orders;
+  };
+
+  const getCourierState = ({ disabled = false } = {}) => {
+    if (getCourierLevel(p) < 1) return null;
+    const ready = !disabled && getBowlCount(p) > 0 && (hasServeReadyOrder(p)
+      || listBoardOrders().some((order) => getTotalBowlsForRecipe(p, order.recipe_id) > 0));
+    return { ready, disabled };
   };
 
   const prepareProgressionState = () => {
@@ -11413,14 +11489,11 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
       effects,
       gardenCapacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, effects),
       getAvailableBoardOrders: () => {
-        const { totalCount, availableCount } = getOrdersMeta(p);
-        if (availableCount <= 0 || getOrderAcceptCap(p, now) <= 0) return [];
+        const { totalCount } = getOrdersMeta(p);
+        if (getOrderAcceptCap(p, now) <= 0) return [];
         // Avoid an expensive scan of a very large board without claiming it has no recovery.
         if (!Number.isSafeInteger(totalCount) || totalCount > 2000) return null;
-        return generateOrderPageForPlayer({
-          playerState: p, settings: set, content, activeSeason: s.season,
-          serverId, userId, activeEventId, pageSize: totalCount
-        }).orders;
+        return listBoardOrders();
       },
       voteRewardClaimable: Number.isFinite(p.vote_rewards?.pending_claims)
         && p.vote_rewards.pending_claims > 0
@@ -13850,6 +13923,7 @@ ${lines.join("\n")}`;
     const disableServe = takeoutShiftActive || acceptedEntries.length === 0;
     const serveReady = hasServeReadyOrder(p);
     const showTakeout = hasActivePerk(p, SUBSCRIPTION_PERKS.TAKEOUT_COUNTER, nowTs());
+    const courier = getCourierState({ disabled: takeoutShiftActive });
 
     if (isComponentsV2Enabled({ guildId: serverId, userId, player: p })) {
       const sceneState = putSceneState({
@@ -13930,6 +14004,9 @@ ${lines.join("\n")}`;
         { label: "Quests", actionKey: "qs", style: 2, disabled: false, emoji: getButtonEmoji("quests") },
         ...(showTakeout
           ? [{ label: "Takeout", actionKey: "tk", style: takeoutShiftActive ? 1 : 3, disabled: false, emoji: getButtonEmoji("orders") }]
+          : []),
+        ...(courier
+          ? [{ label: "Courier", actionKey: "cr", style: getCourierButtonStyle(courier), disabled: courier.disabled, emoji: getButtonEmoji("staff_noodle_courier") }]
           : [])
       ];
 
@@ -13972,7 +14049,7 @@ ${lines.join("\n")}`;
               serveReady,
               showTakeout
             }),
-            noodleOrdersDailyMenuRow(userId),
+            noodleOrdersDailyMenuRow(userId, { courier }),
             noodleMainMenuRowNoOrders(userId)
           ]
     });
@@ -13989,7 +14066,6 @@ ${lines.join("\n")}`;
       });
     }
 
-    const tutorialActive = p?.tutorial?.active === true;
     const rawInput = String(opt.getString("order_id") ?? "").trim();
     if (!rawInput) {
       return commitState(buildAcceptPickerScenePayload({ serverId, userId, p, s }));
@@ -14002,18 +14078,12 @@ ${lines.join("\n")}`;
     if (!tokens.length) return commitState({ content: "Pick at least one order to accept.", ephemeral: true });
 
     const cap = getOrderAcceptCap(p, nowTs());
-    // Ensure orders is a valid object (handle case where it might be an array or null)
-    if (!p.orders || typeof p.orders !== 'object' || Array.isArray(p.orders)) {
-      p.orders = { accepted: {}, seasonal_served_today: 0, epic_served_today: 0 };
-    }
-    
+    ensureAcceptedOrders(p);
     const acceptedCount = Object.keys(p.orders?.accepted ?? {}).length;
     const available = Math.max(0, cap - acceptedCount);
     if (available <= 0) {
       return commitState({ content: `You can only hold ${cap} active orders right now.`, ephemeral: true });
     }
-
-    if (!p.orders.accepted) p.orders.accepted = {};
 
     const results = [];
     const _unlockedRecipeNames = [];
@@ -14048,38 +14118,15 @@ ${lines.join("\n")}`;
         continue;
       }
 
-      const acceptedAt = nowTs();
-      const baseSpeedWindowSeconds = order.speed_window_seconds ?? 180;
-      const isLimitedTimeOrder = tutorialActive ? false : Boolean(order.is_limited_time);
-      const speedWindowSeconds = isLimitedTimeOrder
-        ? getLimitedTimeWindowSeconds(p, baseSpeedWindowSeconds)
-        : baseSpeedWindowSeconds;
-      const expiresAt = isLimitedTimeOrder
-        ? acceptedAt + (speedWindowSeconds * 1000)
-        : null;
-
-      p.orders.accepted[order.order_id] = {
-        accepted_at: acceptedAt,
-        expires_at: expiresAt,
-        order: {
-          order_index: order.order_index,
-          order_id: order.order_id,
-          recipe_id: order.recipe_id,
-          tier: order.tier,
-          npc_archetype: order.npc_archetype,
-          is_limited_time: isLimitedTimeOrder,
-          speed_window_seconds: speedWindowSeconds,
-          base_speed_window_seconds: baseSpeedWindowSeconds
-        }
-      };
+      const { expires_at: expiresAt, order: snapshot } = acceptBoardOrder(p, order);
 
       const rName = content.recipes[order.recipe_id]?.name ?? "a dish";
       const timeNote = expiresAt
         ? `${getIcon("hourglass")} expires <t:${Math.floor(expiresAt / 1000)}:R>.`
         : `${getIcon("forage")} No rush.`;
 
-      const extendedNote = isLimitedTimeOrder && speedWindowSeconds !== baseSpeedWindowSeconds
-        ? ` ${getIcon("sparkle")} Extended to ${Math.ceil(speedWindowSeconds / 60)} min.`
+      const extendedNote = snapshot.is_limited_time && snapshot.speed_window_seconds !== snapshot.base_speed_window_seconds
+        ? ` ${getIcon("sparkle")} Extended to ${Math.ceil(snapshot.speed_window_seconds / 60)} min.`
         : "";
 
       results.push(`Accepted \`${shortOrderId(order.order_id)}\` — **${rName}** (${timeNote})${extendedNote}`);
@@ -14281,7 +14328,9 @@ ${lines.join("\n")}`;
   }
 
   /* ---------------- SERVE ---------------- */
-  if (sub === "serve") {
+  if (sub === "serve" || sub === "courier") {
+    // The Courier serves through the same code as the player, so rewards and progress cannot differ.
+    const isCourier = sub === "courier";
     const now2 = nowTs();
     const takeoutShiftActive = hasActivePerk(p, SUBSCRIPTION_PERKS.TAKEOUT_COUNTER, now2) && isTakeoutShiftActive(p, now2);
     if (takeoutShiftActive) {
@@ -14298,7 +14347,7 @@ ${lines.join("\n")}`;
       .map((t) => t.trim().toUpperCase())
       .filter(Boolean);
 
-    if (!tokens.length) {
+    if (!isCourier && !tokens.length) {
       const payload = buildCancelServePickerPayload({
         action: "serve",
         userId,
@@ -14311,7 +14360,8 @@ ${lines.join("\n")}`;
       return commitState(payload);
     }
 
-    const acceptedMap = p.orders?.accepted ?? {};
+    ensureAcceptedOrders(p);
+    const acceptedMap = p.orders.accepted;
     // Ensure core stats and lifetime tracking exist
     p.coins = Number.isFinite(p.coins) ? p.coins : 0;
     p.rep = Number.isFinite(p.rep) ? p.rep : 0;
@@ -14328,6 +14378,8 @@ ${lines.join("\n")}`;
     if (!p.buffs) p.buffs = {};
     
     const results = [];
+    // Courier shows these instead of a line per order, each once.
+    const serveNotices = new Map();
     const discoveryMessages = [];
     const missingByRecipe = {};
     let totalCoins = 0;
@@ -14345,26 +14397,14 @@ ${lines.join("\n")}`;
     let recipeUnlocked = false;
     const _unlockedRecipeNames = [];
 
-    for (const tok of tokens) {
-      const matchEntry = Object.entries(acceptedMap).find(([fullId]) => {
-        const full = String(fullId).toUpperCase();
-        const short = shortOrderId(fullId);
-        return full === tok || short === tok;
-      });
-
-      if (!matchEntry) {
-        results.push(`${getIcon("question")} Order \`${shortOrderId(tok)}\` isn't accepted.`);
-        continue;
-      }
-
-      const [fullOrderId, accepted] = matchEntry;
+    const serveAcceptedOrder = (fullOrderId, accepted) => {
       const now3 = nowTs();
       if (p?.tutorial?.active !== true && accepted.expires_at && now3 > accepted.expires_at) {
         delete acceptedMap[fullOrderId];
         // Track fail streak for manually expired order (B4)
         updateFailStreak(p, false); // failure
         results.push(`${getIcon("hourglass")} Order \`${shortOrderId(fullOrderId)}\` expired.`);
-        continue;
+        return;
       }
 
       const order = accepted.order ?? findOrderByToken({
@@ -14398,7 +14438,7 @@ ${lines.join("\n")}`;
       if (!order) {
         delete acceptedMap[fullOrderId];
         results.push(`${getIcon("warning")} Order \`${shortOrderId(fullOrderId)}\` can't be found anymore.`);
-        continue;
+        return;
       }
 
       const pickedKey = bowlKey ?? null;
@@ -14410,12 +14450,12 @@ ${lines.join("\n")}`;
         const recipeName = content.recipes?.[order.recipe_id]?.name ?? "that recipe";
         missingByRecipe[order.recipe_id] = (missingByRecipe[order.recipe_id] ?? 0) + 1;
         results.push(`${getIcon("basket")} You don't have a bowl ready for **${recipeName}**.`);
-        continue;
+        return;
       }
       if (bowl.recipe_id !== order.recipe_id) {
         missingByRecipe[order.recipe_id] = (missingByRecipe[order.recipe_id] ?? 0) + 1;
         results.push(`${getIcon("warning")} Bowl doesn't match recipe for order \`${shortOrderId(fullOrderId)}\`.`);
-        continue;
+        return;
       }
 
       const servedAt = nowTs();
@@ -14601,7 +14641,9 @@ ${lines.join("\n")}`;
           if (rewards.repAuraAlreadyActive) {
             serveMsg += ` ${getIcon("sparkle")} Aura buff already active (expires <t:${ts}:R>)`;
           } else {
-            serveMsg += ` ${getIcon("sparkle")} +2 REP for 15 min (expires <t:${ts}:R>)`;
+            const auraLine = `${getIcon("sparkle")} +2 REP for 15 min (expires <t:${ts}:R>)`;
+            serveMsg += ` ${auraLine}`;
+            serveNotices.set("aura", auraLine);
           }
         } else if (rewards.repAuraGranted) {
           serveMsg += ` ${getIcon("sparkle")} +2 REP for 15 min`;
@@ -14625,7 +14667,9 @@ ${lines.join("\n")}`;
           const name = badge?.name ?? "Herald's Sign";
           const expiry = badgeResult.expiresAt ? ` (expires <t:${Math.floor(badgeResult.expiresAt / 1000)}:R>)` : "";
           const verb = badgeResult.status === "refreshed" ? "refreshed" : "awarded";
-          results.push(`${icon} **${name}** badge ${verb} for 24 hours${expiry}.`);
+          const badgeLine = `${icon} **${name}** badge ${verb} for 24 hours${expiry}.`;
+          results.push(badgeLine);
+          serveNotices.set("badge", badgeLine);
         }
       }
 
@@ -14634,6 +14678,44 @@ ${lines.join("\n")}`;
         recipeId: order.recipe_id,
         quality: bowlQuality
       });
+    };
+
+    let courierSlotsFull = false;
+    const prepChefMessages = [];
+    if (isCourier) {
+      const limit = getCourierOrderLimit(p);
+      const hasBowl = (order) => Boolean(order?.recipe_id) && getTotalBowlsForRecipe(p, order.recipe_id) > 0;
+      // Taken before anything is served: a recipe unlocked on the way must not change the board.
+      const boardOrders = limit > 0 ? sortBoardForCourier(listBoardOrders()) : [];
+      for (const [fullOrderId, accepted] of sortAcceptedForCourier(acceptedMap)) {
+        if (servedCount >= limit) break;
+        if (hasBowl(accepted?.order)) serveAcceptedOrder(fullOrderId, accepted);
+      }
+      for (const order of boardOrders) {
+        if (servedCount >= limit) break;
+        if (!hasBowl(order)) continue;
+        // Each serve frees the slot it used, so full slots stay full for the rest of the board.
+        if (Object.keys(acceptedMap).length >= getOrderAcceptCap(p, nowTs())) {
+          courierSlotsFull = true;
+          break;
+        }
+        const accepted = acceptBoardOrder(p, order);
+        prepChefMessages.push(...runPrepChefAutoBuy({
+          p, s, userId, now, questOptions, acceptedOrdersNow: [order], acceptedNow: 1, includeFailureMessages: false
+        }).messages);
+        advanceTutorial(p, "accept");
+        serveAcceptedOrder(order.order_id, accepted);
+      }
+    } else {
+      for (const tok of tokens) {
+        const matchEntry = Object.entries(acceptedMap).find(([fullId]) => {
+          const full = String(fullId).toUpperCase();
+          const short = shortOrderId(fullId);
+          return full === tok || short === tok;
+        });
+        if (matchEntry) serveAcceptedOrder(...matchEntry);
+        else results.push(`${getIcon("question")} Order \`${shortOrderId(tok)}\` isn't accepted.`);
+      }
     }
 
     creditSpecialServes(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
@@ -14648,6 +14730,10 @@ ${lines.join("\n")}`;
       return `• ${rName} — missing **${count}** bowl${suffix}`;
     });
     const missingBlock = missingLines.length ? `${getIcon("basket")} Missing bowls\n${missingLines.join("\n")}` : "";
+
+    if (!servedCount && isCourier) {
+      return commitState({ content: courierSlotsFull ? COURIER_COPY.slotsFull : COURIER_COPY.noMatch, ephemeral: true });
+    }
 
     if (!servedCount) {
       const failLines = [results.join("\n") || "Nothing served."];
@@ -14718,7 +14804,9 @@ ${lines.join("\n")}`;
           ? _unlockedRecipeNames[0]
           : `${_unlockedRecipeNames.slice(0, -1).join(", ")} & ${_unlockedRecipeNames.at(-1)}`
         : "your new recipe";
-      results.push(`${getIcon("regulars")} Regulars are already asking for **${friendlyNames}**.`);
+      const regularsLine = `${getIcon("regulars")} Regulars are already asking for **${friendlyNames}**.`;
+      results.push(regularsLine);
+      serveNotices.set("regulars", regularsLine);
     }
 
     const duplicateSummary = duplicateDiscoveryCoins > 0
@@ -14734,18 +14822,24 @@ ${lines.join("\n")}`;
     const components = tut.finished
       ? [noodleMainMenuRow(userId)]
       : [
-          noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders, serveReady: hasServeReadyOrder(p) }),
+          noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders, serveReady: hasServeReadyOrder(p), courier: isCourier ? getCourierState() : null }),
           noodleMainMenuRow(userId)
         ];
     const embeds = [];
 
-    const serveLines = [results.join("\n")];
-    if (missingBlock) serveLines.push("", missingBlock);
-  serveLines.push("", `${summary}${levelLine}${discoveryLine}${suffix}`);
+    const serveLines = [];
+    if (isCourier) {
+      serveLines.push(`${summary}${levelLine}${discoveryLine}`, ...serveNotices.values(),
+        ...summarizePrepChefMessages(prepChefMessages, { includeFailureMessages: false }), suffix);
+    } else {
+      serveLines.push(results.join("\n"));
+      if (missingBlock) serveLines.push("", missingBlock);
+      serveLines.push("", `${summary}${levelLine}${discoveryLine}${suffix}`);
+    }
 
     const serveEmbed = buildMenuEmbed({
-      title: `${getIcon("serve")} Orders Served`,
-      description: serveLines.join("\n"),
+      title: isCourier ? "Courier Complete" : `${getIcon("serve")} Orders Served`,
+      description: serveLines.join("\n").trimEnd(),
       user: interaction.member ?? interaction.user
     });
 
@@ -14806,9 +14900,19 @@ ${lines.join("\n")}`;
 if (lockedPayload === tutorialForageRedirect) {
   return runNoodle(interaction, { sub: "forage", navSource: "forage_random" });
 }
-if (!rescueDeferredNotice) return commit(lockedPayload);
+const respond = async () => {
+  if (sub !== "courier") return commit(lockedPayload);
+  // The delivery is saved by now. If its result cannot be shown, the player must know to look first.
+  try {
+    return await commit(lockedPayload);
+  } catch (error) {
+    console.error("Failed to show a Courier result:", error?.message ?? error);
+    return sendPrivateInteractionPayload(interaction, { content: COURIER_COPY.unconfirmed });
+  }
+};
+if (!rescueDeferredNotice) return respond();
 // Follow the main reply with the private notice; a failed notice never fails the action.
-return commit(lockedPayload).then(async (response) => {
+return respond().then(async (response) => {
   try {
     await sendPrivateInteractionPayload(interaction, { content: RESCUE_DEFERRED_COPY });
   } catch (error) {
@@ -15126,6 +15230,7 @@ if (v2Parsed.isV2) {
       if (action === "tk") return runNoodle(interaction, { sub: "takeout" });
       if (action === "dm") return runNoodle(interaction, { sub: "daily_menu" });
       if (action === "rf") return runNoodle(interaction, { sub: "orders" });
+      if (action === "cr") return runNoodle(interaction, { sub: "courier" });
       if (action === "nm") return runNoodle(interaction, { sub: "profile" });
     }
 
@@ -15214,6 +15319,7 @@ if (v2Parsed.isV2) {
     if (action === "tk") return runNoodle(interaction, { sub: "takeout" });
     if (action === "dm") return runNoodle(interaction, { sub: "daily_menu" });
     if (action === "rf") return runNoodle(interaction, { sub: "orders" });
+    if (action === "cr") return runNoodle(interaction, { sub: "courier" });
     if (action === "nm") return runNoodle(interaction, { sub: "profile" });
     if (action === "cnl") {
       startV2LoopTracker({ serverId, userId, loop: "orders" });

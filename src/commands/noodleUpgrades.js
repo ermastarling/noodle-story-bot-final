@@ -189,6 +189,7 @@ function formatStaffPickerEffectValue(effectKey, perLevel) {
   if (effectKey === "cooldown_reduction") return `-${(perLevel * 100).toFixed(2)}% cooldowns`;
   if (effectKey === "forage_bonus_items") return `+${formatTwoDecimals(perLevel)} forage items`;
   if (effectKey === "fishing_bonus_items") return `+${formatTwoDecimals(perLevel)} bonus catches per trip`;
+  if (effectKey === "courier_orders_per_trip") return `+${perLevel} orders per trip`;
   if (effectKey === "forage_seed_chance") return `+${(perLevel * 100).toFixed(2)}% seed find chance`;
   if (effectKey === "garden_autoharvest") return "Auto-harvest garden plots";
   if (effectKey === "garden_harvest_seed_chance") return `+${(perLevel * 100).toFixed(3)} percentage points seed chance on harvest`;

@@ -271,6 +271,8 @@ test("a shared order shows who contributed what, also Fishing items to players w
     assert.ok(view.includes(`${name(other)} [3/`), view);
     assert.match(view, new RegExp(`${name(fish)} [^\\n]*\\n-# <@${former}> \\*\\*1\\*\\* · <@${leader}> \\*\\*1\\*\\*`));
     assert.match(view, new RegExp(`${name(other)} [^\\n]*\\n-# <@${leader}> \\*\\*3\\*\\*`));
+    assert.doesNotMatch(view, /\*\* • (Menu owner|Tip)/, "the menu footer stays apart from the contributors");
+    assert.match(view, /\n-# Menu owner: [^\n]*$/);
   }
   const refreshed = await press(noodleSocialCommand, `noodle-social:action:shared_order_refresh:${leader}`, leader);
   assert.equal(text(refreshed), asLeader);

@@ -1328,7 +1328,7 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
 - [x] 2D giveaways completed and verified.
 - [ ] 2E Specials completed and verified under its activation gates.
 - [x] 2G runtime health and counting completed and verified.
-- [ ] 2H Courier completed and verified.
+- [~] 2H Courier completed and verified. Implemented 2027-01-01; open: approval of the two labels listed under 2H, and a live check.
 - [x] 2I Clear Menu completed and verified.
 - [x] 2J native social containers completed and verified.
 - [ ] Focused tests, routing/fallback checks and rendered-copy review recorded for each active slice; 2F is covered by 1E.
@@ -1509,6 +1509,11 @@ Implementation notes (2027-01-01):
 - Ensure each bowl/order pair is processed at most once; leave unmatched bowls untouched. Run the action as one transaction under Contract 8, so a failure changes nothing.
 - The 500-order top level is reachable but needs a heavily upgraded shop: bowl storage tops out at 710 and the board at 500 orders.
 - Test hiring, capacity/cost scaling, level-1 unlock and placement, multiple matches, unmatched bowls, stale orders, retries, and parity with manual rewards/quest progress.
+- Implementation notes (2027-01-01):
+  - Courier is a second caller of the `serve` branch in `noodle.js`; `/accept` and Courier share `acceptBoardOrder`. Ordering, limits and copy are in `src/game/courier.js`.
+  - Training Manuals do not raise the batch size.
+  - Measured with real upgrades: 500 orders in 113–157 ms, so the action stays one transaction.
+  - New labels to approve: staff picker `+50 orders per trip`, staff overview `serves up to {n} orders per trip`.
 
 #### 2I Clear the daily order board menu — added 2026-12-31
 
@@ -1544,8 +1549,8 @@ Exit: every item belonging to the release is covered and passing, with exact com
 - [ ] Manual/auto-harvest daily quest parity and dedupe; assignment-based quest compensation completion, season-boundary preservation and exactly-once claims; update-gift snapshot and claim race; settings, independent reminder toggles/expiry, shared-order, rescue, sell and blessing tests.
 - [ ] Bot-wide command-window error audit and affected-path regressions; active-blessing and cooldown errors preserve feedback, controls and unchanged quest/achievement state.
 - [x] Alphabetical picker-order tests and current-page Select All acceptance/capacity/page-boundary tests (`test/menu-pickers.test.js`).
-- [ ] Shared-order contributor/ingredient/quantity rendering, refresh parity, Fishing-locked viewer display, unchanged permissions and Discord payload limits.
-- [ ] Noodle Courier hire/level gating, placement, acceptance/capacity parity including full and reopened slots, matched/unmatched inventory, serve-reward and response parity, discoveries/unlocks, level-ups, quest credit, retry/idempotency, whole-action rollback, and green-button matching-state tests; normal Serve green-state tests for ready/not-ready cooking states.
+- [x] (`test/menu-pickers.test.js`) Shared-order contributor/ingredient/quantity rendering, refresh parity, Fishing-locked viewer display, unchanged permissions and Discord payload limits.
+- [x] (`test/courier.test.js`, `test/menu-pickers.test.js`) Noodle Courier hire/level gating, placement, acceptance/capacity parity including full and reopened slots, matched/unmatched inventory, serve-reward and response parity, discoveries/unlocks, level-ups, quest credit, retry/idempotency, whole-action rollback, and green-button matching-state tests; normal Serve green-state tests for ready/not-ready cooking states.
 - [ ] Event overlay/season preservation, eligible-config parity and provenance, approved leaderboard tie cases, permanent-unlock upgrade guards including stale interactions, Fishing trial recipe lock and reward substitution, Starfall Grove exclusive grant and normal-discovery exclusions, partial-capacity claims/retries, banners, indicators, and end conversion tests.
 - [x] Daily order menu clearing, and unchanged social card payloads after the container change.
 - [x] Giveaway thread reuse, reminder once, and ephemeral VALOR command initial-defer/response tests.
@@ -1603,6 +1608,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] Added Noodle Courier (2H) and fixed three display problems found while testing it
+  - Date: 2027-01-01
+  - File(s): `content/staff.json`, `src/game/courier.js`, `src/game/social.js`, `src/commands/noodle.js`, `src/commands/noodleStaff.js`, `src/commands/noodleUpgrades.js`, `src/ui/componentsV2.js`, `src/ui/sceneRoutingV2.js`, `test/courier.test.js`, `test/menu-pickers.test.js`, `test/profile-persistent-notice-v2-merge.test.js`, this plan
+  - Change: Courier accepts and serves matching orders in one action, up to 50 per level. Also fixed: a plain text reply lost its text and showed "Status unavailable." when a notice card was waiting; the "Menu owner" footer was added to a contributor line in the middle of a shared order; contributions saved in the same millisecond had no fixed order.
+  - Behavior impact: Courier uses the code of a manual accept and serve, so rewards, quests and limits are the same. Private messages such as "not enough coins" stay readable together with a notice card.
+  - Risk and mitigation: Everything is saved in one transaction with one ledger row; a failure saves nothing and a repeated click returns the first result. The menu footer now joins small text only when that is the last line of the menu text, and otherwise gets its own line.
+  - Verification: Ten Courier tests, including an identical saved profile compared with serving by hand, and regression tests for the three fixes. Full suite 936 of 936 and lint passed on 2027-01-01. Not checked in live Discord.
 
 - [x] Improved the order, recipe, gathering and shared-order menus (2C)
   - Date: 2027-01-01

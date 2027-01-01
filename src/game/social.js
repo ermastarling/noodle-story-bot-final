@@ -792,7 +792,7 @@ export function getSharedOrderContributions(db, sharedOrderId) {
   return db.prepare(`
     SELECT * FROM shared_order_contributions 
     WHERE shared_order_id = ?
-    ORDER BY contributed_at
+    ORDER BY contributed_at, rowid
   `).all(sharedOrderId);
 }
 

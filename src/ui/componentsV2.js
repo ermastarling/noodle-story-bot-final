@@ -402,13 +402,12 @@ function appendFooterSegment(components = [], segment = "") {
     const content = String(component?.content ?? "").trim();
     if (!content) continue;
     const lines = content.split("\n");
-    for (let lineIdx = lines.length - 1; lineIdx >= 0; lineIdx -= 1) {
-      const line = String(lines[lineIdx] ?? "").trim();
-      if (!line.startsWith("-# ")) continue;
-      lines[lineIdx] = `${line} • ${safeSegment}`;
-      out[idx] = { ...component, content: lines.join("\n") };
-      return out;
-    }
+    // Only small text at the very end is a footer. Further up it is content, such as who contributed to a shared order.
+    const line = lines.at(-1).trim();
+    if (!line.startsWith("-# ")) break;
+    lines[lines.length - 1] = `${line} • ${safeSegment}`;
+    out[idx] = { ...component, content: lines.join("\n") };
+    return out;
   }
 
   out.splice(insertIndex, 0, { type: 10, content: `-# ${safeSegment}` });
