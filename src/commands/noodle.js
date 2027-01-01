@@ -13633,6 +13633,9 @@ ${lines.join("\n")}`;
       }
     });
 
+    // Bowls from the paid portions: without the batch bonus, and counted before a double craft.
+    const baseBowls = Math.max(0, qtyToCook - batchOutput
+      + Object.values(outcome.qualityCounts ?? {}).reduce((sum, count) => sum + (count ?? 0), 0));
     const doubleCrafted = combinedEffects.double_craft_chance > 0 && rollDoubleCraft(combinedEffects, cookRng);
     let extra = 0;
     if (doubleCrafted) {
@@ -13654,7 +13657,8 @@ ${lines.join("\n")}`;
       .reduce((sum, [, c]) => sum + (c ?? 0), 0);
     applyGuaranteedExcellent(qualityCounts, guaranteedExcellent, successTotal);
     const specialBowls = allocateSpecialBowls(qualityCounts, {
-      portions: specialPortions, quantity: qtyToCook, noBonus: liveSpecial?.special.score_source === SCORE_SOURCES.KITCHEN_BOWLS
+      portions: specialPortions, quantity: qtyToCook,
+      baseBowls: liveSpecial?.special.score_source === SCORE_SOURCES.KITCHEN_BOWLS ? baseBowls : null
     });
     for (const [quality, count] of Object.entries(qualityCounts)) {
       const stack = addBowlsWithQuality(p, recipeId, r.tier, quality, count);

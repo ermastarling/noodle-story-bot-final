@@ -496,7 +496,10 @@ test("a simmered batch scores once, even when its broth is saved or the cook mak
   // All three broths were kept by a save roll; the two event batches are used up anyway.
   assert.equal(useSpecialIngredient(player, live, { itemId: "broth_soy", perBowl: 1, need: 3, consume: 0 }), 2);
   assert.equal(getSpecialIngredientCount(player, live, "broth_soy"), 0);
-  assert.deepEqual(allocateSpecialBowls({ good: 6 }, { portions: 3, quantity: 3, noBonus: true }), { good: 3 });
+  assert.deepEqual(allocateSpecialBowls({ good: 6 }, { portions: 3, quantity: 3, baseBowls: 3 }), { good: 3 });
+  // Two of three bowls failed, then a double craft added three more.
+  assert.deepEqual(allocateSpecialBowls({ good: 4 }, { portions: 3, quantity: 3, baseBowls: 1 }), { good: 1 });
+  assert.deepEqual(allocateSpecialBowls({ good: 1 }, { portions: 1, quantity: 1, baseBowls: 0 }), {});
   recordSpecialPurchase(player, live, { broth_soy: 5 });
   assert.equal(getSpecialIngredientCount(player, live, "broth_soy"), 0, "a bought broth never scores");
 });

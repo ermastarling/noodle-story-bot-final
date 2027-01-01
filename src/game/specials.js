@@ -335,12 +335,13 @@ export function useSpecialIngredient(player, live, { itemId, perBowl, need, cons
 }
 
 // Splits event bowls over the cooked qualities, best quality first because that is served first.
-// Bonus and failed bowls keep the batch's proportion, rounded down. `noBonus` leaves bonus bowls out.
-export function allocateSpecialBowls(qualityCounts, { portions, quantity, noBonus = false }) {
+// Bonus and failed bowls keep the batch's proportion, rounded down. With `baseBowls`, the bowls that the
+// paid portions became, bonus bowls never count.
+export function allocateSpecialBowls(qualityCounts, { portions, quantity, baseBowls = null }) {
   const order = ["excellent", "good", "standard", "salvage"];
   const produced = order.reduce((sum, quality) => sum + wholeNumber(qualityCounts?.[quality]), 0);
   let remaining = portions >= quantity ? produced : Math.floor(produced * portions / Math.max(1, quantity));
-  if (noBonus) remaining = Math.min(remaining, portions);
+  if (baseBowls !== null) remaining = Math.min(remaining, portions, baseBowls);
   const allocated = {};
   for (const quality of order) {
     const taken = Math.min(remaining, wholeNumber(qualityCounts?.[quality]));

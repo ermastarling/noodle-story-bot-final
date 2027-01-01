@@ -59,6 +59,7 @@ import { getActiveEvent, withEventRecipes } from "../game/events.js";
 import { getActionPoints, getLiveSpecial, SCORE_SOURCES } from "../game/specials.js";
 import { creditSpecialPoints, takeSpecialNotices } from "../game/specialsNotices.js";
 import { specialsSchedule } from "../game/specialsSchedule.js";
+import { prepareSpecialTrial } from "../game/specialTrial.js";
 import { resolveEffectiveSeason } from "../game/seasons.js";
 import { buildSettingsMap } from "../settings/resolve.js";
 import { grantEventBadgesForKnownRecipes } from "../game/badges.js";
@@ -1737,6 +1738,14 @@ function ensurePlayer(serverId, userId, { fresh = false } = {}) {
   return p;
 }
 
+// Inside the contribution lock. A finished skill trial is paid out before its items can be spent.
+function loadContributor(serverId, userId) {
+  const player = ensurePlayer(serverId, userId, { fresh: true });
+  const now = nowTs();
+  prepareSpecialTrial(player, getLiveSpecial(specialsSchedule, now), { now, bundle: content });
+  return player;
+}
+
 const MAX_PENDING_V2_NOTICE_CARDS = 10;
 
 function ensurePersistentV2NoticeQueue(player) {
@@ -3024,7 +3033,7 @@ async function handleComponent(interaction) {
             }
 
             const contributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
-            const viewer = ensurePlayer(serverId, userId, { fresh: true });
+            const viewer = loadContributor(serverId, userId);
             const progress = buildSharedOrderUiProgress({
               player: viewer,
               recipe,
@@ -4144,7 +4153,7 @@ async function handleComponent(interaction) {
             }
 
             const contributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
-            const player = ensurePlayer(serverId, userId, { fresh: true });
+            const player = loadContributor(serverId, userId);
             const progress = buildSharedOrderUiProgress({
               player,
               recipe,

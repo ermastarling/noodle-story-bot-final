@@ -474,3 +474,35 @@ test("trial harvests do not spoil at the end of the event, however late the play
   assert.match(reply, /Garden Bloom Festival has ended!/);
   assert.equal(profile("latecomer").coins, coins + 4 * 25);
 });
+
+test("an old contribution button cannot spend harvests of a finished trial before they are paid out", async () => {
+  const live = event("garden_bloom_festival");
+  mock.timers.setTime(live.startsAt);
+  for (const userId of ["helper", "host"]) save(userId);
+  const { partyId } = createParty(db, home, "host", "late-party");
+  joinParty(db, home, partyId, "helper");
+  const { sharedOrderId } = createSharedOrder(db, partyId, "simple_broth", home, 5);
+  await run("helper", "garden");
+  for (let plot = 0; plot < 4; plot += 1) await run("helper", "plant", { strings: { seed: "scallions" } });
+  mock.timers.setTime(live.startsAt + 2 * HOUR);
+  await run("helper", "harvest");
+  const { coins } = profile("helper");
+  assert.equal(profile("helper").inv_ingredients.scallions, 20);
+
+  mock.timers.setTime(live.endsAt);
+  const replies = [];
+  const respond = async (payload) => { replies.push(payload); return { id: "message" }; };
+  const user = { id: "helper", username: "tester" };
+  await noodleSocialCommand.handleComponent({
+    id: `late-${sequence += 1}`, guildId: home, channelId: "channel", user,
+    customId: "noodle-social:action:shared_order_contribute_qty:helper:scallions:5",
+    member: { id: "helper", user, displayName: "tester" }, message: { id: "message", flags: 0 },
+    deferred: true, replied: false,
+    isButton: () => true, isModalSubmit: () => false, isMessageComponent: () => true, isSelectMenu: () => false,
+    reply: respond, editReply: respond, update: respond, followUp: respond, deferUpdate: async () => {}, deleteReply: async () => {}
+  });
+  assert.match(JSON.stringify(replies), /You only have 0\./);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM shared_order_contributions WHERE shared_order_id=?").get(sharedOrderId).n, 0);
+  await run("helper", "help");
+  assert.equal(profile("helper").coins, coins + 4 * 25);
+});
