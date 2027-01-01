@@ -38,7 +38,7 @@ This section records what changed after checking every phase against the current
 | D | 2A (with the emoji audit), 2C, 2H | 2A sets the button policy that 2C and Courier use. |
 | E | 2E-2: the remaining Specials | Each is needed by its own approved date, starting with Forager's Moon on January 9. |
 
-The `v0-7-1` post announces Specials, Courier, counting and settings. Schedule it only after all of those are live, and designate the release restart on the deployment that completes them, no later than mid-February 2027: the compensation is tied to the winter season, which ends with February. If release D is not finished by January 2, Moonlit still starts on time and the post follows later.
+The `v0-7-1` post announces Specials, Courier, counting and settings. Maintainer decision 2027-01-01: it goes out when the plan is implemented, without waiting for each Special's first weekend. The deployment of #280 completes the announced features, so that restart is the designated release restart, and the post is scheduled right after it. The latest possible date is mid-February 2027: the compensation is tied to the winter season, which ends with February. If release D is not finished by January 2, Moonlit still starts on time and the post follows later.
 
 ### What changed and why
 
@@ -533,7 +533,7 @@ The News entry, Upcoming section and game-update post below are approved; preser
   ```json
   {
     "version": "0.7.1",
-    "date": "TBD",
+    "date": "2027-01-01",
     "classification": "player_update",
     "changes": [
       "**Noodle Story Specials** bring eight themed weekend events with goals and rewards: Moonlit Night Market, Forager’s Moon, Community Cook-Off, Golden Ladle Rush, Garden Bloom Festival, Brothmaker’s Weekend, Shared Table Relay, and Dockside Derby. Visit **Events** for more!",
@@ -788,10 +788,10 @@ Initial source scan found these current buttons without an assigned emoji (repea
 
 This is a baseline, not the completed audit: Phase 0 must sweep all button callsites and dynamic variants, including the quick-action inputs to `src/ui/ordersBoardV2.js`. Every action, navigation, tab/filter, toggle, and feature button must receive an appropriate icon or a documented no-icon exception. Numeric-only quantity controls may remain text-only only when the audit confirms the labels are unambiguous; record each exception. Add missing artwork/keys to the art checklist above and verify each icon renders in both legacy and Components V2 buttons.
 
-**Audit result, 2027-01-01.** Every button definition in `src/` was listed with its icon and compared with the table: all rows match. Three groups are not in the table and have no icon. Each needs an icon or an approved "no icon":
-- [ ] `Refresh` on the developer status page (`src/commands/noodle.js`). Proposed: `refresh`, which the staff menu's `Refresh` already uses.
-- [ ] `Claimed ({n})` and `In Progress ({n})` in Achievements (`src/ui/achievementsV2.js`). Proposed: no icon, like the quest tabs.
-- [ ] Category tabs in Badges (`src/ui/profileBadgesV2.js`). Proposed: no icon, for the same reason.
+**Audit result, 2027-01-01.** Every button definition in `src/` was listed with its icon and compared with the table: all rows match. Three groups were not in the table. Approved 2027-01-01:
+- [x] `Refresh` on the developer status page (`src/commands/noodle.js`). Icon `refresh`, which the staff menu's `Refresh` already uses. Added.
+- [x] `Claimed ({n})` and `In Progress ({n})` in Achievements (`src/ui/achievementsV2.js`). No icon, like the quest tabs.
+- [x] Category tabs in Badges (`src/ui/profileBadgesV2.js`). No icon, for the same reason.
 
 Later, outside this plan: the maintainer will make an icon for every quantity from `x1` to `x20`. The shared-order `x{quantity}` buttons can then replace their text with those icons; until then they stay text only.
 
@@ -1292,7 +1292,7 @@ Update — 2026-12-31: 1F closed the garden, coordination and error-text items b
 
 Every result below comes from an isolated copy, never the workspace database.
 
-**Release operating procedure (1B/1D).** Nothing runs by default. For the release deployment, after a backup, set `NOODLE_RELEASE_RESTART_UPDATE_ID=v0-7-1` and restart. That start, before any other player write and before Discord login, freezes update-gift eligibility and captures and completes the Seasonal Supper Rush compensation, then logs one aggregate `[startup] Release restart:` line. Keep the variable set until that line shows compensation `status: complete`, then unset it. `blocked_by_live_writer` means an older process still held a profile lock: restart again. `blocked_invalid_profiles` means a saved profile would fail the gift snapshot; gift claims stay closed until it is repaired, and running the snapshot check against a backup copy first is recommended. Gift claims additionally require the confirmed production delivery of the `v0-7-1` post. That post announces Specials, Courier, counting and settings work from later phases, so do not schedule it before those ship; no `content/news.json` entry was added.
+**Release operating procedure (1B/1D).** Nothing runs by default. For the release deployment, after a backup, set `NOODLE_RELEASE_RESTART_UPDATE_ID=v0-7-1` and restart. That start, before any other player write and before Discord login, freezes update-gift eligibility and captures and completes the Seasonal Supper Rush compensation, then logs one aggregate `[startup] Release restart:` line. Keep the variable set until that line shows compensation `status: complete`, then unset it. `blocked_by_live_writer` means an older process still held a profile lock: restart again. `blocked_invalid_profiles` means a saved profile would fail the gift snapshot; gift claims stay closed until it is repaired, and running the snapshot check against a backup copy first is recommended. Gift claims additionally require the confirmed production delivery of the `v0-7-1` post. That post announces Specials, Courier, counting and settings work from later phases, so do not schedule it before those ship. The `content/news.json` entry was added on 2027-01-01 with #280.
 
 **`deleteReply` callsite matrix (1E).** No remaining callsite deletes a usable player window.
 
@@ -1338,12 +1338,12 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
 - [x] 2B official counts and widget completed and verified. Live on 2027-01-01: the public address returns current counts and the widget works on the website.
 - [x] 2C menus and order controls completed and verified. Labels approved. Live, and confirmed by the maintainer on 2027-01-01.
 - [x] 2D giveaways completed and verified.
-- [~] 2E Specials completed and verified under its activation gates. Moonlit and Forager's Moon are deployed. The other six are built; open: approval of the items under 2E-2, deployment, and a live check of each event at its start.
+- [~] 2E Specials completed and verified under its activation gates. Moonlit and Forager's Moon are deployed. The other six are built and approved; open: deployment, and a live check of each event at its start.
 - [x] 2G runtime health and counting completed and verified.
 - [x] 2H Courier completed and verified. Labels approved. Live, and confirmed by the maintainer on 2027-01-01.
 - [x] 2I Clear Menu completed and verified.
 - [x] 2J native social containers completed and verified.
-- [x] Focused tests, routing/fallback checks and rendered-copy review recorded for each active slice (see the Change Log); 2F is covered by 1E. For 2E-2 the copy review is the approval list there.
+- [x] Focused tests, routing/fallback checks and rendered-copy review recorded for each active slice (see the Change Log); 2F is covered by 1E. The 2E-2 copy was approved on 2027-01-01.
 
 #### 2A Player Settings
 
@@ -1496,7 +1496,7 @@ Implementation notes (2027-01-01):
     - [x] Bundles, ten of each. Maintainer decision 2027-01-01: only ranks 2–5 receive Star Anise and Starfall Grove Noodles. Participation and ranks 6–10: Night Herbs and Ember Peppers. Ranks 2–5: Star Anise, Black Garlic, Dew Greens and Petal Garnish. First place receives this bundle too, with the badge or a recipe clue.
     - [x] Approved 2027-01-01: Braised Tofu Miso as the recipe for Dew Greens.
     - [x] Approved wording 2027-01-01: `One point each time you forage and find an eligible ingredient.`; `You can forage: {items}`; `Learn recipes that use the other eligible ingredients to forage them too.`
-  - [~] **The other six** built 2027-01-01 on `feature/release-e`. Open: approval of the list below, deployment, and a live check at each start.
+  - [~] **The other six** built 2027-01-01 on `feature/release-e`. Wording and values approved 2027-01-01. Open: deployment, and a live check at each start.
     - **How points are earned.** Every source scores inside the transaction of the action that earned it, so a repeated click cannot score twice.
       - Community Cook-Off: each bowl served, through `/serve`, Courier or the Take Out Counter.
       - Golden Ladle Rush: each accepted order served. Expired orders cannot be served and do not score.
@@ -1504,28 +1504,28 @@ Implementation notes (2027-01-01):
       - Brothmaker's Weekend: each bowl cooked with an eligible broth whose batch was started during the event. A batch makes one broth, so this is the approved one point per batch. Bonus bowls do not score.
       - Shared Table Relay: everyone who contributed, when the leader completes an order with at least two contributors.
       - Dockside Derby: each fishing trip that brings in an eligible catch.
-    - **Community goal.** The target is fixed with the first point in a server. Active players are those who served five bowls there in the 14 full UTC days before the event. That history is recorded in `serve_activity` only from this deployment on, and kept for 30 days, so an early deployment gives Cook-Off on January 16 a more accurate target. A player who helped in several servers receives one community reward per event.
+    - **Community goal.** Only bowls served during the Cook-Off count toward the goal; the score starts at 0 when it opens. Earlier bowls only decide how high the goal is: active players are those who served five bowls in that server in the 14 full UTC days before the event, and the target is fixed with the first point. Bowls per day are recorded in `serve_activity` from this deployment on and kept for 30 days. A player who helped in several servers receives one community reward per event.
     - **Temporary access.** It follows the event clock and is never saved as an unlock. Upgrades, staff, fish recipes and rewards check the permanent unlock. There is no temporary access during the tutorial. At the end, what the player gathered and still has is converted once to coins and shown in the normal reward line, and the trial garden or kitchen is emptied. A player who reaches the normal unlock during the event keeps everything.
     - **Calendar.** All 16 dates are now in `instances`; `announced` is empty.
     - **Changed from §5, because the original choice could not work:**
       - Garden, January 30: Scallions instead of Citrus Peels. March 27: Scallions instead of Night Spices. Same reasons as for Forager's Moon.
       - Brothmaker's, February 6: Soy Broth instead of Basa Light Broth, which needs fish. April 3: Soy Broth, Chili, Citrus Infused, Floral and Fire, because Chilled Citrus and Creamy Hearth have no year-round recipe.
       - Dockside: `seabass_butter_bowl` instead of `oyster_shio_ramen`, which uses none of the rewarded fish. Brothmaker's: `ember_spice_ramen` is left out for the same reason.
-    - **To approve, wording:**
-      - [ ] Cook-Off: `One point for each bowl you serve from your shop.`; `Bowls served to accepted orders, by Noodle Courier or at the Take Out Counter`; `Your server's goal: {score}/{target}`
-      - [ ] Golden Ladle: `One point for each accepted order you serve before it expires.`; `Orders from your order board, including those Noodle Courier serves`
-      - [ ] Garden Bloom: `One point for each plot you finish harvesting that grew an eligible ingredient.`; `Find seeds while you forage, then plant each one with a compost bag.`
-      - [ ] Brothmaker's: `One point for each bowl you serve with an eligible broth you simmered during the event.`; `You don't have any event broths yet. Simmer one in the kitchen, cook with it, then serve the bowl to score.`
-      - [ ] Shared Table: `One point for each shared order you add ingredients to that your party completes.`; `Completed shared orders with at least two contributors`
-      - [ ] Dockside: `One point each time you fish and catch something eligible.`
-      - [ ] Upgrade refused during temporary access: `Unlocks at shop level {level}.`
-    - **To approve, values:**
-      - [ ] The eligible items changed above.
-      - [ ] Small bundles (five actions, and ranks 6–10), ten of each: Cook-Off Chicken Broth, Sesame Oil; Golden Ladle Grilled Chicken, Sesame Oil; Garden Dew Greens, Root Vegetables; Brothmaker's Hand-Pulled Noodles, Brisket; Shared Table Hand-Pulled Noodles, Roasted Pork; Dockside Salmon, Crab. Ranks 1–5 receive the other four items of the approved six.
-      - [ ] Extra recipes so that every rewarded item can be used: `braised_tofu_miso`, `hearty_noodle_stew`, `moonlit_miso`, `charred_pork_noodles`, `grilled_chicken_ramen`, `ginger_soft_noodles`, `shrimp_miso_udon`.
-      - [ ] Garden starter kit for players without the Garden: five Scallion seeds and five compost bags. Without it they would need about 35 forages before they could plant five plots.
-      - [ ] Shared Table without Fishing: Grilled Chicken and Sesame Oil instead of Clams and Shrimp.
-      - [ ] Conversion units: one Garden batch is five items, rounded up; Kitchen and Fishing count each broth or catch.
+    - **Wording, approved 2027-01-01:**
+      - [x] Cook-Off: `One point for each bowl you serve from your shop.`; `Bowls served to accepted orders, by Noodle Courier or at the Take Out Counter`; `Your server's goal: {score}/{target}`
+      - [x] Golden Ladle: `One point for each accepted order you serve before it expires.`; `Orders from your order board, including those Noodle Courier serves`
+      - [x] Garden Bloom: `One point for each plot you finish harvesting that grew an eligible ingredient.`; `Find seeds while you forage, then plant each one with a compost bag.`
+      - [x] Brothmaker's: `One point for each bowl you serve with an eligible broth you simmered during the event.`; `You don't have any event broths yet. Simmer one in the kitchen, cook with it, then serve the bowl to score.`
+      - [x] Shared Table: `One point for each shared order you add ingredients to that your party completes.`; `Completed shared orders with at least two contributors`
+      - [x] Dockside: `One point each time you fish and catch something eligible.`
+      - [x] Upgrade refused during temporary access: `Unlocks at shop level {level}.`
+    - **Values, approved 2027-01-01:**
+      - [x] The eligible items changed above.
+      - [x] Small bundles (five actions, and ranks 6–10), ten of each: Cook-Off Chicken Broth, Sesame Oil; Golden Ladle Grilled Chicken, Sesame Oil; Garden Dew Greens, Root Vegetables; Brothmaker's Hand-Pulled Noodles, Brisket; Shared Table Hand-Pulled Noodles, Roasted Pork; Dockside Salmon, Crab. Ranks 1–5 receive the other four items of the approved six.
+      - [x] Extra recipes so that every rewarded item can be used: `braised_tofu_miso`, `hearty_noodle_stew`, `moonlit_miso`, `charred_pork_noodles`, `grilled_chicken_ramen`, `ginger_soft_noodles`, `shrimp_miso_udon`.
+      - [x] Garden starter kit for players without the Garden: five Scallion seeds and five compost bags. Without it they would need about 35 forages before they could plant five plots.
+      - [x] Shared Table without Fishing: Grilled Chicken and Sesame Oil instead of Clams and Shrimp.
+      - [x] Conversion units: one Garden batch is five items, rounded up; Kitchen and Fishing count each broth or catch.
 - Award points from the same committed producers that 1B uses for quest credit, inside the same transaction and ledger row. A replayed action then cannot score twice, and no separate per-point dedupe store is needed. Confirm each producer has a ledger row before relying on it.
 - Rank globally (decision 5). Draft the missing recipes for approval (decision 7) before each affected Special.
 - Preserve seasonal IDs/effects/recipes; resolve Specials separately.
@@ -1608,7 +1608,7 @@ Exit: every item belonging to the release is covered and passing, with exact com
 - [x] Giveaway thread reuse, reminder once, and ephemeral VALOR command initial-defer/response tests.
 - [x] Counting marker/dedupe/pin/permission/restart, channel-change, canary isolation and subsequent-deployment tests.
 - [x] Health snapshot, widget, CORS, migration rerun tests.
-- [~] Dependency alert/PR recheck. 2027-01-01: `npm audit` reports 0 vulnerabilities. Open: the maintainer merges Dependabot PRs #264–#267 (checks pass), and looks at the Security tab, which the tool used here cannot read.
+- [x] Dependency alert/PR recheck. 2027-01-01: `npm audit` reports 0 vulnerabilities and the maintainer merged Dependabot PRs #264–#267.
 
 ### Phase 5 - Release Readiness (repeat for each release)
 
@@ -1618,10 +1618,10 @@ Status on 2027-01-01, for the six remaining Specials:
 
 - [x] Full test suite, lint, guard scripts, residual scan.
 - [~] Manual canary for critical flows. Releases A–D were checked live by the maintainer. Open: each Special at its start.
-- [~] No historical serve credit is reconstructed. Open: the assignment-based compensation runs with the `v0-7-1` release restart, by mid-February 2027, and is checked against Contract 1 then.
+- [~] No historical serve credit is reconstructed. Open: the assignment-based compensation runs with the `v0-7-1` release restart, which is the restart that deploys #280, and is checked against Contract 1 then.
 - [x] Migration: the three new tables are created with `CREATE TABLE IF NOT EXISTS`, so a second start changes nothing. `NOODLE_SPECIALS_ENABLED=0` turns Specials off and keeps saved scores and rewards. A restore from a production backup has not been tested.
 - [x] PR validation evidence recorded.
-- [ ] Approved player changes added to news/docs: schedule the approved `v0-7-1` post once everything it announces is live.
+- [~] Approved player changes added to news/docs. The approved News entry and Upcoming section are in `content/news.json`. Open: schedule the approved `v0-7-1` post after the release restart.
 - [x] Existing unstaged `docs/FEATURE_ROLLOUT_CHECKLIST.md` edit preserved (committed in Phase 1).
 
 ## 8. Key Touchpoints
@@ -1663,6 +1663,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Recorded the Specials approvals and added the 0.7.1 News entry
+  - Date: 2027-01-01
+  - File(s): `content/news.json`, `src/commands/noodle.js`, `test/game-updates.test.js`, `test/noodle-dev-admin.test.js`, this plan
+  - Change: The approved News entry and Upcoming section. The status page's `Refresh` has the `refresh` icon.
+  - Behavior impact: After the deploy, News is marked unread for everyone and opens on 0.7.1.
+  - Risk and mitigation: The entry mentions the seasonal quest compensation, which runs only in the designated release restart. Set `NOODLE_RELEASE_RESTART_UPDATE_ID=v0-7-1` for the restart that deploys this.
+  - Verification: On a clean clone, 975 tests passed and 0 failed, with lint, syntax, action pinning and `review:guard`.
+
 - [x] Kept community goal notices apart when each server has its own profiles (#280 review finding)
   - Date: 2027-01-01
   - File(s): `src/game/specialsLedger.js`, `test/specials-community-per-guild.test.js` (new), this plan
@@ -1684,7 +1692,7 @@ Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliabil
   - File(s): `content/specials.json`; `src/game/specialTrial.js`, `src/game/specialsNotices.js`, `src/game/specialsSchedule.js` (new); `src/game/` (`specials.js`, `specialsLedger.js`, `garden.js`, `upgrades.js`); `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `src/index.js`, `src/db/schema.sql`, `src/jobs/dbMaintenance.js`, `src/ui/specialsView.js`; `test/specials-events.test.js` (new), `test/specials.test.js`, `test/slash-level-gates.test.js`, this plan
   - Change: The items listed under 2E-2. Three new tables hold community goals, community scores and bowls served per day. This plan also records the button audit (§4), the finished live checks, and the final self-audit.
   - Behavior impact: Six more events run on their approved dates. Players below the Garden, Kitchen or Fishing level can use that skill while its event runs. Buying a Garden, Kitchen or Fishing upgrade below the skill's level is now refused, also from an old message.
-  - Risk and mitigation: The new wording and values are not approved yet, so the pull request is not merged before they are. Set `"enabled": false` on an occurrence to stop one event, or `NOODLE_SPECIALS_ENABLED=0` to stop all.
+  - Risk and mitigation: The wording and values were approved on 2027-01-01. Set `"enabled": false` on an occurrence to stop one event, or `NOODLE_SPECIALS_ENABLED=0` to stop all.
   - Verification: On a clean clone, 971 tests passed and 0 failed, with lint, syntax, action pinning and `review:guard`. Seven end-to-end tests run the events through the real commands with a mocked clock. Not yet tried in a live Discord server.
 
 - [x] Blessing errors no longer have a button
@@ -2017,13 +2025,13 @@ Done on 2027-01-01 for everything built under this plan. Repeat it only for late
 - [x] Idempotency/retry semantics valid. Points, community goals and serve activity are written in the transaction of the action, behind its ledger row.
 - [x] Payload/component shapes valid.
 - [x] Seasonal behavior preserved. Specials never change `active_event_id`.
-- [ ] Event/recipe/indicator/banner behavior approved. Open: the values listed under 2E-2. All eight banner addresses respond.
-- [ ] Player copy centralized and approved. Open: the wording listed under 2E-2.
+- [x] Event/recipe/indicator/banner behavior approved. All eight banner addresses respond.
+- [x] Player copy centralized and approved.
 - [x] Rollback procedures documented.
 - [x] Existing unstaged checklist edit preserved.
 - [x] Residual risks recorded:
   - No Special has run in a live Discord server yet; the first is Moonlit on January 2.
-  - The first Cook-Off target counts only bowls served after this deployment, so it will be lower than in later events.
+  - The size of the first Cook-Off goal is based only on players who were active after this deployment, so it may be easier to reach than later ones.
   - Converted fish are worth far more than their sale price (25–200 coins against 1–3). The values are approved, and a trial lasts one event.
 
 ## 13. Validation Commands
@@ -2031,7 +2039,7 @@ Done on 2027-01-01 for everything built under this plan. Repeat it only for late
 Result for the last release, on a clean clone on 2027-01-01. Earlier results are in the Change Log.
 
 - [x] `npm run lint`: passed.
-- [x] `npm test`, run in three parts: 974 passed, 0 failed.
+- [x] `npm test`, run in three parts: 975 passed, 0 failed.
 - [x] `npm run review:guard`: passed.
 - [x] `npm run check:syntax` and `npm run check:actions-pinned`: passed.
 - [ ] Manual canary for touched critical flows: open until each Special starts.
