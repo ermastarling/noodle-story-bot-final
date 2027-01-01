@@ -1622,6 +1622,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Added the `/noodle kitchen` command
+  - Date: 2027-01-01
+  - File(s): `src/commands/noodle.js`, `test/components-v2.test.js`, `test/slash-level-gates.test.js`, this plan
+  - Change: The help page and the Kitchen unlock card named `/noodle kitchen`, which did not exist. It opens the Kitchen menu through the same code as the button. Approved by the maintainer; the description is the help page text, `Simmer your own broths.`
+  - Behavior impact: Below level 45 it shows the locked card. `/noodle` now uses all 25 slots that Discord allows.
+  - Risk and mitigation: The command appears only after the `Register Slash Commands` workflow has run for production.
+  - Verification: The command and the button on both sides of level 45, and a check that every `/noodle` command named in `noodle.js` exists. The full suite result is recorded in #278.
+
 - [x] The fishing command respects the fishing level
   - Date: 2027-01-01
   - File(s): `src/commands/noodle.js`, `src/index.js`, `test/slash-level-gates.test.js`, this plan

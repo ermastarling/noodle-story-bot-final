@@ -19081,6 +19081,7 @@ const noodleCommandData = new SlashCommandBuilder()
       .setName("garden")
       .setDescription("Tend your garden, seeds, and compost.")
   )
+  .addSubcommand((sc) => sc.setName("kitchen").setDescription("Simmer your own broths."))
   .addSubcommand((sc) =>
     sc
       .setName("forage")

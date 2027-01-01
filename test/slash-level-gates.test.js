@@ -26,7 +26,7 @@ const { TUTORIAL_QUESTS } = await load("src/constants.js");
 const { FISHING_ITEM_IDS, FISHING_UNLOCK_LEVEL } = await load("src/game/fishing.js");
 const { GARDEN_UNLOCK_LEVEL } = await load("src/game/garden.js");
 const { KITCHEN_UNLOCK_LEVEL } = await load("src/game/kitchen.js");
-const { noodleCommand, runNoodle } = await load("src/commands/noodle.js");
+const { noodleCommand } = await load("src/commands/noodle.js");
 db = openDb();
 
 const GUILD = "70000000000000021";
@@ -122,23 +122,24 @@ test("fishing stays closed below its level on every way in, and nothing is caugh
 });
 
 test("garden and kitchen open at their level and not before", async () => {
-  // Kitchen has no slash command; it goes through the same function.
-  const open = {
-    garden: (userId) => slash(userId, "garden"),
-    kitchen: async (userId) => {
-      const interaction = buildInteraction(userId, { name: "kitchen" });
-      await runNoodle(interaction, { sub: "kitchen", group: null });
-      return interaction.responses.at(-1);
-    }
-  };
   for (const [name, level] of [["garden", GARDEN_UNLOCK_LEVEL], ["kitchen", KITCHEN_UNLOCK_LEVEL]]) {
-    const locked = await open[name](addPlayer(level - 1));
-    assert.match(text(locked), new RegExp(`Unlocks at shop level \\*\\*${level}\\*\\*`), name);
-    assert.deepEqual(actionIds(locked), [], name);
-    const unlocked = await open[name](addPlayer(level));
-    assert.doesNotMatch(text(unlocked), /Unlocks at shop level/, name);
-    assert.ok(actionIds(unlocked).length > 0, name);
+    for (const open of [(userId) => slash(userId, name), (userId) => press(userId, `noodle:nav:${name}:${userId}`)]) {
+      const locked = await open(addPlayer(level - 1));
+      assert.match(text(locked), new RegExp(`Unlocks at shop level \\*\\*${level}\\*\\*`), name);
+      assert.deepEqual(actionIds(locked), [], name);
+      const unlocked = await open(addPlayer(level));
+      assert.doesNotMatch(text(unlocked), /Unlocks at shop level/, name);
+      assert.ok(actionIds(unlocked).length > 0, name);
+    }
   }
+});
+
+test("every /noodle command that the help page names exists", async () => {
+  const options = noodleCommand.data.toJSON().options.map((option) => option.name);
+  const source = fs.readFileSync(path.join(root, "src/commands/noodle.js"), "utf8");
+  const named = new Set([...source.matchAll(/`\/noodle ([a-z_]+)[^`]*`/g), ...source.matchAll(/\\`\/noodle ([a-z_]+)/g)].map((match) => match[1]));
+  assert.ok(named.has("kitchen") && named.size > 10);
+  assert.deepEqual([...named].filter((name) => !options.includes(name)), []);
 });
 
 test("a specialization above the player's level cannot be chosen by command", async () => {
