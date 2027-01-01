@@ -1576,6 +1576,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Kept the staff menus in place when a level-up is too expensive
+  - Date: 2027-01-01
+  - File(s): `src/commands/noodleStaff.js`, `src/commands/noodleUpgrades.js`, `test/menu-edits-in-place.test.js`, this plan
+  - Change: A failed staff level-up returned the whole menu marked private, so it opened a private copy. Both staff menus now return it as a normal menu update. Found while answering the #272 review comment about public and private transitions.
+  - Behavior impact: "Not enough coins" and other failed level-ups show in the clicked menu. A failed upgrade purchase is still a private notice without controls.
+  - Risk and mitigation: Only the visibility of the reply changes. Nothing is bought or charged on a failure, as before.
+  - Verification: The new test fails against the previous source. On a clean checkout of the branch, 125 test files passed (866/866), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
 - [x] Made counting milestones repeatable after a reset
   - Date: 2026-12-31
   - File(s): `src/db/schema.sql`, `src/db/migrations.js`, `src/game/counting.js`, `src/game/countingRewards.js`, `src/index.js`, `test/counting-rewards.test.js`, `test/db-migrations.test.js`, `docs/FEATURE_ROLLOUT_PLAN.md`, `docs/FEATURE_ROLLOUT_CHECKLIST.md`, this plan
