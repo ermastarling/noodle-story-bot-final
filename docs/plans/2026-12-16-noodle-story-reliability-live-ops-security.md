@@ -1687,6 +1687,14 @@ Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliabil
   - Risk and mitigation: The new wording and values are not approved yet, so the pull request is not merged before they are. Set `"enabled": false` on an occurrence to stop one event, or `NOODLE_SPECIALS_ENABLED=0` to stop all.
   - Verification: On a clean clone, 971 tests passed and 0 failed, with lint, syntax, action pinning and `review:guard`. Seven end-to-end tests run the events through the real commands with a mocked clock. Not yet tried in a live Discord server.
 
+- [x] Blessing errors no longer have a button
+  - Date: 2027-01-01
+  - File(s): `src/commands/noodleSocial.js`, `test/social-blessing-window.test.js`, this plan
+  - Change: The private reply for a shop that is already blessed, or still on blessing cooldown, showed a `Bless` button. The maintainer asked for it to be removed.
+  - Behavior impact: The reply is text only. The menu it came from stays open and still has `Bless`.
+  - Risk and mitigation: If that menu was deleted, the player opens `/noodle-social` again to bless someone else. `Bless` buttons on replies sent before the deploy keep working.
+  - Verification: The slash, name-entry and picker routes return no button for either error; the test fails on the previous source.
+
 - [x] Added the `/noodle kitchen` command
   - Date: 2027-01-01
   - File(s): `src/commands/noodle.js`, `test/components-v2.test.js`, `test/slash-level-gates.test.js`, this plan
