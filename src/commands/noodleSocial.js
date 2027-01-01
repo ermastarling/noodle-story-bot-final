@@ -3623,6 +3623,7 @@ async function handleComponent(interaction) {
 
     // Only buttons on very old messages still lead here.
     if (action === "profile") {
+      await prepareSocialProfile(serverId, userId); // Waits out a brief lock on the shop.
       return runNoodle(interaction, { sub: "profile" });
     }
   }
