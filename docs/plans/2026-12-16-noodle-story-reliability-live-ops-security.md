@@ -1617,6 +1617,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Merged release D
+  - Date: 2027-01-01
+  - File(s): this plan
+  - Change: #275 was merged as `3f0f201`. The restart and the live Discord checks (Settings page, Select All, Courier) are still to be confirmed by the maintainer.
+  - Behavior impact: First place in Moonlit Night Market also receives the second-place bundle only if the bot restarts before the event's first point, 2027-01-02 08:00 UTC at the earliest.
+  - Risk and mitigation: None; documentation only.
+  - Verification: `main` is identical to the tested commit `a2a4af0`.
+
 - [x] Built the Forager's Moon Special (2E-2)
   - Date: 2027-01-01
   - File(s): `content/bundle.v1.json`, `content/specials.json`, `src/game/specials.js`, `src/game/specialsLedger.js`, `src/game/discovery.js`, `src/game/collections.js`, `src/ui/specialsView.js`, `src/ui/componentsV2.js`, `src/commands/noodle.js`, `test/specials.test.js`, `test/specials-foragers.test.js`, this plan
