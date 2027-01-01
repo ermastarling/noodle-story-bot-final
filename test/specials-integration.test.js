@@ -187,11 +187,12 @@ test("a bowl with two featured ingredients counts once", async () => {
   const userId = "double";
   save(userId, (player) => {
     player.known_recipes = ["brisket_rich_ramen"];
-    player.inv_ingredients = { broth_rich_stock: 2, noodles_ramen: 2, topping_brisket: 2 };
-    player.specials = { instance_id: instanceId, ingredients: { broth_rich_stock: 2, noodles_ramen: 2 } };
+    player.inv_ingredients = { broth_rich_stock: 4, noodles_ramen: 4, topping_brisket: 4 };
+    player.specials = { instance_id: instanceId, ingredients: { broth_rich_stock: 4, noodles_ramen: 4 } };
   });
-  accept(userId, 2, "brisket_rich_ramen");
-  await run(userId, "cook", { strings: { recipe: "brisket_rich_ramen" }, integers: { quantity: 2 } });
+  // Failed bowls keep a quarter of the batch: with four, at least one always remains.
+  accept(userId, 4, "brisket_rich_ramen");
+  await run(userId, "cook", { strings: { recipe: "brisket_rich_ramen" }, integers: { quantity: 4 } });
   const bowls = Object.values(profile(userId).inv_bowls);
   assert.ok(bowls.length > 0);
   for (const bowl of bowls) assert.equal(bowl.special.qty, bowl.qty);
