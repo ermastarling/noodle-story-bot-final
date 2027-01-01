@@ -1663,6 +1663,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Kept community goal notices apart when each server has its own profiles (#280 review finding)
+  - Date: 2027-01-01
+  - File(s): `src/game/specialsLedger.js`, `test/specials-community-per-guild.test.js` (new), this plan
+  - Change: With `NOODLE_GLOBAL_PLAYER_DATA=0`, showing the goal card in one server marks only that server's notice as shown.
+  - Behavior impact: None with global profiles, the default. In the other mode, a player who helped in two servers sees both cards. Rewards were already separate.
+  - Risk and mitigation: None known.
+  - Verification: The new test fails against the previous source. On a clean clone after merging `main`, 974 tests passed and 0 failed, with lint, syntax, action pinning and `review:guard`.
+
 - [x] Settled leftover skill trials before the next action (#280 review finding)
   - Date: 2027-01-01
   - File(s): `src/game/specialTrial.js`, `src/game/specialsNotices.js`, `src/commands/noodle.js`, `test/specials-events.test.js`, this plan
@@ -2015,7 +2023,7 @@ Done on 2027-01-01 for everything built under this plan. Repeat it only for late
 Result for the last release, on a clean clone on 2027-01-01. Earlier results are in the Change Log.
 
 - [x] `npm run lint`: passed.
-- [x] `npm test`, run in three parts: 973 passed, 0 failed.
+- [x] `npm test`, run in three parts: 974 passed, 0 failed.
 - [x] `npm run review:guard`: passed.
 - [x] `npm run check:syntax` and `npm run check:actions-pinned`: passed.
 - [ ] Manual canary for touched critical flows: open until each Special starts.

@@ -114,10 +114,14 @@ export function getCommunityProgress(db, { live, guildId }) {
     .get(live.instanceId, guildId) ?? { score: 0, target: getCommunityTarget(db, live, guildId).target };
 }
 
-// Every reached goal that this player helped with enough. With separate profiles per server, a profile
-// only sees its own server's goal.
+// With separate profiles per server, a profile only sees its own server's goal. Null means every server.
+function getGoalScope(serverId) {
+  return getPlayerStorageServerId(serverId) === serverId ? serverId : null;
+}
+
+// Every reached goal that this player helped with enough.
 function listReachedCommunityGoals(db, { serverId, userId }) {
-  const guildId = getPlayerStorageServerId(serverId) === serverId ? serverId : null;
+  const guildId = getGoalScope(serverId);
   return db.prepare(`SELECT s.instance_id, c.score, c.target, s.notified_at, i.config_json, i.ends_at, s.score AS own_score
     FROM special_community_scores s
     JOIN special_communities c ON c.instance_id=s.instance_id AND c.guild_id=s.guild_id
@@ -130,6 +134,7 @@ function listReachedCommunityGoals(db, { serverId, userId }) {
 // Goals reached since the player last looked. One card and one reward per event, also when the player
 // helped in several servers.
 export function takeCommunityGoals(db, player, { serverId, userId, now = nowTs() }) {
+  const guildId = getGoalScope(serverId);
   const goals = new Map();
   for (const row of listReachedCommunityGoals(db, { serverId, userId })) {
     if (now >= row.ends_at) continue;
@@ -137,8 +142,8 @@ export function takeCommunityGoals(db, player, { serverId, userId, now = nowTs()
     goals.set(row.instance_id, { row: seen?.row ?? row, notified: Boolean(seen?.notified || row.notified_at) });
   }
   return [...goals.values()].filter((goal) => !goal.notified).map(({ row }) => {
-    db.prepare("UPDATE special_community_scores SET notified_at=? WHERE instance_id=? AND user_id=?")
-      .run(now, row.instance_id, userId);
+    db.prepare("UPDATE special_community_scores SET notified_at=? WHERE instance_id=? AND user_id=? AND (? IS NULL OR guild_id=?)")
+      .run(now, row.instance_id, userId, guildId, guildId);
     return {
       eventName: row.config.name, score: row.score, target: row.target, minimum: row.config.community.minimum,
       reward: settleReward(player, row.config.community.reward)
