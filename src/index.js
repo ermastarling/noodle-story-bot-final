@@ -4109,6 +4109,8 @@ console.log(`[startup] Node.js ${process.version}`);
         // ✅ Fishing autocomplete (fishing table items)
         if (sub === "fishing" && focused.name === "item") {
           telemetryRoute = "autocomplete:fishing";
+          const serverId = interaction.guildId;
+          if (!serverId || !isFishingUnlocked(getPlayerLiteOrDefault(serverId, interaction.user.id))) return interaction.respond([]);
           const results = (FISHING_ITEM_IDS ?? [])
             .map(id => ({ id, name: content.items?.[id]?.name ?? id }))
             .filter(x =>
