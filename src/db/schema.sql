@@ -434,6 +434,21 @@ CREATE TABLE IF NOT EXISTS counting_state (
   PRIMARY KEY (guild_id, channel_id)
 );
 
+-- One row per campaign and environment, so a changed channel can never cause a second post.
+CREATE TABLE IF NOT EXISTS counting_overview_posts (
+  campaign_id TEXT NOT NULL,
+  environment TEXT NOT NULL CHECK (environment IN ('production', 'canary')),
+  channel_id TEXT NOT NULL,
+  message_id TEXT,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'complete', 'failed', 'unknown')),
+  attempts INTEGER NOT NULL DEFAULT 1,
+  attempt_started_at INTEGER NOT NULL,
+  pinned_at INTEGER,
+  last_error TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (campaign_id, environment)
+);
+
 CREATE TABLE IF NOT EXISTS counting_milestone_rewards (
   guild_id TEXT NOT NULL,
   channel_id TEXT NOT NULL,

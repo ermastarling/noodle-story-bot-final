@@ -105,6 +105,7 @@ The `v0-7-1` post announces Specials, Courier, counting and settings. Schedule i
 
 - The maintainer confirms the active production database is `data/noodlestory.sqlite` and that backups exist and are being written. This does not independently verify restoration.
 - Do not run or ask the maintainer to run Node.js commands on PebbleHost. Design self-service maintenance and rollouts without downtime; avoid dry runs unless a specific risk makes one necessary.
+- The bot has full Administrator access in the official server (confirmed by the maintainer on 2027-01-01). Features there need no separate permission grants; permission checks in code stay, and Administrator passes them.
 - For applicable payout campaigns, consider the market-economy hotfix's durable snapshot and replay-protected payout pattern, validating eligibility, atomicity, retries and writer coordination for this plan's distinct claim-based compensation.
 - No historical quest-credit backfill or corresponding candidate-review/dry-run process is planned for this release. If independently verifiable evidence is discovered later, require a separately reviewed plan before any historical writes.
 
@@ -1010,7 +1011,7 @@ Approved contract:
 Pre-implementation approval:
 - [ ] **Externally confirm proxy forwarding for the approved public URL with PebbleHost.**
 - [x] **Approved refresh interval, cache policy, CORS origin, aggregate payload/timestamp, and disable/rollback behavior.**
-- [ ] **Review the desktop/mobile mock and live preview, including loading/error/stale states, before production.**
+- [~] The desktop/mobile mock with its loading, error and stale states was approved on 2027-01-01; the check against the live address follows after the deploy. **Review the desktop/mobile mock and live preview, including loading/error/stale states, before production.**
 
 ### Contract 5 - Giveaways
 
@@ -1322,14 +1323,14 @@ Exit: `npm run review:all` passes on the committed branch.
 Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke checks, and rendered-copy review; 2F is consolidated into 1E, and 2E cannot start until its activation table is approved.
 
 - [ ] 2A settings and shared row policy completed and verified.
-- [ ] 2B official counts and widget completed and verified.
+- [~] 2B official counts and widget completed and verified. The preview was approved on 2027-01-01. Open: the check of the live address after the deploy.
 - [ ] 2C menus and order controls completed and verified.
-- [ ] 2D giveaways completed and verified.
+- [x] 2D giveaways completed and verified.
 - [ ] 2E Specials completed and verified under its activation gates.
-- [ ] 2G runtime health and counting completed and verified.
+- [x] 2G runtime health and counting completed and verified.
 - [ ] 2H Courier completed and verified.
-- [ ] 2I Clear Menu completed and verified.
-- [ ] 2J native social containers completed and verified.
+- [x] 2I Clear Menu completed and verified.
+- [x] 2J native social containers completed and verified.
 - [ ] Focused tests, routing/fallback checks and rendered-copy review recorded for each active slice; 2F is covered by 1E.
 
 #### 2A Player Settings
@@ -1485,7 +1486,7 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
 #### 2I Clear the daily order board menu — added 2026-12-31
 
 - Add a `Clear Menu` button to the Daily Order Board Menu, shown only when a saved menu or draft exists.
-- Clearing empties the saved menu and the draft. `getPlayerRecipePool` already treats an empty menu as "use every discovered recipe", so only the board seed needs restoring: if `orders_day` is today, set it back to the day's normal seed. Export that seed from `orders.js` instead of writing the string twice.
+- Clearing empties the saved menu and the draft. `getPlayerRecipePool` already treats an empty menu as "use every discovered recipe", so only the board seed needs restoring: if `orders_day` is today, set it back to the day's normal seed. Revised 2027-01-01: remove the menu part from the saved seed instead of rebuilding it. Profiles are shared between servers, and rebuilding it would give a different board in each one.
 - Keep accepted orders and already used board positions, exactly as saving a menu does.
 - Approved limit: clearing is always allowed and neither uses nor resets the once-a-day change. A player can then see at most two boards a day, the normal one and one menu, so clearing cannot be used to reroll orders. After using today's change they can clear, but cannot set a new menu until the reset.
 - During rescue the board stays on the rescue recipes; the cleared menu applies after recovery.
@@ -1519,10 +1520,10 @@ Exit: every item belonging to the release is covered and passing, with exact com
 - [ ] Shared-order contributor/ingredient/quantity rendering, refresh parity, Fishing-locked viewer display, unchanged permissions and Discord payload limits.
 - [ ] Noodle Courier hire/level gating, placement, acceptance/capacity parity including full and reopened slots, matched/unmatched inventory, serve-reward and response parity, discoveries/unlocks, level-ups, quest credit, retry/idempotency, whole-action rollback, and green-button matching-state tests; normal Serve green-state tests for ready/not-ready cooking states.
 - [ ] Event overlay/season preservation, eligible-config parity and provenance, approved leaderboard tie cases, permanent-unlock upgrade guards including stale interactions, Fishing trial recipe lock and reward substitution, Starfall Grove exclusive grant and normal-discovery exclusions, partial-capacity claims/retries, banners, indicators, and end conversion tests.
-- [ ] Daily order menu clearing, and unchanged social card payloads after the container change.
-- [ ] Giveaway thread reuse, reminder once, and ephemeral VALOR command initial-defer/response tests.
-- [ ] Counting marker/dedupe/pin/permission/restart, channel-change, canary isolation and subsequent-deployment tests.
-- [ ] Health snapshot, widget, CORS, migration rerun tests.
+- [x] Daily order menu clearing, and unchanged social card payloads after the container change.
+- [x] Giveaway thread reuse, reminder once, and ephemeral VALOR command initial-defer/response tests.
+- [x] Counting marker/dedupe/pin/permission/restart, channel-change, canary isolation and subsequent-deployment tests.
+- [x] Health snapshot, widget, CORS, migration rerun tests.
 - [ ] Dependency alert/PR recheck.
 
 ### Phase 5 - Release Readiness (repeat for each release)
@@ -1575,6 +1576,86 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] Fixed four more findings from the #274 review
+  - Date: 2027-01-01
+  - File(s): `src/jobs/countingOverview.js`, `src/jobs/weeklyGiveaways.js`, `docs/widget/noodle-stats-widget.html`, `docs/widget/preview.html`, `test/counting-overview.test.js`, `test/giveaways.test.js`, `test/public-stats.test.js`, this plan
+  - Change: The counting rules record is only changed by the startup whose attempt and status still match. After a deleted giveaway message, the winner notice uses the channel only when Discord says there is no thread (`10003`). The widget gives up on a stalled request after 20 seconds and fades only the icons, not the text, when counts are old.
+  - Behavior impact: No second counting rules post when two startups overlap. A timeout or missing access delays a winner notice instead of moving it to the channel. Old counts on the website stay readable and are marked as old.
+  - Risk and mitigation: Browsers without `AbortSignal.timeout` load the widget as before, without the 20-second limit.
+  - Verification: Four tests cover the fixes and fail against the previous source. The full suite result is recorded in #274.
+
+- [x] Required history access before treating the counting rules as not posted
+  - Date: 2027-01-01
+  - File(s): `src/jobs/countingOverview.js`, `test/counting-overview.test.js`, `docs/ENVIRONMENT.md`, `docs/FEATURE_ROLLOUT_CHECKLIST.md`, this plan
+  - Change: After an uncertain post, the lookup first requires View Channel and Read Message History in the channel of that attempt. Found in the #274 review. Also recorded: the bot is an Administrator in the official server, the widget preview is approved, and #273 is deployed.
+  - Behavior impact: None in the official server, where Administrator covers both permissions.
+  - Risk and mitigation: Discord can return an empty list without history access, which could have led to a second post. The attempt now stays uncertain and the log names the missing permission.
+  - Verification: The new test fails against the previous source. The full suite result is recorded in #274.
+
+- [x] Fixed two findings from the #274 review and one unstable test
+  - Date: 2027-01-01
+  - File(s): `src/index.js`, `src/jobs/weeklyGiveaways.js`, `src/commands/noodle.js`, `test/public-stats.test.js`, `test/giveaways.test.js`, `test/noodle-dev-admin.test.js`, `test/specials-integration.test.js`, this plan
+  - Change: The official server is now really requested from Discord; discord.js v13 ignored the `force` option as it was passed before, so the counters used the cached server. A winner or fulfillment message that Discord refuses for missing access (`50001`, `50013`) stays due instead of becoming uncertain. The Specials test with two featured ingredients cooks four bowls, because two could both fail by chance.
+  - Behavior impact: The member counter and public counts are current. Missing permissions delay a giveaway message until they are granted.
+  - Risk and mitigation: Any other send error still counts as uncertain and is never repeated.
+  - Verification: The counts test now uses the real discord.js server manager and fails against the previous call. The full suite result is recorded in #274.
+
+- [x] Built social and profile cards as containers directly (2J)
+  - Date: 2027-01-01
+  - File(s): `src/commands/noodleSocial.js`, `src/commands/noodle.js`, `src/ui/profileFlowV2.js`, `test/shared-order-solo-leader.test.js`, `test/live-regressions-08-03.test.js`, `test/profile-badges.test.js`, `test/profile-flow-v2.test.js`, `test/profile-persistent-notice-v2-merge.test.js`, this plan
+  - Change: `buildSocialCard` returns container text and replaces the embed-shaped builder and its converter. The shared-order view and its refresh share one card, and so do both stats views. The profile builder passes its values by name, so nothing recognises the profile by field names any more. The separate social profile page is removed; its route, reachable only from very old messages, opens the normal profile page.
+  - Behavior impact: None on current pages, with one correction: a display name containing `•` no longer leaves part of itself at the bottom of a card.
+  - Risk and mitigation: A replayed session of 105 actions was compared before and after, with V2 menus on and off: all 107 messages were identical and all 36 card locations were reached. The old profile route still waits out a brief lock. `noodle.js` keeps its own embed conversion for other cards, as scoped.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 131 test files passed (902/902), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Added the public counts route and website widget, and corrected the member count (2B)
+  - Date: 2027-01-01
+  - File(s): `src/infra/publicStats.js` (new), `src/index.js`, `docs/widget/noodle-stats-widget.html` (new), `docs/widget/preview.html` (new), `test/public-stats.test.js` (new), `docs/ENVIRONMENT.md`, `README.md`, this plan
+  - Change: `GET /public/noodle-stats` on the existing webhook port returns server, shop and member counts with `updated_at`. It reads a stored snapshot, taken at startup and at each counter refresh. Member counts use `approximateMemberCount`. `NOODLE_PUBLIC_STATS_ENABLED=0` removes the route.
+  - Behavior impact: The official member counter shows Discord's current figure. Nothing changes on the website until the widget is pasted there.
+  - Risk and mitigation: Requests never reach the database or Discord. A failed Discord or database read keeps the previous snapshot and its time, so the widget reports old data instead of a wrong number. Open: the maintainer's review of the preview, and a request to the live address after the deploy.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 131 test files passed (902/902), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Announced VALOR winners in a thread and added the Sunday reminder (2D)
+  - Date: 2027-01-01
+  - File(s): `src/jobs/weeklyGiveaways.js`, `src/jobs/scheduledDelivery.js`, `src/game/giveaways.js`, `src/commands/noodle.js`, `test/giveaways.test.js`, `test/noodle-dev-admin.test.js`, `docs/ENVIRONMENT.md`, `docs/FEATURE_ROLLOUT_ENVIRONMENT.md`, `docs/FEATURE_ROLLOUT_CHECKLIST.md`, `README.md`, this plan
+  - Change: VALOR winner and fulfillment messages go to the thread on the giveaway post. One reminder per week is posted on Sunday from 18:00 UTC. Coin and VALOR prizes are drawn between the lowest and highest amount of the pool, in steps of 1,000 and 5. `giveaway_valor_fulfilled` always answers privately.
+  - Behavior impact: The approved winner sentence is followed by the existing line that names who sends the VALOR within 48 hours, because that mention is how they learn about it. The thread is named `Giveaway: {prize}`. Other prizes are still confirmed in the channel. Average prize values are unchanged.
+  - Risk and mitigation: Opening the thread can be repeated safely, so it happens before the message is claimed; an uncertain message is never repeated. Without thread permissions the announcement waits and is tried every five minutes. If the giveaway post was deleted, the channel is used. Both parts have their own switch. A reminder missed on Sunday is not sent later.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 131 test files passed (902/902), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Posted the counting rules once, added bot health, and acknowledged staff buttons first (2G, part 2)
+  - Date: 2027-01-01
+  - File(s): `src/jobs/countingOverview.js` (new), `src/infra/healthSnapshot.js` (new), `src/jobs/v2TelemetryAlerts.js`, `src/ui/countingNotices.js`, `src/db/schema.sql`, `src/index.js`, `src/commands/noodle.js`, `test/counting-overview.test.js` (new), `test/health-snapshot.test.js` (new), `test/discord-js-components.test.js` (new), `docs/ENVIRONMENT.md`, `docs/FEATURE_ROLLOUT_CHECKLIST.md`, `README.md`, this plan
+  - Change: The approved counting overview is posted and pinned once per environment. The telemetry report and `/noodle-dev status` show uptime, database and gateway state. Staff buttons are acknowledged on arrival like all other menu buttons.
+  - Behavior impact: Staff menus no longer show "interaction failed" when the database is briefly busy.
+  - Risk and mitigation: The `pin_confirmed` state of Contract 3 is folded into `complete` with `pinned_at`. An uncertain post is looked up in the channel and never repeated blindly. The bot needs the separate Pin Messages permission. Failure tracing: the `INVALID_TYPE` errors are covered by the existing fallbacks, now tested with real discord.js objects; the giveaway preview stopped on purpose after an uncertain post; the single work-ping failure could not be reproduced.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 131 test files passed (902/902), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Stopped daily reminders after 30 days without playing
+  - Date: 2027-01-01
+  - File(s): `src/jobs/dailyRewardReminders.js`, `test/daily-reminder-undeliverable.test.js`, this plan
+  - Change: Sending a reminder no longer updates the player's last active time.
+  - Behavior impact: Reminders stop 30 days after the last play, and the existing inactivity rules, including ingredient spoilage (at most 24 hours per return) and the welcome-back message, also apply to reminded players.
+  - Risk and mitigation: Players who are inactive now had that time moved by past reminders, so their reminders stop about 30 days after the deploy. This answers the open question in the entry on false job failures.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 131 test files passed (902/902), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Added Clear Menu to the daily order board menu (2I)
+  - Date: 2027-01-01
+  - File(s): `src/game/dailyMenu.js`, `src/ui/dailyMenuV2.js`, `src/commands/noodle.js`, `test/daily-menu-clear.test.js` (new), this plan
+  - Change: The daily order board menu has a Clear Menu button while a saved menu or draft exists. It empties both and restores the board the player had before the menu. Opening, saving and clearing the menu now use `mutatePlayerWithLock`, and Discord is answered after the lock is released.
+  - Behavior impact: Players can go back to all discovered recipes at any time. Clearing does not use or return the daily change. Accepted orders and used board positions stay.
+  - Risk and mitigation: The saved board seed is restored exactly, so clearing cannot be used to reroll orders, also not from another server. During rescue the board stays on the rescue recipe.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 127 test files passed (875/875), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Stopped two jobs from reporting failures that were not failures (2G, part 1)
+  - Date: 2027-01-01
+  - File(s): `src/infra/telemetry.js`, `src/infra/playerMutation.js`, `src/index.js`, `src/jobs/dailyRewardReminders.js`, `test/daily-reminder-undeliverable.test.js` (new), this plan
+  - Change: The bot-list heartbeat and the official counters return `skipped` when nothing was due, and `false` only for a failure. A daily reminder that Discord refuses with `50007` or `50278` marks the player as undeliverable instead of failing the job.
+  - Behavior impact: A player who cannot receive DMs is skipped until they play again. Other DM errors still fail the job and are tried again the next day.
+  - Risk and mitigation: Recording the marker does not change the player's last active time; `mutatePlayerWithLock` has a new `countsAsActivity` option for this. Sent reminders still update that time, as before, so the 30-day inactivity limit does not stop them. That is a separate open question for the maintainer.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 127 test files passed (875/875), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
 
 - [x] Moved Specials to 08:00 UTC and shortened the schedule page to one month
   - Date: 2027-01-01

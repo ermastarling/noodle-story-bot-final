@@ -1,6 +1,6 @@
 import cron from "node-cron";
 import discordPkg from "discord.js";
-import { openDb, getPlayer, getLatestServerIdForUser } from "../db/index.js";
+import { openDb, getLastActiveAt, getPlayer, getLatestServerIdForUser } from "../db/index.js";
 import { dayKeyUTC, nowTs } from "../util/time.js";
 import { hasDailyRewardAvailable } from "../game/daily.js";
 import { hasUnlimitedMarketStock } from "../game/subscriptions.js";
@@ -28,6 +28,8 @@ const ButtonStyle = {
 
 const DEFAULT_CRON = "15 0 * * *";
 const DEFAULT_MAX_INACTIVE_DAYS = 30;
+// Discord refuses these for good until the player changes something: closed DMs, or no shared server.
+const UNDELIVERABLE_DM_CODES = new Set([50007, 50278]);
 const db = openDb();
 let isRunning = false;
 
@@ -123,6 +125,10 @@ async function trySendReminderForUser(client, userId, {
   if (player.notifications.last_daily_reminder_day === todayKey && !force) {
     return { ok: false, reason: "already_sent_today", serverId: resolvedServerId };
   }
+  const undeliverableAt = Number(player.notifications.dm_undeliverable_at) || 0;
+  if (undeliverableAt > 0 && !force && (getLastActiveAt(db, resolvedServerId, userId) ?? 0) <= undeliverableAt) {
+    return { ok: false, reason: "undeliverable_until_active", serverId: resolvedServerId };
+  }
 
   const lastGuildId = player.notifications.last_noodle_guild_id ?? resolvedServerId;
   const channelId = player.notifications.last_noodle_channel_id ?? null;
@@ -144,6 +150,10 @@ async function trySendReminderForUser(client, userId, {
   try {
     await sendRawDm(client, user.id, payload);
   } catch (error) {
+    if (UNDELIVERABLE_DM_CODES.has(Number(error?.code))) {
+      await markDmUndeliverable(resolvedServerId, userId, error);
+      return { ok: false, reason: "undeliverable", serverId: resolvedServerId };
+    }
     emitTelemetry("hard_failure_dm_send", {
       route: "jobs:daily_reward_reminder",
       userId,
@@ -156,8 +166,10 @@ async function trySendReminderForUser(client, userId, {
   }
 
   try {
-    await mutatePlayerWithLock(db, { serverId: resolvedServerId, userId }, (current) => {
+    // A reminder is not play. If it counted, the inactivity limit could never stop the reminders.
+    await mutatePlayerWithLock(db, { serverId: resolvedServerId, userId, countsAsActivity: false }, (current) => {
       normalizeNotifications(current);
+      delete current.notifications.dm_undeliverable_at;
       if (!current.notifications.last_daily_reminder_day || current.notifications.last_daily_reminder_day < todayKey) {
         current.notifications.last_daily_reminder_day = todayKey;
       }
@@ -174,6 +186,25 @@ async function trySendReminderForUser(client, userId, {
       errorMessage: String(error?.message ?? error ?? "unknown_error")
     });
     return { ok: false, reason: "sent_state_unconfirmed", serverId: resolvedServerId };
+  }
+}
+
+// The player is skipped until they play again. If this save fails, the next run only tries once more.
+async function markDmUndeliverable(serverId, userId, sendError) {
+  emitTelemetry("dm_undeliverable", {
+    route: "jobs:daily_reward_reminder",
+    userId,
+    guildId: serverId,
+    errorCode: sendError?.code ?? null
+  });
+  try {
+    await mutatePlayerWithLock(db, { serverId, userId, countsAsActivity: false }, (current) => {
+      normalizeNotifications(current);
+      current.notifications.dm_undeliverable_at = nowTs();
+      return { result: null };
+    });
+  } catch (error) {
+    console.error("Failed to record an undeliverable daily reminder:", error?.code ?? error?.message ?? error);
   }
 }
 
@@ -210,7 +241,7 @@ function normalizeNotifications(player) {
   }
 }
 
-async function sendDailyRewardReminders(client, getKnownServerIds) {
+export async function sendDailyRewardReminders(client, getKnownServerIds) {
   if (!db) return false;
   if (isRunning) return "skipped";
   isRunning = true;

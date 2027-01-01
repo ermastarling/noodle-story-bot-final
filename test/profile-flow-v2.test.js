@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   buildSpecializationListV2Message,
   buildProfileEditV2Message,
+  buildProfileCardComponents,
   buildProfileHomeV2Message,
   buildSpecializationConfirmV2Message,
   buildSpecializationUpdatedV2Message
@@ -26,7 +27,7 @@ test("News buttons highlight the hotfix until it is read", () => {
     .find((button) => String(button.custom_id ?? button.data?.custom_id ?? "").includes(":nav:news:"));
   const styles = () => {
     const unread = hasUnreadNewsUpdate(player, news);
-    const v2 = buildProfileHomeV2Message({ userId: "123", viewingSelf: true, newsAvailable: unread, embed: {} });
+    const v2 = buildProfileHomeV2Message({ userId: "123", viewingSelf: true, newsAvailable: unread });
     const v2Rows = (v2.components?.[0]?.components ?? []).filter((row) => row.type === 1);
     return [
       findButton(v2Rows)?.style,
@@ -47,11 +48,10 @@ test("Profile flow V2: button emojis are normalized to emoji objects", () => {
       orders: "<:orders:147000000000000000>",
       cart: "🛒"
     },
-    embed: {
+    card: buildProfileCardComponents({
       title: "Profile",
-      description: "desc",
-      fields: []
-    }
+      description: "desc"
+    })
   });
 
   const container = payload.components?.[0]?.components ?? [];
@@ -149,20 +149,15 @@ test("Profile flow V2: runtime specialization routes use the restored V2 builder
   assert.match(noodleSource, /return commitState\(buildSpecializationUpdatedV2Message\(/);
 });
 
-test("Profile flow V2: stat extraction handles custom-emoji field prefixes", () => {
+test("Profile flow V2: the stat grid shows the given values", () => {
   const payload = buildProfileHomeV2Message({
     userId: "123",
     viewingSelf: false,
-    embed: {
+    card: buildProfileCardComponents({
       title: "Noodle Story",
       description: "desc",
-      fields: [
-        { name: "<:serve:147111111111111111> Bowls Served", value: "12503" },
-        { name: "<:level:147222222222222222> Level", value: "151" },
-        { name: "<:rep:147333333333333333> REP", value: "91630" },
-        { name: "<:coins:147444444444444444> Coins", value: "343897c" }
-      ]
-    }
+      stats: { bowlsServed: "12503", level: "151", rep: "91630", coins: "343897c" }
+    })
   });
 
   const container = payload.components?.[0]?.components ?? [];

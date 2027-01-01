@@ -71,6 +71,7 @@ import {
 import { withLock } from "../infra/locks.js";
 import { sendPrivateInteractionPayload, sendSlashInteractionPayload } from "../infra/slashInteractionResponse.js";
 import { markPublicResponseResolved } from "../infra/interactionErrorResponse.js";
+import { formatUptime, getHealthSnapshot } from "../infra/healthSnapshot.js";
 import { mutatePlayerWithLock } from "../infra/playerMutation.js";
 import { emitTelemetry } from "../infra/telemetry.js";
 import { makeIdempotencyKey, getIdempotentResult, putIdempotentResult } from "../infra/idempotency.js";
@@ -115,6 +116,7 @@ import {
 } from "../game/orders.js";
 import {
   DAILY_ORDER_MENU_MAX_RECIPES,
+  clearDailyOrderMenu,
   setDailyOrderMenu,
   shouldCommitDailyOrderMenu
 } from "../game/dailyMenu.js";
@@ -123,7 +125,9 @@ import {
   buildValorFulfillmentConfirmation,
   claimValorFulfillmentConfirmation,
   completeValorFulfillmentConfirmation,
-  markValorFulfillmentConfirmationUnknown
+  isDeliveryRefused,
+  markValorFulfillmentConfirmationFailed,
+  openGiveawayWinnerThread
 } from "../jobs/weeklyGiveaways.js";
 import {
   buildGameUpdatePayload,
@@ -395,6 +399,7 @@ import {
   deriveCancelOutcome
 } from "../ui/cancelFlowV2.js";
 import {
+  buildProfileCardComponents,
   buildProfileHomeV2Message,
   buildProfileEditV2Message,
   buildSpecializationListV2Message,
@@ -479,6 +484,11 @@ function writeTakeoutMenuDraftSelection({ serverId, userId, selectedRecipeIds = 
     selectedRecipeIds: [...selectedRecipeIds],
     expiresAt: Date.now() + TAKEOUT_MENU_SELECTION_CACHE_TTL_MS
   });
+}
+
+function hasTakeoutMenuDraftSelection({ serverId, userId, kind = "takeout" } = {}) {
+  purgeExpiredSelectionCache(takeoutMenuSelectionCache);
+  return takeoutMenuSelectionCache.has(getTakeoutMenuSelectionCacheKey(serverId, userId, kind));
 }
 
 function clearTakeoutMenuDraftSelection({ serverId, userId, kind = "takeout" } = {}) {
@@ -4090,7 +4100,7 @@ function buildProfileBadgesPayload(player, userId, category = "badges", requeste
   });
 }
 
-function renderProfileEmbed(player, displayName, partyName, ownerUser) {
+function renderProfileCard(player, partyName) {
   if (!player.profile) {
     player.profile = {
       shop_name: "My Noodle Shop",
@@ -4160,44 +4170,23 @@ function renderProfileEmbed(player, displayName, partyName, ownerUser) {
   }
   const titlePrefix = activePerkTitleIcons.length ? `${activePerkTitleIcons.join(" ")} ` : "";
 
-  const embed = {
+  return buildProfileCardComponents({
     title: `${titlePrefix}${getIcon("profile")} ${player.profile.shop_name}`,
     description,
-    color: theme.colors.primary,
-    fields: [
-      {
-        name: `${getIcon("serve")} Bowls Served`,
-        value: String(player.lifetime.bowls_served_total || 0),
-        inline: true
-      },
-      {
-        name: `${getIcon("sxp")} Level`,
-        value: String(player.shop_level || 1),
-        inline: true
-      },
-      {
-        name: `${getIcon("rep")} REP`,
-        value: String(player.rep || 0),
-        inline: true
-      },
-      {
-        name: `${getIcon("coins")} Coins`,
-        value: `${player.coins || 0}c`,
-        inline: true
-      },
-      { name: `${getIcon("badges")} Badges`, value: badgesText, inline: false },
-      { name: `${getIcon("sparkle")} Achievements`, value: achievementsText, inline: false },
-      { name: `${getIcon("collections")} Collections`, value: collectionsText, inline: false },
-      { name: `${getIcon("decor")} Decor Set`, value: decorSetValue, inline: false }
-    ]
-  };
-
-  if (decorSetImageUrl) {
-    embed.image = { url: decorSetImageUrl };
-  }
-
-  applyOwnerFooter(embed, ownerUser);
-  return embed;
+    stats: {
+      bowlsServed: player.lifetime.bowls_served_total || 0,
+      level: player.shop_level || 1,
+      rep: player.rep || 0,
+      coins: `${player.coins || 0}c`
+    },
+    sections: [
+      { name: `${getIcon("badges")} Badges`, value: badgesText },
+      { name: `${getIcon("sparkle")} Achievements`, value: achievementsText },
+      { name: `${getIcon("collections")} Collections`, value: collectionsText },
+      { name: `${getIcon("decor")} Decor Set`, value: decorSetValue }
+    ],
+    imageUrl: decorSetImageUrl
+  });
 }
 
 function isSpecializationVisible(player, spec) {
@@ -4551,121 +4540,10 @@ function normalizeComponentsV2Payload(payload = {}) {
   return payload;
 }
 
-function normalizeEmbedFieldName(name = "") {
-  return String(name ?? "")
-    .replace(/<a?:[^:>]+:\d+>/g, " ")
-    .toLowerCase()
-    .replace(/:[a-z0-9_+-]+:/gi, " ")
-    .replace(/\b\d{5,}\b/g, " ")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-function buildProfileEmbedV2Components(raw = {}) {
-  const title = String(raw?.title ?? "").trim();
-  const description = String(raw?.description ?? "").trim();
-  const fields = Array.isArray(raw?.fields) ? raw.fields : [];
-  const footerText = sanitizeLegacyFooterForV2(raw?.footer?.text ?? "");
-  const imageUrl = String(raw?.image?.url ?? "").trim();
-  const thumbnailUrl = String(raw?.thumbnail?.url ?? "").trim();
-
-  const components = [];
-  if (title) components.push({ type: 10, content: `## ${title}` });
-  if (description) components.push({ type: 10, content: description });
-
-  const fieldMap = new Map();
-  for (const field of fields) {
-    const normalized = normalizeEmbedFieldName(field?.name);
-    const value = String(field?.value ?? "").trim();
-    if (!normalized || !value) continue;
-    fieldMap.set(normalized, value);
-  }
-
-  const bowlsServed = fieldMap.get("bowls served") ?? "-";
-  const level = fieldMap.get("level") ?? "-";
-  const rep = fieldMap.get("rep") ?? "-";
-  const coins = fieldMap.get("coins") ?? "-";
-
-  const statRows = [
-    { leftLabel: "Bowls Served", leftValue: bowlsServed, rightLabel: "Level", rightValue: level },
-    { leftLabel: "REP", leftValue: rep, rightLabel: "Coins", rightValue: coins }
-  ];
-  const leftColWidth = Math.max(20, ...statRows.map((row) => String(`${row.leftLabel}: ${row.leftValue}`).length));
-  const rightColWidth = Math.max(16, ...statRows.map((row) => String(`${row.rightLabel}: ${row.rightValue}`).length));
-  const divider = "  |  ";
-  const separator = `${"-".repeat(leftColWidth)}${divider}${"-".repeat(rightColWidth)}`;
-  const statLines = [];
-  for (let idx = 0; idx < statRows.length; idx += 1) {
-    const row = statRows[idx];
-    const leftCell = String(`${row.leftLabel}: ${row.leftValue}`).padEnd(leftColWidth, " ");
-    const rightCell = `${row.rightLabel}: ${row.rightValue}`;
-    statLines.push(`${leftCell}${divider}${rightCell}`);
-    if (idx < statRows.length - 1) statLines.push(separator);
-  }
-
-  components.push({
-    type: 10,
-    content: ["```", ...statLines, "```"].join("\n")
-  });
-
-  for (const field of fields) {
-    const name = String(field?.name ?? "").trim();
-    const value = String(field?.value ?? "").trim();
-    if (!name && !value) continue;
-
-    const normalized = normalizeEmbedFieldName(name);
-    if (normalized === "bowls served" || normalized === "level" || normalized === "rep" || normalized === "coins") {
-      continue;
-    }
-
-    const block = [name ? `**${name}**` : "", value || "-"].filter(Boolean).join("\n");
-    if (block) components.push({ type: 10, content: block });
-  }
-
-  if (imageUrl) {
-    components.push({
-      type: 12,
-      items: [{ media: { url: imageUrl } }]
-    });
-  }
-  if (thumbnailUrl) {
-    components.push({
-      type: 12,
-      items: [{ media: { url: thumbnailUrl } }]
-    });
-  }
-
-  if (footerText) {
-    const compactFooter = footerText
-      .split("\n")
-      .map((line) => String(line ?? "").trim())
-      .filter(Boolean)
-      .join(" • ");
-    if (compactFooter) components.push({ type: 10, content: `-# ${compactFooter}` });
-  }
-
-  return components;
-}
-
-function isProfileEmbedForV2(raw = {}) {
-  const fields = Array.isArray(raw?.fields) ? raw.fields : [];
-  if (fields.length < 4) return false;
-  const normalized = new Set(fields.map((field) => normalizeEmbedFieldName(field?.name)).filter(Boolean));
-  return normalized.has("bowls served")
-    && normalized.has("level")
-    && normalized.has("rep")
-    && normalized.has("coins");
-}
-
 function legacyEmbedsToV2TextComponentsForLegacy(embeds = []) {
   const out = [];
   for (const embed of embeds || []) {
     const raw = embed?.toJSON?.() ?? embed ?? {};
-    if (isProfileEmbedForV2(raw)) {
-      out.push(...buildProfileEmbedV2Components(raw));
-      continue;
-    }
-
     const title = String(raw?.title ?? "").trim();
     const description = String(raw?.description ?? "").trim();
     const fields = Array.isArray(raw?.fields) ? raw.fields : [];
@@ -7540,7 +7418,7 @@ let unlockNoticePlayer = null;
 
 let seasonRolloverNotice = null;
 
-const shouldDeferEphemeral = group === "dev" && (sub === "admin_giveaway_entries" || !isDevAdmin(userId));
+const shouldDeferEphemeral = group === "dev" && (["admin_giveaway_entries", "admin_giveaway_valor_fulfilled"].includes(sub) || !isDevAdmin(userId));
 
 // Defer immediately for slash commands (chat input) to prevent timeout
 // DON'T defer for components - they're already deferred in index.js
@@ -7818,9 +7696,7 @@ const buildDevStatusEmbed = () => {
   const shardThresholdText = Number.isFinite(shardThreshold) && shardThreshold > 0
     ? shardThreshold.toLocaleString()
     : "2,500";
-  const mem = process.memoryUsage();
-  const rssMb = (mem.rss / (1024 * 1024)).toFixed(1);
-  const heapMb = (mem.heapUsed / (1024 * 1024)).toFixed(1);
+  const health = getHealthSnapshot({ db, client: interaction.client });
   let activeUsers = "unknown";
   if (db) {
     try {
@@ -7858,7 +7734,10 @@ const buildDevStatusEmbed = () => {
     `${getIcon("cart")} Market last rolled: ${marketStr}`,
     `${getIcon("group")} Guilds: ${guildCount}`,
     `${getIcon("profile")} Global active users (${activeWindowHours}h): ${activeUsers}`,
-    `${getIcon("stats")} Memory: ${rssMb} MB RSS / ${heapMb} MB heap`,
+    `${getIcon("stats")} Memory: ${health.rssMb} MB RSS / ${health.heapMb} MB heap`,
+    `${getIcon("stats")} Uptime: ${formatUptime(health.uptimeSeconds)}`,
+    `${getIcon("stats")} Database: ${health.databaseMs == null ? "not responding" : `answered in ${health.databaseMs} ms`}`,
+    `${getIcon("stats")} Gateway: ${health.gatewayReady ? "ready" : "not ready"}${health.gatewayPingMs == null ? "" : `, ${health.gatewayPingMs} ms ping`}`,
     `${getIcon("leaderboard")} Shard: ${shardText}`,
     `${getIcon("leaderboard")} Recommended shards: ${recommendedShardText} (threshold ${shardThresholdText}/shard)`,
     `${getIcon("refresh")} Last backup: ${lastBackup}`
@@ -8946,6 +8825,17 @@ if (inDevPath && sub === "admin_giveaway_valor_fulfilled") {
       ephemeral: true
     });
   }
+  let confirmationChannelId;
+  try {
+    confirmationChannelId = await openGiveawayWinnerThread(interaction.client, giveaway);
+  } catch (error) {
+    console.error(`Giveaway ${giveawayId}: the winner thread could not be opened.`, error);
+    return commit({
+      content: " ",
+      ...buildDevMessageV2Payload({ message: "The winner thread could not be opened, so nothing was posted. Check the bot's thread permissions, then run this command again.", isError: true }),
+      ephemeral: true
+    });
+  }
   return await withLock(db, `lock:giveaway:${giveawayId}`, owner, 8000, async () => {
     if (!claimValorFulfillmentConfirmation(db, giveawayId, nowTs())) {
       return commit({
@@ -8957,7 +8847,7 @@ if (inDevPath && sub === "admin_giveaway_valor_fulfilled") {
     try {
       const sent = await rawChannelSendMessage(
         interaction.client,
-        giveaway.channel_id,
+        confirmationChannelId,
         buildValorFulfillmentConfirmation({
           giveaway,
           playerId: giveaway.winner_user_id,
@@ -8973,11 +8863,16 @@ if (inDevPath && sub === "admin_giveaway_valor_fulfilled") {
         ephemeral: true
       });
     } catch (error) {
-      markValorFulfillmentConfirmationUnknown(db, giveawayId);
+      markValorFulfillmentConfirmationFailed(db, giveawayId, error);
       console.error(`VALOR fulfillment confirmation failed for giveaway ${giveawayId}.`, error);
       return commit({
         content: " ",
-        ...buildDevMessageV2Payload({ message: "Confirmation delivery is uncertain. Check the giveaway channel before retrying.", isError: true }),
+        ...buildDevMessageV2Payload({
+          message: isDeliveryRefused(error)
+            ? "Discord refused the message, so nothing was posted. Check the bot's permissions, then run this command again."
+            : "Confirmation delivery is uncertain. Check the giveaway channel before retrying.",
+          isError: true
+        }),
         ephemeral: true
       });
     }
@@ -9207,25 +9102,7 @@ if (sub === "profile") {
     : null;
   const partyHasActiveOrder = Boolean(activeSharedOrder);
   
-  const embed = renderProfileEmbed(p, u.displayName, party?.party_name, interaction.member ?? interaction.user);
-  const marketStockKnown = p.market_stock && Object.keys(p.market_stock).length > 0;
-  const hasMarketStock = marketStockKnown && Object.values(p.market_stock ?? {}).some((qty) => Number(qty) > 0);
-  const { availableCount, totalCount } = getOrdersMeta(p);
-  const ordersKnown = totalCount > 0;
-  const remainingOrders = ordersKnown ? availableCount : null;
-  if ((ordersKnown && remainingOrders === 0) || (marketStockKnown && !hasMarketStock)) {
-    const marketRestockDay = p.market_stock_day ?? s.market_day ?? dayKeyUTC();
-    const marketRestockMs = parseYYYYMMDD(marketRestockDay) + (24 * 60 * 60 * 1000);
-    const existingFooter = embed?.footer?.text ?? embed?.data?.footer?.text ?? "";
-    const footerText = buildMarketRefreshFooterText(existingFooter, marketRestockMs);
-    if (typeof embed?.setFooter === "function") {
-      embed.setFooter({ text: footerText });
-    } else if (embed?.data && typeof embed.data === "object") {
-      embed.data.footer = { ...(embed.data.footer ?? {}), text: footerText };
-    } else if (embed && typeof embed === "object") {
-      embed.footer = { ...(embed.footer ?? {}), text: footerText };
-    }
-  }
+  const card = renderProfileCard(p, party?.party_name);
   const profileComponents = viewingSelf
     ? [
       noodleMainMenuRowNoProfile(userId, { newsAvailable, showTakeout: showTakeoutProfileButton }),
@@ -9236,7 +9113,7 @@ if (sub === "profile") {
   if (isComponentsV2Enabled({ guildId: serverId, userId, player: selfPlayer })) {
     return commit(buildProfileHomeV2Message({
       userId,
-      embed,
+      card,
       viewingSelf,
       showTakeout: showTakeoutProfileButton,
       newsAvailable,
@@ -9248,8 +9125,17 @@ if (sub === "profile") {
     }));
   }
 
+  const marketStockKnown = p.market_stock && Object.keys(p.market_stock).length > 0;
+  const hasMarketStock = marketStockKnown && Object.values(p.market_stock ?? {}).some((qty) => Number(qty) > 0);
+  const { availableCount, totalCount } = getOrdersMeta(p);
+  if ((totalCount > 0 && availableCount === 0) || (marketStockKnown && !hasMarketStock)) {
+    const marketRestockDay = p.market_stock_day ?? s.market_day ?? dayKeyUTC();
+    const marketRestockMs = parseYYYYMMDD(marketRestockDay) + (24 * 60 * 60 * 1000);
+    card.push({ type: 10, content: `-# ${buildMarketRefreshFooterText("", marketRestockMs)}` });
+  }
   return commit({
-    mainComponents: legacyEmbedsToV2TextComponentsForLegacy([embed]), notices: [],
+    mainComponents: card,
+    notices: [],
     components: profileComponents
   });
 }
@@ -10137,8 +10023,8 @@ if (sub === "daily_menu") {
   if (!db) {
     return commit({ content: `${getIcon("error")} Database unavailable in this environment.`, ephemeral: true });
   }
-  const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
-    const p = ensurePlayer(serverId, userId);
+  const lockedPayload = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
+    const p = normalizePlayer(player);
     const s = ensureServer(serverId);
     const settings = buildSettingsMap(settingsCatalog, s.settings);
     syncServerSeasonFromSettings(s, settings);
@@ -10181,9 +10067,25 @@ if (sub === "daily_menu") {
         pickerRows: picker?.rows ?? [],
         draftSelectionCount: selectedRecipeIds.length,
         showSaveButton: draftMode,
+        showClearButton: canClearMenu(),
         ephemeral
       });
     };
+    const canClearMenu = () => (p.daily_order_menu_recipe_ids ?? []).length > 0
+      || hasTakeoutMenuDraftSelection({ serverId, userId, kind: "daily_menu" });
+    const show = (payload) => ({ result: payload, save: isNew });
+    const saved = (notice) => {
+      clearTakeoutMenuDraftSelection({ serverId, userId, kind: "daily_menu" });
+      ensureDailyOrdersForPlayer(p, settings, content, s.season, serverId, userId, s.active_event_id ?? null);
+      upsertServer(db, serverId, s, null);
+      return { result: renderPicker(`${getIcon("status_complete")} ${notice}`, false) };
+    };
+
+    if (overrides?.booleans?.menu_clear === true) {
+      clearDailyOrderMenu(p, { dayKey: dayKeyUTC() });
+      currentMenu = [];
+      return saved("Your shop's menu has been cleared! Your order board now offers any recipe you've discovered.");
+    }
 
     if (overrides?.booleans?.menu_confirm === true) {
       const draftRecipeIds = readTakeoutMenuDraftSelection({
@@ -10194,7 +10096,7 @@ if (sub === "daily_menu") {
         kind: "daily_menu"
       });
       if (!draftRecipeIds.length) {
-        return commit(renderPicker(`${getIcon("warning")} Select at least one recipe before saving your menu.`, true, true));
+        return show(renderPicker(`${getIcon("warning")} Select at least one recipe before saving your menu.`, true, true));
       }
       const menuResult = setDailyOrderMenu(p, draftRecipeIds, {
         availableRecipeIds,
@@ -10208,26 +10110,23 @@ if (sub === "daily_menu") {
           : menuResult.reason === "menu_too_large"
             ? `Choose no more than ${DAILY_ORDER_MENU_MAX_RECIPES} recipes for your shop's order board menu.`
             : "Choose at least one recipe you have learned for your shop's order board menu.";
-        return commit(renderPicker(`${getIcon("warning")} ${failureText}`, true, true));
+        return show(renderPicker(`${getIcon("warning")} ${failureText}`, true, true));
       }
 
       currentMenu = [...draftRecipeIds];
-      clearTakeoutMenuDraftSelection({ serverId, userId, kind: "daily_menu" });
-      ensureDailyOrdersForPlayer(p, settings, content, s.season, serverId, userId, s.active_event_id ?? null);
-      upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-      upsertServer(db, serverId, s, null);
-      return commit(renderPicker(`${getIcon("status_complete")} Your shop's order board menu has been updated!`, false));
+      return saved("Your shop's order board menu has been updated!");
     }
 
     if (!rawRecipes) {
       if (!availableRecipeIds.length) {
-        return commit(buildDailyMenuV2Message({
+        return show(buildDailyMenuV2Message({
           userId,
           notice: `${getIcon("warning")} Learn more recipes before changing your shop's order board menu.`,
+          showClearButton: canClearMenu(),
           ephemeral: true
         }));
       }
-      return commit(renderPicker("Pick the recipes you would like to see on your shop's order board menu.", true));
+      return show(renderPicker("Pick the recipes you would like to see on your shop's order board menu.", true));
     }
 
     const requestedIds = rawRecipes.split(",").map((id) => resolveCanonicalRecipeId(id)).filter(Boolean);
@@ -10235,14 +10134,14 @@ if (sub === "daily_menu") {
     if (!selectedIds.length) {
       if (!shouldCommitMenu) {
         writeTakeoutMenuDraftSelection({ serverId, userId, selectedRecipeIds: [], kind: "daily_menu" });
-        return commit(renderPicker(`${getIcon("warning")} Select at least one recipe for your shop's order board menu.`, true, true));
+        return show(renderPicker(`${getIcon("warning")} Select at least one recipe for your shop's order board menu.`, true, true));
       }
-      return commit(renderPicker(`${getIcon("warning")} Select at least one recipe for your shop's order board menu.`, true));
+      return show(renderPicker(`${getIcon("warning")} Select at least one recipe for your shop's order board menu.`, true));
     }
 
     if (!shouldCommitMenu) {
       writeTakeoutMenuDraftSelection({ serverId, userId, selectedRecipeIds: selectedIds, kind: "daily_menu" });
-      return commit(renderPicker(`${getIcon("status_complete")} Menu draft saved. Continue selecting across pages, then save your menu.`, true, true));
+      return show(renderPicker(`${getIcon("status_complete")} Menu draft saved. Continue selecting across pages, then save your menu.`, true, true));
     }
 
     const menuResult = setDailyOrderMenu(p, selectedIds, {
@@ -10257,17 +10156,13 @@ if (sub === "daily_menu") {
         : menuResult.reason === "menu_too_large"
           ? `Choose no more than ${DAILY_ORDER_MENU_MAX_RECIPES} recipes for your shop's order board menu.`
           : "Choose at least one recipe you have learned for your shop's order board menu.";
-      return commit(renderPicker(`${getIcon("warning")} ${failureText}`, true));
+      return show(renderPicker(`${getIcon("warning")} ${failureText}`, true));
     }
 
     currentMenu = [...selectedIds];
-    clearTakeoutMenuDraftSelection({ serverId, userId, kind: "daily_menu" });
-    ensureDailyOrdersForPlayer(p, settings, content, s.season, serverId, userId, s.active_event_id ?? null);
-    upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-    upsertServer(db, serverId, s, null);
-    return commit(renderPicker(`${getIcon("status_complete")} Your shop's order board menu has been updated!`, false));
+    return saved("Your shop's order board menu has been updated!");
   });
-  return lockedPayload;
+  return commit(lockedPayload);
 }
 
 if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub === "takeout_claim" || sub === "takeout_cook" || sub === "takeout_serve" || sub === "takeout_needs") {
@@ -17560,14 +17455,14 @@ if (action === "daily_menu_cancel") {
   });
 }
 
-if (action === "daily_menu_confirm") {
+if (action === "daily_menu_confirm" || action === "daily_menu_clear") {
   if (parts[3] !== userId) {
     return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
   }
   return runNoodle(interaction, {
     sub: "daily_menu",
     overrides: {
-      booleans: { menu_confirm: true },
+      booleans: action === "daily_menu_clear" ? { menu_clear: true } : { menu_confirm: true },
       messageId: interaction.message?.id ?? null
     }
   });
@@ -19385,7 +19280,7 @@ export {
   noodleMainMenuRow,
   noodleMainMenuRowNoProfile,
   displayItemName,
-  renderProfileEmbed,
+  renderProfileCard,
   buildMainAndNoticesFromEmbeds as buildMainAndNoticesFromEmbedsForTest,
   resolveComponentNavSub,
   applyPersistentNoticeCards as applyPersistentNoticeCardsForTest,

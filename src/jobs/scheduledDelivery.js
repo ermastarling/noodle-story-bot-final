@@ -18,6 +18,15 @@ export function claimScheduledMessageDelivery(db, jobId, now = Date.now(), chann
   return result.changes === 1;
 }
 
+// For a message that is posted once under its job ID, unlike the recurring posts above.
+export function claimOneTimeMessageDelivery(db, jobId, now = Date.now(), channelId = null) {
+  return db.prepare(`
+    INSERT INTO scheduled_message_delivery (job_id, status, attempt_started_at, attempt_channel_id, updated_at)
+    VALUES (?, 'sending', ?, ?, ?)
+    ON CONFLICT(job_id) DO NOTHING
+  `).run(String(jobId), now, channelId, now).changes === 1;
+}
+
 export function completeScheduledMessageDelivery(db, jobId, now = Date.now()) {
   return db.prepare(`
     UPDATE scheduled_message_delivery SET status = 'sent', updated_at = ?

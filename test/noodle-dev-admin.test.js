@@ -443,3 +443,99 @@ test("listReconcilableDeliveryRecords returns only delivery_unknown records with
   assert.deepEqual(listReconcilableDeliveryRecords(db, "bogus"), []);
   assert.deepEqual(listReconcilableDeliveryRecords(null, "game_update"), []);
 });
+
+test("giveaway_valor_fulfilled answers privately in every outcome and confirms in the winner thread", async () => {
+  const guildId = "12345678901234567";
+  const fulfiller = "72345678901234567";
+  const env = {
+    DISCORD_TOKEN: "token-from-env",
+    NOODLE_OFFICIAL_GUILD_ID: guildId,
+    NOODLE_GIVEAWAYS_COPY_APPROVED: "1",
+    NOODLE_GIVEAWAY_VALOR_FULFILLER_ID: fulfiller
+  };
+  const previous = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, env);
+  db.prepare(`INSERT INTO weekly_giveaways
+    (giveaway_id,guild_id,channel_id,week_key,contest_number,prize_json,closes_at,status,award_status,winner_user_id,message_id,created_at)
+    VALUES ('valor-1',?,'22345678901234567','week',1,'{"type":"valor","amount":250}',1,'closed','awaiting_manual','62345678901234567','32345678901234567',1)`)
+    .run(guildId);
+  const status = () => db.prepare("SELECT valor_confirmation_status s FROM weekly_giveaways WHERE giveaway_id='valor-1'").get().s;
+  const run = async (userId, { onThread = () => ({ id: "32345678901234567" }), onSend = () => ({ id: "sent" }) } = {}) => {
+    const sends = [];
+    const responses = [];
+    const interaction = {
+      guildId,
+      user: { id: userId, tag: "user" },
+      member: { id: userId, user: { id: userId, tag: "user" } },
+      client: {
+        token: "token-from-env",
+        user: { id: "bot-1", tag: "bot" },
+        guilds: { cache: new Map() },
+        channels: { fetch: async () => ({ guildId }) },
+        api: {
+          channels: (channelId) => ({
+            messages: Object.assign(() => ({ threads: { post: async () => onThread() } }), {
+              post: async () => { sends.push(channelId); return onSend(); }
+            })
+          })
+        }
+      },
+      deferred: false,
+      replied: false,
+      isChatInputCommand: () => true,
+      isCommand: () => false,
+      options: { getString: () => "valor-1", getInteger: () => null },
+      deferReply: async (options) => {
+        interaction.deferred = true;
+        interaction.ephemeral = Boolean(options?.ephemeral);
+      },
+      editReply: async (payload) => { responses.push(payload); return { id: "reply" }; },
+      reply: async () => assert.fail("the deferred reply must be edited"),
+      followUp: async (payload) => { responses.push(payload); return { id: "reply" }; }
+    };
+    await runNoodle(interaction, { sub: "admin_giveaway_valor_fulfilled", group: "dev" });
+    assert.equal(interaction.ephemeral, true);
+    assert.equal(responses.length, 1);
+    return { sends, text: JSON.stringify(responses[0]) };
+  };
+  const fail = (message, code) => () => { throw Object.assign(new Error(message), { code }); };
+  const logError = console.error;
+  console.error = () => {};
+  try {
+    for (const [userId, expected] of [["52345678901234567", /don’t have access/], [DEV_ID, /Only the configured VALOR fulfiller/]]) {
+      const denied = await run(userId);
+      assert.match(denied.text, expected);
+      assert.deepEqual(denied.sends, []);
+    }
+    const noThread = await run(fulfiller, { onThread: fail("Missing Permissions", 50013) });
+    assert.match(noThread.text, /nothing was posted/);
+    assert.deepEqual(noThread.sends, []);
+    assert.equal(status(), "pending");
+
+    const refused = await run(fulfiller, { onSend: fail("Missing Permissions", 50013) });
+    assert.match(refused.text, /nothing was posted/);
+    assert.equal(status(), "pending");
+
+    const uncertain = await run(fulfiller, { onSend: fail("timeout") });
+    assert.match(uncertain.text, /delivery is uncertain/);
+    assert.equal(status(), "delivery_unknown");
+    const blocked = await run(fulfiller);
+    assert.match(blocked.text, /delivery_unknown/);
+    assert.deepEqual(blocked.sends, []);
+
+    db.prepare("UPDATE weekly_giveaways SET valor_confirmation_status='pending' WHERE giveaway_id='valor-1'").run();
+    const posted = await run(fulfiller);
+    assert.match(posted.text, /confirmation posted/);
+    assert.deepEqual(posted.sends, ["32345678901234567"]);
+    assert.equal(status(), "confirmed");
+    const again = await run(fulfiller);
+    assert.match(again.text, /already posted/);
+    assert.deepEqual(again.sends, []);
+  } finally {
+    console.error = logError;
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
