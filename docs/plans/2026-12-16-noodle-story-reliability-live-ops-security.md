@@ -363,13 +363,13 @@ Event names, taglines, descriptions:
   - Active intro: `✨ **{event_name} is live!**  
 *{tagline}*  
 {description}  
-Ends {ends_at} UTC.`
+Ends {ends_at}.` (`{ends_at}` is a Discord timestamp, like the season dates; changed 2026-12-31 at the maintainer's request)
     - [x] Approved
   - Scoring block: `Scoring rules: {scoring_rule}` and `Points eligible: {eligible_item_or_action_list}`.
     - [x] Approved
   - No-active state: `No Story Special is live right now.`
     - [x] Approved
-  - Next event: `Next up: {event_name} begins {starts_at} UTC.`
+  - Next event: `Next up: {event_name} begins {starts_at}.` (`{starts_at}` is a Discord timestamp)
     - [x] Approved
   - Schedule heading/empty: `Upcoming Story Specials`; `No Story Specials are scheduled yet. Check back soon!`
     - [x] Approved
@@ -853,6 +853,7 @@ The calendar, cadence, and eight-week sequence are approved. This table is not a
   - April 10 Shared Table Relay
   - April 17 Dockside Derby
 - Schedule-instance records must use absolute UTC start/end timestamps; no month/day-only recurrence rule may shift the sequence.
+- The Specials Schedule page lists every date above. Events that are not built yet are in `announced` in `content/specials.json`: they are shown, but cannot go live or award points. When an event is built, move its dates to `instances`. If an event will miss its date, change or remove that entry first, because the page promises it to players.
 
 | Special | UTC instance/window | Eligible IDs/actions | Score/dedupe rule | Community target | Reward/bundle/recipe grant | Temporary skill/formula | Assets/copy/status |
 |---|---|---|---|---|---|---|---|
@@ -1574,6 +1575,30 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] Made counting milestones repeatable after a reset
+  - Date: 2026-12-31
+  - File(s): `src/db/schema.sql`, `src/db/migrations.js`, `src/game/counting.js`, `src/game/countingRewards.js`, `src/index.js`, `test/counting-rewards.test.js`, `test/db-migrations.test.js`, `docs/FEATURE_ROLLOUT_PLAN.md`, `docs/FEATURE_ROLLOUT_CHECKLIST.md`, this plan
+  - Change: A milestone reward belongs to the message that reached it instead of to the channel. The primary key of `counting_milestone_rewards` gains `message_id`; an existing table is rebuilt once at startup.
+  - Behavior impact: After a count restarts, the next player to reach a milestone is rewarded. This replaces the earlier once-per-channel decision.
+  - Risk and mitigation: Players can restart a count on purpose to repeat the low milestones; no cooldown was requested, so there is none. A repeated message is still rejected and cannot pay twice. The rebuild runs in one transaction and copies every row unchanged. An older build can still read the rebuilt table, with one reward per milestone and channel for new counts; two unpaid rewards for the same milestone would need the new build to be paid.
+  - Verification: The repeat test fails against the previous source; the migration test checks that existing rows are unchanged. On a clean checkout of the branch, 125 test files passed (865/865), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Listed every scheduled Special and showed event dates as Discord timestamps
+  - Date: 2026-12-31
+  - File(s): `content/specials.json`, `src/game/specials.js`, `src/ui/specialsView.js`, `test/specials.test.js`, `test/specials-integration.test.js`, this plan
+  - Change: The schedule page shows all 16 approved dates from January 2 to April 17, 2027. The 14 dates of events that are not built yet are `announced` entries. Start and end times use Discord timestamps, so each player sees their own time zone.
+  - Behavior impact: "Next up" can name an event that is not built yet.
+  - Risk and mitigation: An announced entry can never go live, score or pay. If an event is not released by its date, that weekend passes without an event. The first is Forager's Moon on January 9.
+  - Verification: The new schedule tests fail against the previous source. On a clean checkout of the branch, 125 test files passed (865/865), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Edited menus in place again, and rearranged the season page
+  - Date: 2026-12-31
+  - File(s): `src/commands/noodle.js`, `test/menu-edits-in-place.test.js` (new), this plan
+  - Change: A button response with its own controls edits the menu it came from, even when the code marks it private. Phase 1 had made every such response a private copy, which affected the order board's Menu button, starting a Takeout shift and other views. On the season page the special event section comes first, its recipe no longer repeats under Seasonal Recipes, and the blank line below the flavor line is gone.
+  - Behavior impact: These menus stay in one window. Private notices without controls, and responses to typed forms, stay private.
+  - Risk and mitigation: A view with controls that is meant to be private would now edit the menu instead, as it did before Phase 1. A click by someone who does not own the menu still gets a private notice, because that notice has no controls.
+  - Verification: The menu and season tests fail against the previous source. On a clean checkout of the branch, 125 test files passed (865/865), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
 
 - [x] Counted Takeout hours before every action that credits a quest
   - Date: 2026-12-31
