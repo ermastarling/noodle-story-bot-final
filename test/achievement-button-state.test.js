@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { socialMainMenuRow, statsViewButtons } from "../src/commands/noodleSocial.js";
 import { hasClaimableAchievementRewards } from "../src/game/achievements.js";
+
+// Keep the test off the on-disk game database.
+process.env.NOODLE_SKIP_DB = "1";
+
+const { socialMainMenuRow, statsViewButtons } = await import("../src/commands/noodleSocial.js");
 
 const achievements = {
   achievements: [

@@ -12,6 +12,12 @@ Operating rules:
 - Update this file live as work progresses.
 - Use this template exactly, do not drift from this template execution style.
 
+PebbleHost rollout baseline:
+- The active production database is `data/noodlestory.sqlite`; the maintainer reports that backups exist and are being written successfully. Existing backups do not by themselves establish that a restore has been tested.
+- Do not run or instruct the maintainer to run Node.js commands on PebbleHost. Use existing panel controls and self-service mechanisms instead; local development and CI commands are unaffected.
+- Design maintenance and feature rollouts to avoid downtime. Do not prescribe stopping the bot, a maintenance window, a dry run, or a new backup/restore drill by default; explain the specific risk and seek a safe self-service alternative if one is genuinely necessary.
+- For applicable automatic payouts, consider the market-economy hotfix's durable startup snapshot and replay-protected ledger pattern. Verify cutoff, ownership, atomic credit, retries, concurrent writers, and failure handling for the new use case; do not assume a restart itself is zero-downtime.
+
 Progress legend:
 - [ ] not started
 - [~] in progress
@@ -45,6 +51,7 @@ Execution protocol (run after every code change):
 - [ ] routing/state invariants preserved (including snapshot-driven flows)
 - [ ] fallback paths preserve severity/signal and valid scope
 - [ ] docs/runtime parity maintained for changed defaults/contracts
+- [ ] rollout uses the PebbleHost baseline above; any necessary exception is justified
 
 ## Phase 0 - Baseline Safety and Inventory
 

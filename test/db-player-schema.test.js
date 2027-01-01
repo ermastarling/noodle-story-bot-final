@@ -9,6 +9,34 @@ import { newPlayerProfile } from "../src/game/player.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+test("global and legacy profile scores use comparable activity timestamps", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(fs.readFileSync(path.join(__dirname, "../src/db/schema.sql"), "utf8"));
+    const insert = db.prepare(`
+      INSERT INTO players(server_id, user_id, schema_version, state_rev, created_at, last_active_at, data_json)
+      VALUES (?, ?, 1, 1, ?, ?, ?)
+    `);
+    const now = Date.now();
+    const storageServerId = getPlayerStorageServerId("guild");
+    const migrated = newPlayerProfile("migrated-profile");
+    migrated.notifications.last_daily_reminder_day = "saved-global";
+    const old = newPlayerProfile("migrated-profile");
+    insert.run("old-guild", old.user_id, now - 10000, now - 10000, JSON.stringify(old));
+    insert.run(storageServerId, migrated.user_id, now, now, JSON.stringify(migrated));
+    assert.equal(getPlayer(db, "guild", migrated.user_id, { fresh: true }).notifications.last_daily_reminder_day, "saved-global");
+
+    const weaker = newPlayerProfile("strong-legacy");
+    const stronger = newPlayerProfile("strong-legacy");
+    stronger.shop_level = 3;
+    insert.run("old-guild", stronger.user_id, now - 10000, now - 10000, JSON.stringify(stronger));
+    insert.run(storageServerId, weaker.user_id, now, now, JSON.stringify(weaker));
+    assert.equal(getPlayer(db, "guild", weaker.user_id, { fresh: true }).shop_level, 3);
+  } finally {
+    db.close();
+  }
+});
+
 test("Player persistence never downgrades a newer profile schema version", () => {
   const db = new Database(":memory:");
   try {

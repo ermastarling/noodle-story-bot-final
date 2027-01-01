@@ -47,6 +47,43 @@ CREATE TABLE IF NOT EXISTS idempotency (
 
 CREATE INDEX IF NOT EXISTS idx_idempotency_expires_at ON idempotency(expires_at);
 
+CREATE TABLE IF NOT EXISTS quest_producer_actions (
+  server_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  interaction_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  step TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (server_id, user_id, interaction_id, action, step)
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_producer_actions_created_at ON quest_producer_actions(created_at);
+
+CREATE TABLE IF NOT EXISTS blessing_actions (
+  interaction_id TEXT PRIMARY KEY,
+  server_id TEXT NOT NULL,
+  giver_user_id TEXT NOT NULL,
+  recipient_user_id TEXT NOT NULL,
+  blessing_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_blessing_actions_created_at ON blessing_actions(created_at);
+
+CREATE TABLE IF NOT EXISTS tip_actions (
+  interaction_id TEXT PRIMARY KEY,
+  server_id TEXT NOT NULL,
+  sender_user_id TEXT NOT NULL,
+  recipient_user_id TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  message TEXT,
+  result_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tip_actions_created_at ON tip_actions(created_at);
+
 CREATE TABLE IF NOT EXISTS store_purchase_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   source TEXT NOT NULL,
@@ -111,6 +148,169 @@ CREATE TABLE IF NOT EXISTS scheduled_game_updates (
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_game_updates_due
   ON scheduled_game_updates(guild_id, status, scheduled_at);
+
+CREATE TABLE IF NOT EXISTS update_gift_campaigns (
+  update_id TEXT PRIMARY KEY,
+  reward_json TEXT,
+  reward_frozen_at INTEGER,
+  snapshot_status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (snapshot_status IN ('pending', 'capturing', 'complete', 'failed')),
+  snapshot_started_at INTEGER,
+  snapshot_completed_at INTEGER,
+  snapshot_mode TEXT CHECK (snapshot_mode IN ('global', 'per_guild') OR snapshot_mode IS NULL),
+  snapshot_owner TEXT,
+  snapshot_error_reason TEXT,
+  production_delivered_at INTEGER,
+  production_schedule_id TEXT,
+  production_message_id TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS update_gift_eligibility (
+  update_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  PRIMARY KEY (update_id, server_id, user_id),
+  FOREIGN KEY (update_id) REFERENCES update_gift_campaigns(update_id)
+);
+
+CREATE TABLE IF NOT EXISTS update_gift_claims (
+  update_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  claimed_at INTEGER NOT NULL,
+  PRIMARY KEY (update_id, user_id),
+  FOREIGN KEY (update_id, server_id, user_id)
+    REFERENCES update_gift_eligibility(update_id, server_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS update_gift_revocations (
+  update_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  PRIMARY KEY (update_id, server_id, user_id),
+  FOREIGN KEY (update_id, server_id, user_id)
+    REFERENCES update_gift_eligibility(update_id, server_id, user_id)
+);
+
+CREATE TRIGGER IF NOT EXISTS update_gift_profile_delete_guard
+AFTER DELETE ON players
+BEGIN
+  INSERT OR IGNORE INTO update_gift_revocations (update_id,server_id,user_id,reason)
+  SELECT e.update_id,e.server_id,e.user_id,'profile_deleted'
+  FROM update_gift_eligibility e
+  JOIN update_gift_campaigns c ON c.update_id=e.update_id
+  WHERE e.user_id=OLD.user_id
+    AND ((c.snapshot_mode='global' AND e.server_id='__global__')
+      OR (c.snapshot_mode='per_guild' AND e.server_id=OLD.server_id));
+END;
+
+CREATE TRIGGER IF NOT EXISTS update_gift_eligibility_insert_guard
+BEFORE INSERT ON update_gift_eligibility
+WHEN COALESCE((SELECT snapshot_status FROM update_gift_campaigns WHERE update_id=NEW.update_id), '') != 'capturing'
+BEGIN
+  SELECT RAISE(ABORT, 'update gift snapshot is not capturing');
+END;
+
+CREATE TRIGGER IF NOT EXISTS update_gift_eligibility_update_guard
+BEFORE UPDATE ON update_gift_eligibility
+BEGIN
+  SELECT RAISE(ABORT, 'update gift eligibility is immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS update_gift_eligibility_delete_guard
+BEFORE DELETE ON update_gift_eligibility
+WHEN COALESCE((SELECT snapshot_status FROM update_gift_campaigns WHERE update_id=OLD.update_id), '') != 'capturing'
+BEGIN
+  SELECT RAISE(ABORT, 'update gift snapshot is frozen');
+END;
+
+CREATE TRIGGER IF NOT EXISTS update_gift_claim_update_guard
+BEFORE UPDATE ON update_gift_claims
+BEGIN
+  SELECT RAISE(ABORT, 'update gift claims are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS update_gift_claim_delete_guard
+BEFORE DELETE ON update_gift_claims
+BEGIN
+  SELECT RAISE(ABORT, 'update gift claims are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS update_gift_revocation_update_guard
+BEFORE UPDATE ON update_gift_revocations
+BEGIN
+  SELECT RAISE(ABORT, 'update gift revocations are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS update_gift_revocation_delete_guard
+BEFORE DELETE ON update_gift_revocations
+BEGIN
+  SELECT RAISE(ABORT, 'update gift revocations are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS update_gift_snapshot_rearm_guard
+BEFORE UPDATE OF snapshot_status ON update_gift_campaigns
+WHEN (OLD.snapshot_status = 'complete' AND NEW.snapshot_status != 'complete')
+  OR (OLD.snapshot_status = 'failed' AND NEW.snapshot_status != 'failed')
+BEGIN
+  SELECT RAISE(ABORT, 'update gift snapshot cannot be rearmed');
+END;
+
+CREATE TRIGGER IF NOT EXISTS update_gift_snapshot_metadata_guard
+BEFORE UPDATE OF snapshot_started_at, snapshot_completed_at, snapshot_mode, snapshot_owner ON update_gift_campaigns
+WHEN (OLD.snapshot_status != 'pending' AND (
+       OLD.snapshot_started_at IS NOT NEW.snapshot_started_at
+       OR OLD.snapshot_mode IS NOT NEW.snapshot_mode
+       OR OLD.snapshot_owner IS NOT NEW.snapshot_owner))
+  OR (OLD.snapshot_status IN ('complete', 'failed')
+      AND OLD.snapshot_completed_at IS NOT NEW.snapshot_completed_at)
+BEGIN
+  SELECT RAISE(ABORT, 'update gift snapshot metadata is immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS update_gift_reward_freeze_guard
+BEFORE UPDATE OF reward_json, reward_frozen_at ON update_gift_campaigns
+WHEN OLD.reward_json IS NOT NULL
+  AND (OLD.reward_json IS NOT NEW.reward_json OR OLD.reward_frozen_at IS NOT NEW.reward_frozen_at)
+BEGIN
+  SELECT RAISE(ABORT, 'update gift reward is frozen');
+END;
+
+CREATE TABLE IF NOT EXISTS quest_compensation_campaigns (
+  campaign_id TEXT PRIMARY KEY,
+  update_id TEXT NOT NULL,
+  quest_id TEXT NOT NULL,
+  occurrence_id TEXT,
+  occurrence_season TEXT,
+  occurrence_start INTEGER,
+  occurrence_end INTEGER,
+  storage_mode TEXT NOT NULL CHECK (storage_mode IN ('global', 'per_guild')),
+  status TEXT NOT NULL CHECK (status IN ('processing', 'complete')),
+  captured_at INTEGER NOT NULL,
+  completed_at INTEGER,
+  summary_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS quest_compensation_assignments (
+  campaign_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  instance_id TEXT NOT NULL,
+  assigned_at INTEGER NOT NULL,
+  reward_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'completed', 'already_completed', 'already_claimed', 'already_processed', 'missing', 'error')),
+  notice_queued INTEGER NOT NULL DEFAULT 0 CHECK (notice_queued IN (0, 1)),
+  processed_at INTEGER,
+  error_reason TEXT,
+  PRIMARY KEY (campaign_id, server_id, user_id, instance_id, assigned_at),
+  FOREIGN KEY (campaign_id) REFERENCES quest_compensation_campaigns(campaign_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_compensation_assignments_status
+  ON quest_compensation_assignments(campaign_id, status);
 
 CREATE TABLE IF NOT EXISTS game_update_release_state (
   guild_id TEXT PRIMARY KEY,
@@ -192,7 +392,8 @@ CREATE TABLE IF NOT EXISTS guild_parties (
   created_at INTEGER NOT NULL,
   disbanded_at INTEGER,
   max_members INTEGER NOT NULL DEFAULT 4,
-  status TEXT NOT NULL DEFAULT 'active'
+  status TEXT NOT NULL DEFAULT 'active',
+  members_can_start_orders INTEGER NOT NULL DEFAULT 0 CHECK (members_can_start_orders IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS party_members (
@@ -212,7 +413,8 @@ CREATE TABLE IF NOT EXISTS shared_orders (
   servings INTEGER NOT NULL DEFAULT 5,
   created_at INTEGER NOT NULL,
   completed_at INTEGER,
-  status TEXT NOT NULL DEFAULT 'active'
+  status TEXT NOT NULL DEFAULT 'active',
+  started_by TEXT
 );
 
 CREATE TABLE IF NOT EXISTS shared_order_contributions (
@@ -234,10 +436,26 @@ CREATE TABLE IF NOT EXISTS counting_state (
   PRIMARY KEY (guild_id, channel_id)
 );
 
+-- One row per campaign and environment, so a changed channel can never cause a second post.
+CREATE TABLE IF NOT EXISTS counting_overview_posts (
+  campaign_id TEXT NOT NULL,
+  environment TEXT NOT NULL CHECK (environment IN ('production', 'canary')),
+  channel_id TEXT NOT NULL,
+  message_id TEXT,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'complete', 'failed', 'unknown')),
+  attempts INTEGER NOT NULL DEFAULT 1,
+  attempt_started_at INTEGER NOT NULL,
+  pinned_at INTEGER,
+  last_error TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (campaign_id, environment)
+);
+
 CREATE TABLE IF NOT EXISTS counting_milestone_rewards (
   guild_id TEXT NOT NULL,
   channel_id TEXT NOT NULL,
   milestone INTEGER NOT NULL,
+  message_id TEXT NOT NULL DEFAULT '',
   user_id TEXT NOT NULL,
   reward_json TEXT NOT NULL,
   result_json TEXT,
@@ -245,7 +463,7 @@ CREATE TABLE IF NOT EXISTS counting_milestone_rewards (
   created_at INTEGER NOT NULL,
   granted_at INTEGER,
   notice_sent_at INTEGER,
-  PRIMARY KEY (guild_id, channel_id, milestone)
+  PRIMARY KEY (guild_id, channel_id, milestone, message_id)
 );
 
 CREATE TABLE IF NOT EXISTS tips (
@@ -301,3 +519,52 @@ CREATE TABLE IF NOT EXISTS recipe_scrolls (
 
 CREATE INDEX IF NOT EXISTS idx_recipe_clues_recipe ON recipe_clues(recipe_id);
 CREATE INDEX IF NOT EXISTS idx_recipe_scrolls_recipe ON recipe_scrolls(recipe_id);
+
+-- Noodle Story Specials. Scores are saved with the serve that earned them; results are frozen once
+-- after the event closes; a claim row stays incomplete while bundle items are waiting for pantry room.
+
+CREATE TABLE IF NOT EXISTS special_instances (
+  instance_id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL,
+  starts_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL,
+  config_json TEXT NOT NULL,
+  finalized_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS special_scores (
+  instance_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  score INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (instance_id, server_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS special_results (
+  instance_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  score INTEGER NOT NULL,
+  final_rank INTEGER NOT NULL,
+  reward_json TEXT,
+  finalized_at INTEGER NOT NULL,
+  notified_at INTEGER,
+  PRIMARY KEY (instance_id, server_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS special_claims (
+  instance_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  component TEXT NOT NULL,
+  reward_json TEXT NOT NULL,
+  pending_items_json TEXT NOT NULL,
+  claimed_at INTEGER NOT NULL,
+  completed_at INTEGER,
+  PRIMARY KEY (instance_id, server_id, user_id, component)
+);
+
+CREATE INDEX IF NOT EXISTS idx_special_scores_rank ON special_scores(instance_id, score DESC);
+CREATE INDEX IF NOT EXISTS idx_special_scores_user ON special_scores(user_id, server_id);
+CREATE INDEX IF NOT EXISTS idx_special_results_user ON special_results(user_id, server_id);

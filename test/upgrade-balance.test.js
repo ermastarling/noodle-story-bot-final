@@ -5,7 +5,11 @@ import { newPlayerProfile } from "../src/game/player.js";
 import { calculateStaffEffects } from "../src/game/staff.js";
 import { applyCooldownReduction, applyHarvestCooldownReduction, rollDoubleCraft } from "../src/game/upgrades.js";
 import { applyStaffBonusesToMinigameOutcome, getCookFailChance, rollCookQualityDetailed } from "../src/game/cooking.js";
-import { buildStaffOverviewComponents } from "../src/commands/noodleStaff.js";
+
+// Keep the test off the on-disk game database.
+process.env.NOODLE_SKIP_DB = "1";
+
+const { buildStaffOverviewComponents } = await import("../src/commands/noodleStaff.js");
 
 test("Approved staff curves remain bounded and progress with levels and Manuals", () => {
   const content = loadStaffContent();

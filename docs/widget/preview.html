@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Noodle stats widget preview</title>
+<meta name="claude:search" content="Preview of the Noodle Story live stats website widget. Shows the widget at desktop and phone width with sample numbers, and how it looks while loading, when its data is old, and when no data can be loaded.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;800&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0;color-scheme:light;background:#fff;color:#2e1c0b;font:16px/1.55 Nunito,system-ui,sans-serif}
+.hero{background:#43290f;color:#fff8ec;padding:36px 16px 48px}
+.wrap{max-width:1120px;margin:0 auto}
+h1{font-size:clamp(30px,5vw,42px);line-height:1.05;margin:0 0 8px}
+h2{font-size:20px;line-height:1.2;margin:0 0 4px}
+.wrap>p{margin:0 0 28px;max-width:64ch}
+main{padding:40px 16px 56px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:36px 28px}
+.grid p.note{margin:0 0 14px}
+.phone{max-width:344px}
+</style>
+<style>
+.noodle-stats{--ns-bg:#f6efe6;--ns-ink:#43290f;--ns-soft:#76502a;--ns-line:#e2b86b;--ns-font:inherit;container-type:inline-size;box-sizing:border-box;max-width:760px;margin:0 auto;padding:20px 24px;background:var(--ns-bg);color:var(--ns-ink);border:2px solid var(--ns-line);border-radius:16px;font-family:var(--ns-font);line-height:1.3}
+.noodle-stats p{margin:0}
+.noodle-stats .ns-title{font-size:20px;font-weight:700;text-align:center}
+.noodle-stats .ns-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:16px 0}
+.noodle-stats .ns-item{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
+.noodle-stats .ns-item img{width:64px;height:64px;margin:0;image-rendering:pixelated}
+.noodle-stats .ns-text strong{display:block;font-size:30px;line-height:1.1;font-variant-numeric:tabular-nums}
+.noodle-stats .ns-text span{font-size:15px;color:var(--ns-soft)}
+.noodle-stats .ns-status{font-size:14px;text-align:center;color:var(--ns-soft)}
+.noodle-stats[data-state="stale"] .ns-item img{opacity:.6}
+@container (max-width:460px){.noodle-stats .ns-list{grid-template-columns:minmax(0,1fr);gap:12px}.noodle-stats .ns-item{flex-direction:row;gap:14px;text-align:start}.noodle-stats .ns-item img{width:52px;height:52px}.noodle-stats .ns-text strong{font-size:26px}}
+</style>
+</head><body>
+<!-- Generated from noodle-stats-widget.html: same markup, style and script, with mocked answers. -->
+<header class="hero"><div class="wrap"><h1>Noodle stats widget</h1><p>This is how it looks on a computer. All numbers here are samples.</p>
+<div class="noodle-stats" data-src="mock:ok" aria-busy="true">
+  <p class="ns-title">Noodle Story live stats</p>
+  <div class="ns-list">
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodleservers.png" alt="noodle bowl" width="64" height="64"><span class="ns-text"><strong data-stat="servers">–</strong> <span>Noodle Servers</span></span></div>
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodleshops.png" alt="service bell" width="64" height="64"><span class="ns-text"><strong data-stat="shops">–</strong> <span>Noodle Shops</span></span></div>
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodlemembers.png" alt="noodle heart" width="64" height="64"><span class="ns-text"><strong data-stat="members">–</strong> <span>Official Server Members</span></span></div>
+  </div>
+  <p class="ns-status" role="status">Loading stats…</p>
+</div>
+</div></header>
+<main><div class="wrap grid">
+<section class="phone"><h2>On a phone</h2><p class="note">The three counts stack.</p>
+<div class="noodle-stats" data-src="mock:ok" aria-busy="true">
+  <p class="ns-title">Noodle Story live stats</p>
+  <div class="ns-list">
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodleservers.png" alt="noodle bowl" width="64" height="64"><span class="ns-text"><strong data-stat="servers">–</strong> <span>Noodle Servers</span></span></div>
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodleshops.png" alt="service bell" width="64" height="64"><span class="ns-text"><strong data-stat="shops">–</strong> <span>Noodle Shops</span></span></div>
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodlemembers.png" alt="noodle heart" width="64" height="64"><span class="ns-text"><strong data-stat="members">–</strong> <span>Official Server Members</span></span></div>
+  </div>
+  <p class="ns-status" role="status">Loading stats…</p>
+</div>
+</section>
+<section class="phone"><h2>While loading</h2><p class="note">Dashes, never zeros.</p>
+<div class="noodle-stats" data-src="mock:loading" aria-busy="true">
+  <p class="ns-title">Noodle Story live stats</p>
+  <div class="ns-list">
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodleservers.png" alt="noodle bowl" width="64" height="64"><span class="ns-text"><strong data-stat="servers">–</strong> <span>Noodle Servers</span></span></div>
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodleshops.png" alt="service bell" width="64" height="64"><span class="ns-text"><strong data-stat="shops">–</strong> <span>Noodle Shops</span></span></div>
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodlemembers.png" alt="noodle heart" width="64" height="64"><span class="ns-text"><strong data-stat="members">–</strong> <span>Official Server Members</span></span></div>
+  </div>
+  <p class="ns-status" role="status">Loading stats…</p>
+</div>
+</section>
+<section class="phone"><h2>Old data</h2><p class="note">Shown when the counts are over 30 minutes old or a refresh fails.</p>
+<div class="noodle-stats" data-src="mock:old" aria-busy="true">
+  <p class="ns-title">Noodle Story live stats</p>
+  <div class="ns-list">
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodleservers.png" alt="noodle bowl" width="64" height="64"><span class="ns-text"><strong data-stat="servers">–</strong> <span>Noodle Servers</span></span></div>
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodleshops.png" alt="service bell" width="64" height="64"><span class="ns-text"><strong data-stat="shops">–</strong> <span>Noodle Shops</span></span></div>
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodlemembers.png" alt="noodle heart" width="64" height="64"><span class="ns-text"><strong data-stat="members">–</strong> <span>Official Server Members</span></span></div>
+  </div>
+  <p class="ns-status" role="status">Loading stats…</p>
+</div>
+</section>
+<section class="phone"><h2>No data</h2><p class="note">Shown when nothing could be loaded.</p>
+<div class="noodle-stats" data-src="mock:error" aria-busy="true">
+  <p class="ns-title">Noodle Story live stats</p>
+  <div class="ns-list">
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodleservers.png" alt="noodle bowl" width="64" height="64"><span class="ns-text"><strong data-stat="servers">–</strong> <span>Noodle Servers</span></span></div>
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodleshops.png" alt="service bell" width="64" height="64"><span class="ns-text"><strong data-stat="shops">–</strong> <span>Noodle Shops</span></span></div>
+    <div class="ns-item"><img src="https://noodlestory.lol/wp-content/uploads/2026/12/widget_noodlemembers.png" alt="noodle heart" width="64" height="64"><span class="ns-text"><strong data-stat="members">–</strong> <span>Official Server Members</span></span></div>
+  </div>
+  <p class="ns-status" role="status">Loading stats…</p>
+</div>
+</section>
+</div></main>
+<script>
+window.fetch = function (url) {
+  if (url === "mock:loading") return new Promise(function () {});
+  if (url === "mock:error") return Promise.reject(new Error("mock"));
+  var age = url === "mock:old" ? 3 * 3600000 : 60000;
+  return Promise.resolve(new Response(JSON.stringify({ servers: 123, shops: 4567, members: 789, updated_at: new Date(Date.now() - age).toISOString() })));
+};
+</script>
+<script>
+(function () {
+  var STATS_URL = "https://webhook.noodlestory.lol/public/noodle-stats";
+  var REFRESH_MS = 5 * 60 * 1000;
+  var TIMEOUT_MS = 20 * 1000;
+  var STALE_MS = 30 * 60 * 1000;
+  var NAMES = ["servers", "shops", "members"];
+  function isValid(data) {
+    return NAMES.every(function (name) { return Number.isInteger(data[name]); }) ? !isNaN(Date.parse(data.updated_at)) : false;
+  }
+  function start(root) {
+    var last = null;
+    var status = root.querySelector(".ns-status");
+    function render(failed) {
+      root.setAttribute("aria-busy", "false");
+      if (!last) {
+        root.setAttribute("data-state", "unavailable");
+        status.textContent = "Stats temporarily unavailable.";
+        return;
+      }
+      var updated = new Date(last.updated_at);
+      var when = updated.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+      var stale = failed || Date.now() - updated.getTime() > STALE_MS;
+      NAMES.forEach(function (name) {
+        root.querySelector('[data-stat="' + name + '"]').textContent = last[name].toLocaleString();
+      });
+      root.setAttribute("data-state", stale ? "stale" : "ready");
+      status.textContent = stale ? "Stats temporarily unavailable. Last updated: " + when : "Updated: " + when;
+    }
+    function load() {
+      var signal = AbortSignal.timeout ? AbortSignal.timeout(TIMEOUT_MS) : undefined;
+      fetch(root.getAttribute("data-src") || STATS_URL, { signal: signal }).then(function (response) {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      }).then(function (data) {
+        if (!isValid(data)) throw new Error("Unexpected data");
+        last = data;
+        render(false);
+      }).catch(function () { render(true); });
+    }
+    load();
+    setInterval(load, REFRESH_MS);
+  }
+  document.querySelectorAll(".noodle-stats").forEach(start);
+})();
+</script>
+</body></html>

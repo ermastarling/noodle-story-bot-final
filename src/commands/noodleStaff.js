@@ -1,7 +1,9 @@
 import { SlashCommandBuilder } from "@discordjs/builders";
+import { randomUUID } from "node:crypto";
 import discordPkg from "discord.js";
-import { openDb, getPlayer, upsertPlayer, getServer, upsertServer } from "../db/index.js";
+import { openDb, getPlayer, invalidatePlayerCache, upsertPlayer, getServer, upsertServer } from "../db/index.js";
 import { withLock } from "../infra/locks.js";
+import { sendSlashInteractionPayload } from "../infra/slashInteractionResponse.js";
 import { makeIdempotencyKey, getIdempotentResult, putIdempotentResult } from "../infra/idempotency.js";
 import { newPlayerProfile, trackLastKitchen } from "../game/player.js";
 import { newServerState } from "../game/server.js";
@@ -19,10 +21,10 @@ import { calculateUpgradeEffects } from "../game/upgrades.js";
 import { getIcon, getButtonEmoji } from "../ui/icons.js";
 import {
   buildComponentsV2PayloadWithNoticeCards,
-  isComponentsV2Payload,
-  isInvalidComponentTypeError,
-  rawWebhookEditOriginal
+  isComponentsV2Payload
 } from "../ui/componentsV2.js";
+import { COURIER_STAFF_ID, getCourierOrderLimit } from "../game/courier.js";
+import { compareNames } from "../util/compareNames.js";
 import { runNoodle } from "./noodle.js";
 import { shouldForceTutorialCommand } from "../game/tutorialRouting.js";
 
@@ -45,8 +47,6 @@ const ButtonStyle = {
   Danger: Constants?.MessageButtonStyles?.DANGER ?? 4,
   Link: Constants?.MessageButtonStyles?.LINK ?? 5
 };
-const MESSAGE_FLAG_EPHEMERAL = Constants?.MessageFlags?.EPHEMERAL ?? (1 << 6);
-
 const db = openDb();
 const staffContent = loadStaffContent();
 const upgradesContent = loadUpgradesContent();
@@ -89,55 +89,6 @@ export function normalizePayloadForReply(interaction, payload = {}, _player = nu
   return convertPayloadToComponentsV2(interaction, payload, _player);
 }
 
-async function sendStaffPayload(interaction, payload = {}) {
-  const finalPayload = payload ?? {};
-  const isV2 = isComponentsV2Payload(finalPayload);
-
-  if (!isV2) {
-    if (interaction.deferred || interaction.replied) {
-      return interaction.editReply(finalPayload);
-    }
-    return interaction.reply(finalPayload);
-  }
-
-  if (interaction.deferred || interaction.replied) {
-    try {
-      return await rawWebhookEditOriginal(interaction, finalPayload);
-    } catch {
-      try {
-        return await interaction.editReply(finalPayload);
-      } catch (e) {
-        if (isInvalidComponentTypeError(e)) {
-          return rawWebhookEditOriginal(interaction, finalPayload);
-        }
-        throw e;
-      }
-    }
-  }
-
-  const isEphemeral = finalPayload.ephemeral === true
-    || ((Number(finalPayload.flags) & MESSAGE_FLAG_EPHEMERAL) !== 0);
-  try {
-    await interaction.deferReply({ ephemeral: isEphemeral });
-    return await rawWebhookEditOriginal(interaction, finalPayload);
-  } catch {
-    const canEditReply = interaction.deferred || interaction.replied;
-    try {
-      return canEditReply
-        ? await interaction.editReply(finalPayload)
-        : await interaction.reply(finalPayload);
-    } catch (e) {
-      if (isInvalidComponentTypeError(e)) {
-        if (!canEditReply) {
-          await interaction.deferReply({ ephemeral: isEphemeral });
-        }
-        return rawWebhookEditOriginal(interaction, finalPayload);
-      }
-      throw e;
-    }
-  }
-}
-
 function rarityEmoji(_rarity) {
   return "";
 }
@@ -167,6 +118,7 @@ function formatEffects(effects) {
     else if (key === "cooldown_reduction") lines.push(`-${(value * 100).toFixed(0)}% cooldowns`);
     else if (key === "bowl_capacity_bonus") lines.push(`+${formatTwoDecimals(value)} bowl capacity`);
     else if (key === "forage_bonus_items") lines.push(`+${Number(value).toFixed(2)} forage items`);
+    else if (key === "courier_orders_per_trip") lines.push(`+${value} orders per trip`);
     else if (key === "fishing_bonus_items") lines.push(`+${Number(value).toFixed(2)} bonus catches per trip`);
     else if (key === "forage_seed_chance") lines.push(`+${(value * 100).toFixed(2)}% seed find chance`);
     else if (key === "garden_autoharvest") lines.push(`Auto-harvest garden plots`);
@@ -201,12 +153,7 @@ export async function noodleStaffHandler(interaction) {
   );
 
   if (interaction.guildId) {
-    let tutorialPlayer = getPlayer(db, serverId, userId);
-    if (!tutorialPlayer) {
-      tutorialPlayer = newPlayerProfile(userId);
-      const rev = upsertPlayer(db, serverId, userId, tutorialPlayer, null);
-      tutorialPlayer.state_rev = rev;
-    }
+    const tutorialPlayer = getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId);
 
     if (shouldForceTutorialCommand({
       player: tutorialPlayer,
@@ -227,20 +174,27 @@ export async function noodleStaffHandler(interaction) {
   const existing = getIdempotentResult(db, idempKey);
   if (existing) {
     const normalizedExisting = normalizePayloadForReply(interaction, existing);
-    return sendStaffPayload(interaction, normalizedExisting);
+    return sendSlashInteractionPayload(interaction, normalizedExisting);
   }
 
-  const lockKey = `user:${userId}`;
-  
-  const lockedResult = await withLock(db, lockKey, `discord:${interaction.id}`, 8000, async () => {
-    let p = getPlayer(db, serverId, userId);
+  const lockKey = `lock:user:${userId}`;
+  const owner = `discord:${interaction.id}:${randomUUID()}`;
+  const lockedResult = await withLock(db, lockKey, owner, 8000, () => db.transaction(() => {
+    if (!db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?").get(lockKey, owner, Date.now())) {
+      throw new Error("Staff profile lock expired before persistence.");
+    }
+    const currentResult = getIdempotentResult(db, idempKey);
+    if (currentResult) return currentResult;
+    let p = getPlayer(db, serverId, userId, { fresh: true });
+    invalidatePlayerCache(serverId, userId);
     if (!p) {
       p = newPlayerProfile(userId);
       const rev = upsertPlayer(db, serverId, userId, p, null);
+      invalidatePlayerCache(serverId, userId);
       p.state_rev = rev;
     }
 
-    let s = getServer(db, serverId);
+    let s = getServer(db, serverId, { fresh: true });
     if (!s) {
       s = newServerState(serverId);
       const rev = upsertServer(db, serverId, s, null);
@@ -250,6 +204,7 @@ export async function noodleStaffHandler(interaction) {
     const touched = trackLastKitchen(p, serverId, interaction.channelId);
     if (touched && db) {
       const rev = upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+      invalidatePlayerCache(serverId, userId);
       p.state_rev = rev;
     }
 
@@ -263,9 +218,9 @@ export async function noodleStaffHandler(interaction) {
 
     putIdempotentResult(db, { key: idempKey, userId, action: "noodle-staff", ttlSeconds: 900, result: normalizedResponse });
     return normalizedResponse;
-  });
+  }).immediate());
 
-  return sendStaffPayload(interaction, lockedResult);
+  return sendSlashInteractionPayload(interaction, lockedResult);
 }
 
 export function buildStaffOverviewComponents(player, server, user) {
@@ -322,6 +277,8 @@ function buildStaffOverviewTextComponents(player) {
 
     if (staffId === "prep_chef") {
       effectSummary = `auto-buys missing non-forage ingredients for up to ${level} orders per accept action`;
+    } else if (staffId === COURIER_STAFF_ID) {
+      effectSummary = `serves up to ${getCourierOrderLimit(player)} orders per trip`;
     } else if (staffId === "sommelier") {
       const failPerLevel = Number(effectsPerLevel.rare_epic_fail_reduction ?? 0);
       const rescuePerLevel = Number(effectsPerLevel.rare_epic_fail_rescue_chance ?? 0);
@@ -409,7 +366,8 @@ function buildStaffComponents(userId, player, _server) {
         emoji: rarityEmoji(staff.rarity)
       };
     })
-    .filter(Boolean);
+    .filter(Boolean)
+    .sort((a, b) => compareNames(a.label, b.label));
 
   if (levelUpOptions.length > 0) {
     const levelUpMenu = new StringSelectMenuBuilder()
@@ -448,17 +406,23 @@ export async function noodleStaffInteractionHandler(interaction) {
   }
 
   const serverId = interaction.guild?.id ?? "DM";
-  const lockKey = `user:${userId}`;
+  const lockKey = `lock:user:${userId}`;
+  const owner = `discord:${interaction.id}:${randomUUID()}`;
 
-  return withLock(db, lockKey, `discord:${interaction.id}`, 8000, async () => {
-    let p = getPlayer(db, serverId, userId);
+  return withLock(db, lockKey, owner, 8000, () => db.transaction(() => {
+    if (!db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?").get(lockKey, owner, Date.now())) {
+      throw new Error("Staff profile lock expired before persistence.");
+    }
+    let p = getPlayer(db, serverId, userId, { fresh: true });
+    invalidatePlayerCache(serverId, userId);
     if (!p) {
       p = newPlayerProfile(userId);
       const rev = upsertPlayer(db, serverId, userId, p, null);
+      invalidatePlayerCache(serverId, userId);
       p.state_rev = rev;
     }
 
-    let s = getServer(db, serverId);
+    let s = getServer(db, serverId, { fresh: true });
     if (!s) {
       s = newServerState(serverId);
       const rev = upsertServer(db, serverId, s, null);
@@ -468,6 +432,7 @@ export async function noodleStaffInteractionHandler(interaction) {
     const touched = trackLastKitchen(p, serverId, interaction.channelId);
     if (touched && db) {
       const rev = upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+      invalidatePlayerCache(serverId, userId);
       p.state_rev = rev;
     }
 
@@ -480,6 +445,7 @@ export async function noodleStaffInteractionHandler(interaction) {
       const result = levelUpStaff(p, staffId, staffContent);
       if (result.success) {
         upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+        invalidatePlayerCache(serverId, userId);
       }
 
       const actionRows = buildStaffComponents(userId, p, s);
@@ -488,7 +454,7 @@ export async function noodleStaffInteractionHandler(interaction) {
         ownerId: userId,
         actionRows,
         statusLine: result.message,
-        ephemeral: !result.success
+        ephemeral: false
       });
     }
 
@@ -505,5 +471,5 @@ export async function noodleStaffInteractionHandler(interaction) {
     }
 
     return null;
-  });
+  }).immediate());
 }

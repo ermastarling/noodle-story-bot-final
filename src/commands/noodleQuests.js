@@ -1,5 +1,6 @@
 import { SlashCommandBuilder } from "@discordjs/builders";
-import { openDb, getPlayer, upsertPlayer, getServer, upsertServer } from "../db/index.js";
+import { randomUUID } from "node:crypto";
+import { openDb, getPlayer, invalidatePlayerCache, upsertPlayer, getServer, upsertServer } from "../db/index.js";
 import { withLock } from "../infra/locks.js";
 import { makeIdempotencyKey, getIdempotentResult, putIdempotentResult } from "../infra/idempotency.js";
 import { newPlayerProfile, trackLastKitchen } from "../game/player.js";
@@ -8,14 +9,11 @@ import { loadQuestsContent, loadDailyRewards } from "../content/index.js";
 import { claimDailyReward } from "../game/daily.js";
 import { claimCompletedQuests, getQuestSummary } from "../game/quests.js";
 import { getIcon } from "../ui/icons.js";
+import { sendSlashInteractionPayload } from "../infra/slashInteractionResponse.js";
 import {
   buildComponentsV2PayloadWithNoticeCards,
-  isComponentsV2Payload,
-  isInvalidComponentTypeError,
-  rawWebhookEditOriginal
+  isComponentsV2Payload
 } from "../ui/componentsV2.js";
-
-const MESSAGE_FLAG_EPHEMERAL = 1 << 6;
 
 const db = openDb();
 const questsContent = loadQuestsContent();
@@ -82,55 +80,6 @@ export function normalizePayloadForReply(interaction, payload = {}, _player = nu
   return convertPayloadToComponentsV2(interaction, payload, _player);
 }
 
-async function sendQuestsPayload(interaction, payload = {}) {
-  const finalPayload = payload ?? {};
-  const isV2 = isComponentsV2Payload(finalPayload);
-
-  if (!isV2) {
-    if (interaction.replied || interaction.deferred) {
-      return interaction.editReply(finalPayload);
-    }
-    return interaction.reply(finalPayload);
-  }
-
-  if (interaction.replied || interaction.deferred) {
-    try {
-      return await rawWebhookEditOriginal(interaction, finalPayload);
-    } catch {
-      try {
-        return await interaction.editReply(finalPayload);
-      } catch (e) {
-        if (isInvalidComponentTypeError(e)) {
-          return rawWebhookEditOriginal(interaction, finalPayload);
-        }
-        throw e;
-      }
-    }
-  }
-
-  const isEphemeral = finalPayload.ephemeral === true
-    || ((Number(finalPayload.flags) & MESSAGE_FLAG_EPHEMERAL) !== 0);
-  try {
-    await interaction.deferReply({ ephemeral: isEphemeral });
-    return await rawWebhookEditOriginal(interaction, finalPayload);
-  } catch {
-    const canEditReply = interaction.deferred || interaction.replied;
-    try {
-      return canEditReply
-        ? await interaction.editReply(finalPayload)
-        : await interaction.reply(finalPayload);
-    } catch (e) {
-      if (isInvalidComponentTypeError(e)) {
-        if (!canEditReply) {
-          await interaction.deferReply({ ephemeral: isEphemeral });
-        }
-        return rawWebhookEditOriginal(interaction, finalPayload);
-      }
-      throw e;
-    }
-  }
-}
-
 export const noodleQuestsCommand = {
   data: new SlashCommandBuilder()
     .setName("noodle-quests")
@@ -154,7 +103,7 @@ export async function noodleQuestsHandler(interaction) {
 
   const commit = async (payload, player = null) => {
     const normalized = normalizePayloadForReply(interaction, payload ?? {}, player);
-    return sendQuestsPayload(interaction, normalized);
+    return sendSlashInteractionPayload(interaction, normalized);
   };
 
   const idempKey = makeIdempotencyKey({
@@ -166,9 +115,18 @@ export async function noodleQuestsHandler(interaction) {
   const cached = getIdempotentResult(db, idempKey);
   if (cached) return commit(cached);
 
-  const lockedReply = await withLock(db, `user:${userId}`, `discord:${interaction.id}`, 8000, async () => {
-    let player = getPlayer(db, serverId, userId);
-    let server = getServer(db, serverId);
+  const owner = `discord:${interaction.id}:${randomUUID()}`;
+  const lockedReply = await withLock(db, `lock:user:${userId}`, owner, 8000, () => db.transaction(() => {
+    const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+      .get(`lock:user:${userId}`, owner, Date.now());
+    if (!held) throw new Error("Quest profile lock expired before persistence.");
+    const currentResult = getIdempotentResult(db, idempKey);
+    if (currentResult) {
+      invalidatePlayerCache(serverId, userId);
+      return currentResult;
+    }
+    let player = getPlayer(db, serverId, userId, { fresh: true });
+    let server = getServer(db, serverId, { fresh: true });
     if (!player) player = newPlayerProfile(userId);
     if (!server) server = newServerState(serverId);
 
@@ -261,10 +219,10 @@ ${getIcon("level_up")} Level up! **+${result.leveledUp}**` : "";
 
     upsertPlayer(db, serverId, userId, player, null, player.schema_version);
     upsertServer(db, serverId, server, null);
-
     putIdempotentResult(db, { key: idempKey, userId, action: "noodle-quests", ttlSeconds: 900, result: reply });
+    invalidatePlayerCache(serverId, userId);
     return reply;
-  });
+  }).immediate());
 
   const finalPlayer = getPlayer(db, serverId, userId) || null;
   return commit(lockedReply, finalPlayer);
