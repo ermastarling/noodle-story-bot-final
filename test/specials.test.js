@@ -11,6 +11,7 @@ import {
   buildSpecialsSchedule,
   capSpecialStock,
   getLiveSpecial,
+  getNextMonthSpecials,
   getSpecialBowlCount,
   getSpecialIngredientCount,
   getSpecialRecipeIds,
@@ -40,8 +41,8 @@ const [first, second] = playable;
 const DAY = 24 * 60 * 60 * 1000;
 
 test("Moonlit runs for its approved UTC weekend and returns after 56 days", () => {
-  assert.equal(first.startsAt, Date.UTC(2027, 0, 2));
-  assert.equal(first.endsAt, Date.UTC(2027, 0, 4));
+  assert.equal(first.startsAt, Date.UTC(2027, 0, 2, 8));
+  assert.equal(first.endsAt, Date.UTC(2027, 0, 4, 8));
   assert.equal(second.startsAt - first.startsAt, 56 * DAY);
   assert.equal(getLiveSpecial(schedule, first.startsAt - 1, {}), null);
   assert.equal(getLiveSpecial(schedule, first.startsAt, {}), first);
@@ -71,6 +72,28 @@ test("the schedule lists every approved event weekend, and an announced event ne
   let characters = 0;
   JSON.stringify(page, (key, value) => { if (key === "content") characters += value.length; return value; });
   assert.ok(characters < 4000, String(characters));
+});
+
+test("the schedule page lists only events that start in the next 31 days", () => {
+  const names = (now) => getNextMonthSpecials(schedule, now, {}).map((entry) => entry.special.name);
+  assert.deepEqual(names(first.startsAt - 1), [
+    "Moonlit Night Market", "Forager’s Moon", "Community Cook-Off", "Golden Ladle Rush", "Garden Bloom Festival"
+  ]);
+  const last = schedule.at(-1);
+  assert.deepEqual(names(last.startsAt - 31 * DAY - 1).includes("Dockside Derby"), false);
+  assert.deepEqual(names(last.startsAt - 31 * DAY).at(-1), "Dockside Derby");
+  assert.deepEqual(getNextMonthSpecials(schedule, first.startsAt - 1, { NOODLE_SPECIALS_ENABLED: "0" }), []);
+});
+
+test("every event starts on its approved date from Pacific time to Tokyo", () => {
+  for (const entry of schedule) {
+    for (const timeZone of ["America/Los_Angeles", "America/New_York", "Europe/London", "Asia/Tokyo"]) {
+      for (const timestamp of [entry.startsAt, entry.endsAt]) {
+        const local = new Intl.DateTimeFormat("en-CA", { timeZone, dateStyle: "short" }).format(timestamp);
+        assert.equal(local, new Date(timestamp).toISOString().slice(0, 10), `${entry.instanceId} ${timeZone}`);
+      }
+    }
+  }
 });
 
 test("an announced event needs a name and must not overlap another event", () => {
@@ -240,13 +263,13 @@ test("event pages use the event banner and the approved states", () => {
   const render = (mainComponents) => JSON.stringify(buildComponentsV2PayloadWithNoticeCards({ mainComponents, notices: [], ownerId: "1" }));
   const live = render(buildSpecialsPage({ userId: "1", live: first, standing: { score: 6, rank: 2 }, claimableCount: 1, showLeaderboard: true, bundle }));
   assert.match(live, /scene_banner_event_moonlit_night_market\.png/);
-  assert.match(live, /Ends <t:1799020800:f>\./);
+  assert.match(live, /Ends <t:1799049600:f>\./);
   assert.match(live, /Points eligible: Wheat Noodles, Ramen Noodles, Rich Stock, Grilled Chicken, Sesame Oil/);
   assert.match(live, /You don't have any event ingredients yet\./);
   assert.match(live, /"style":3,"label":"Claim Reward"/);
   assert.doesNotMatch(render(buildSpecialsPage({ userId: "1", live: first, standing: { score: 4, rank: 2 }, bundle })), /Claim Reward/);
   const idle = render(buildSpecialsPage({ userId: "1", next: first, bundle }));
-  assert.match(idle, /No Story Special is live right now\.\\nNext up: Moonlit Night Market begins <t:1798848000:f>\./);
+  assert.match(idle, /No Story Special is live right now\.\\nNext up: Moonlit Night Market begins <t:1798876800:f>\./);
   assert.doesNotMatch(idle, /Claim Reward|"label":"Leaderboard"/);
   assert.match(render(buildSpecialsSchedulePage({ userId: "1" })), /No Story Specials are scheduled yet\. Check back soon!/);
   assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 112].map(formatRank), ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "112th"]);

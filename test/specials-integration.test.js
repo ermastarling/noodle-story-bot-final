@@ -19,8 +19,8 @@ fs.copyFileSync(path.join(root, "package.json"), path.join(fixture, "package.jso
 fs.symlinkSync(path.join(root, "node_modules"), path.join(fixture, "node_modules"), "dir");
 const load = (relativePath) => import(pathToFileURL(path.join(fixture, relativePath)).href);
 
-const START = Date.UTC(2027, 0, 2);
-const END = Date.UTC(2027, 0, 4);
+const START = Date.UTC(2027, 0, 2, 8);
+const END = Date.UTC(2027, 0, 4, 8);
 const HOUR = 60 * 60 * 1000;
 mock.timers.enable({ apis: ["Date"], now: START - HOUR });
 
@@ -95,7 +95,10 @@ test("a bowl scores only when its featured ingredient was bought during the even
   await run(userId, "buy", { strings: { item: "broth_rich_stock" }, integers: { quantity: 2 } });
   assert.equal(profile(userId).inv_ingredients.broth_rich_stock, 2);
   assert.equal(profile(userId).specials, undefined);
-  assert.match(await run(userId, "event"), /Next up: Moonlit Night Market begins <t:1798848000:f>\./);
+  assert.match(await run(userId, "event"), /Next up: Moonlit Night Market begins <t:1798876800:f>\./);
+  const schedulePage = await run(userId, "event_schedule");
+  assert.match(schedulePage, /Garden Bloom Festival/);
+  assert.doesNotMatch(schedulePage, /Brothmaker/);
 
   mock.timers.setTime(START);
   await run(userId, "buy", { strings: { item: "broth_rich_stock" }, integers: { quantity: 1 } });
