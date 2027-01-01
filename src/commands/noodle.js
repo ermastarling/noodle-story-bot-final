@@ -14686,7 +14686,10 @@ ${lines.join("\n")}`;
       const limit = getCourierOrderLimit(p);
       const hasBowl = (order) => Boolean(order?.recipe_id) && getTotalBowlsForRecipe(p, order.recipe_id) > 0;
       // Taken before anything is served: a recipe unlocked on the way must not change the board.
-      const boardOrders = limit > 0 ? sortBoardForCourier(listBoardOrders()) : [];
+      // An older accepted order without its board position is still listed there, so it is left out by ID.
+      const boardOrders = limit > 0
+        ? sortBoardForCourier(listBoardOrders().filter((order) => !Object.hasOwn(acceptedMap, order.order_id)))
+        : [];
       for (const [fullOrderId, accepted] of sortAcceptedForCourier(acceptedMap)) {
         if (servedCount >= limit) break;
         if (hasBowl(accepted?.order)) serveAcceptedOrder(fullOrderId, accepted);

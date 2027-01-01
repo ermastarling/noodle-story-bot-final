@@ -22,6 +22,7 @@ const load = (relativePath) => import(pathToFileURL(path.join(fixture, relativeP
 const { openDb, getLastActiveAt, getPlayer, upsertPlayer } = await load("src/db/index.js");
 const { newPlayerProfile } = await load("src/game/player.js");
 const { withLock } = await load("src/infra/locks.js");
+const { setPlayerSetting } = await load("src/game/playerSettings.js");
 const { sendHouseVoteReminders } = await load("src/jobs/houseVoteReminders.js");
 db = openDb();
 
@@ -83,6 +84,24 @@ test("the daily reminder setting does not affect this reminder, and turning this
   edit((player) => { player.notifications.house_reminder_opt_out = false; });
   await run(now + MINUTE);
   assert.deepEqual([sent.length, state()], [1, "suppressed"]);
+});
+
+test("turning the reminder on before the next run sends nothing for time that already ended", async () => {
+  const turn = (enabled) => edit((player) => { setPlayerSetting(player, "house_reminder", enabled); });
+  turn(false);
+  expire(now - 1000);
+  turn(true);
+  assert.equal(await run(now + MINUTE), "skipped");
+  assert.deepEqual([sent.length, state()], [0, "suppressed"]);
+  // The next vote is reminded as usual, and switching off and on does not repeat or overwrite it.
+  expire(now + HOUR);
+  turn(false);
+  turn(true);
+  assert.equal(await run(now + HOUR + 1), true);
+  turn(false);
+  turn(true);
+  assert.equal(await run(now + HOUR + MINUTE), "skipped");
+  assert.deepEqual([sent.length, state()], [1, "sent"]);
 });
 
 test("paid House access suppresses the reminder for good", async () => {
