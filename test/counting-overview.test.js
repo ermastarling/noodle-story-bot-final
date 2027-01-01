@@ -11,11 +11,12 @@ const OTHER_CHANNEL = "70000000000000003";
 const VIEW = 1n << 10n;
 const SEND = 1n << 11n;
 const PIN = 1n << 51n;
+const HISTORY = 1n << 16n;
 const settings = (overrides = {}) => ({ ready: true, canaryEnabled: false, officialGuildId: GUILD, channelId: CHANNEL, ...overrides });
 const silent = { log() {}, warn() {}, error() {} };
 const refused = (status) => Object.assign(new Error(`HTTP ${status}`), { httpStatus: status });
 
-function setup({ permissions = VIEW | SEND | PIN } = {}) {
+function setup({ permissions = VIEW | SEND | PIN | HISTORY } = {}) {
   const db = new Database(":memory:");
   db.exec(fs.readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8"));
   const discord = { posts: [], pins: [], onSend: null, onPin: null, history: null, permissions, time: Date.UTC(2027, 0, 5) };
@@ -112,6 +113,20 @@ test("an uncertain post is looked up instead of repeated", async () => {
   lost.discord.history = null;
   assert.equal(await lost.start(), true);
   assert.equal(lost.discord.posts.length, 1);
+});
+
+test("an empty channel history proves nothing without permission to read it", async () => {
+  const { discord, start, status } = setup({ permissions: VIEW | SEND | PIN });
+  discord.onSend = () => Object.assign(refused(500), { afterPosting: true });
+  await start();
+  discord.onSend = null;
+  discord.history = [];
+  assert.equal(await start(), false);
+  assert.deepEqual([discord.posts.length, status()], [1, "unknown"]);
+  discord.permissions |= HISTORY;
+  discord.history = null;
+  assert.equal(await start(), true);
+  assert.deepEqual([discord.posts.length, discord.pins], [1, [`${CHANNEL}/800`]]);
 });
 
 test("a failed pin is repeated without posting again", async () => {

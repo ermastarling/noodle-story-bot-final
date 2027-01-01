@@ -105,6 +105,7 @@ The `v0-7-1` post announces Specials, Courier, counting and settings. Schedule i
 
 - The maintainer confirms the active production database is `data/noodlestory.sqlite` and that backups exist and are being written. This does not independently verify restoration.
 - Do not run or ask the maintainer to run Node.js commands on PebbleHost. Design self-service maintenance and rollouts without downtime; avoid dry runs unless a specific risk makes one necessary.
+- The bot has full Administrator access in the official server (confirmed by the maintainer on 2027-01-01). Features there need no separate permission grants; permission checks in code stay, and Administrator passes them.
 - For applicable payout campaigns, consider the market-economy hotfix's durable snapshot and replay-protected payout pattern, validating eligibility, atomicity, retries and writer coordination for this plan's distinct claim-based compensation.
 - No historical quest-credit backfill or corresponding candidate-review/dry-run process is planned for this release. If independently verifiable evidence is discovered later, require a separately reviewed plan before any historical writes.
 
@@ -1010,7 +1011,7 @@ Approved contract:
 Pre-implementation approval:
 - [ ] **Externally confirm proxy forwarding for the approved public URL with PebbleHost.**
 - [x] **Approved refresh interval, cache policy, CORS origin, aggregate payload/timestamp, and disable/rollback behavior.**
-- [ ] **Review the desktop/mobile mock and live preview, including loading/error/stale states, before production.**
+- [~] The desktop/mobile mock with its loading, error and stale states was approved on 2027-01-01; the check against the live address follows after the deploy. **Review the desktop/mobile mock and live preview, including loading/error/stale states, before production.**
 
 ### Contract 5 - Giveaways
 
@@ -1322,7 +1323,7 @@ Exit: `npm run review:all` passes on the committed branch.
 Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke checks, and rendered-copy review; 2F is consolidated into 1E, and 2E cannot start until its activation table is approved.
 
 - [ ] 2A settings and shared row policy completed and verified.
-- [~] 2B official counts and widget completed and verified. Open: preview review and the check of the live address after the deploy.
+- [~] 2B official counts and widget completed and verified. The preview was approved on 2027-01-01. Open: the check of the live address after the deploy.
 - [ ] 2C menus and order controls completed and verified.
 - [x] 2D giveaways completed and verified.
 - [ ] 2E Specials completed and verified under its activation gates.
@@ -1575,6 +1576,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] Required history access before treating the counting rules as not posted
+  - Date: 2027-01-01
+  - File(s): `src/jobs/countingOverview.js`, `test/counting-overview.test.js`, `docs/ENVIRONMENT.md`, `docs/FEATURE_ROLLOUT_CHECKLIST.md`, this plan
+  - Change: After an uncertain post, the lookup first requires View Channel and Read Message History in the channel of that attempt. Found in the #274 review. Also recorded: the bot is an Administrator in the official server, the widget preview is approved, and #273 is deployed.
+  - Behavior impact: None in the official server, where Administrator covers both permissions.
+  - Risk and mitigation: Discord can return an empty list without history access, which could have led to a second post. The attempt now stays uncertain and the log names the missing permission.
+  - Verification: The new test fails against the previous source. The full suite result is recorded in #274.
 
 - [x] Fixed two findings from the #274 review and one unstable test
   - Date: 2027-01-01

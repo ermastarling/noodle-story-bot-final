@@ -9,12 +9,14 @@ const ATTEMPT_GRACE_MS = 2 * 60 * 1000;
 const DISCORD_EPOCH = 1420070400000n;
 const ADMINISTRATOR = 1n << 3n;
 // discord.js v13 does not know Pin Messages, which Discord split from Manage Messages in 2025.
-const REQUIRED_PERMISSIONS = [["View Channel", 1n << 10n], ["Send Messages", 1n << 11n], ["Pin Messages", 1n << 51n]];
+const VIEW_CHANNEL = ["View Channel", 1n << 10n];
+const POST_PERMISSIONS = [VIEW_CHANNEL, ["Send Messages", 1n << 11n], ["Pin Messages", 1n << 51n]];
+const LOOKUP_PERMISSIONS = [VIEW_CHANNEL, ["Read Message History", 1n << 16n]];
 
-function findMissingPermissions(channel, client) {
+function findMissingPermissions(channel, client, required) {
   const bits = BigInt(channel?.permissionsFor?.(channel.guild?.me ?? client.user)?.bitfield ?? 0n);
   if (bits & ADMINISTRATOR) return [];
-  return REQUIRED_PERMISSIONS.filter(([, bit]) => (bits & bit) === 0n).map(([name]) => name);
+  return required.filter(([, bit]) => (bits & bit) === 0n).map(([name]) => name);
 }
 
 // Only a refusal by Discord proves that nothing was posted. Timeouts and 5xx errors do not.
@@ -30,6 +32,9 @@ function describeError(error) {
 // Looks at what was posted since the attempt. Returns the overview's ID, null when it is certainly
 // not there, or undefined when that cannot be told.
 async function findPostedOverview(client, row) {
+  // Without these permissions Discord can answer with an empty list, which would look like "not posted".
+  const missing = findMissingPermissions(await client.channels.fetch(row.channel_id), client, LOOKUP_PERMISSIONS);
+  if (missing.length) throw new Error(`missing ${missing.join(", ")} in channel ${row.channel_id}`);
   const after = ((BigInt(row.attempt_started_at) - 60_000n - DISCORD_EPOCH) << 22n).toString();
   const messages = await client.api.channels(row.channel_id).messages.get({ query: { after, limit: 100 } });
   const posted = messages.find((message) => message.author?.id === client.user.id
@@ -79,7 +84,7 @@ export async function deliverCountingOverview({ db, client, settings, env = proc
   try {
     const channel = await client.channels.fetch(channelId);
     if (String(channel?.guildId ?? "") !== settings.officialGuildId) throw new Error("the channel is not in the official server");
-    missing = findMissingPermissions(channel, client);
+    missing = findMissingPermissions(channel, client, POST_PERMISSIONS);
   } catch (error) {
     logger.error(`Counting overview: channel ${channelId} is not usable.`, error);
     return false;
