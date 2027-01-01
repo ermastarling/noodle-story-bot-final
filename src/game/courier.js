@@ -4,6 +4,7 @@ export const COURIER_STAFF_ID = "noodle_courier";
 const courier = loadStaffContent().staff_members[COURIER_STAFF_ID];
 
 export const COURIER_COPY = Object.freeze({
+  served: (count) => (count === 1 ? "Noodle Courier Served a bowl to 1 regular." : `Noodle Courier Served bowls to ${count} regulars.`),
   noMatch: "## No Deliveries Ready\nNo cooked bowls in your inventory match an available order.",
   slotsFull: "## Order Slots Full\nYour Courier can't accept more orders while your active order slots are full. Serve or cancel an accepted order first.",
   unconfirmed: "## Delivery Could Not Be Confirmed\nSome delivery results could not be confirmed. Check the order board and your bowl inventory before trying again."

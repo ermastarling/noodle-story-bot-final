@@ -14846,18 +14846,15 @@ ${lines.join("\n")}`;
         ];
     const embeds = [];
 
-    const serveLines = [];
-    if (isCourier) {
-      serveLines.push(`${summary}${levelLine}${discoveryLine}`, ...serveNotices.values(),
-        ...summarizePrepChefMessages(prepChefMessages, { includeFailureMessages: false }), suffix);
-    } else {
-      serveLines.push(results.join("\n"));
-      if (missingBlock) serveLines.push("", missingBlock);
-      serveLines.push("", `${summary}${levelLine}${discoveryLine}${suffix}`);
-    }
+    const serveLines = isCourier
+      ? [COURIER_COPY.served(servedCount), ...serveNotices.values(),
+        ...summarizePrepChefMessages(prepChefMessages, { includeFailureMessages: false })]
+      : [results.join("\n")];
+    if (missingBlock) serveLines.push("", missingBlock);
+    serveLines.push("", `${summary}${levelLine}${discoveryLine}${suffix}`);
 
     const serveEmbed = buildMenuEmbed({
-      title: isCourier ? "Courier Complete" : `${getIcon("serve")} Orders Served`,
+      title: `${getIcon("serve")} Orders Served`,
       description: serveLines.join("\n").trimEnd(),
       user: interaction.member ?? interaction.user
     });

@@ -132,14 +132,17 @@ Implementation may use only approved copy and approved delivery selections. Ever
   - [x] Approved — description supplied by maintainer
 - Button label: `Courier`
   - [x] Approved — button label
-- **Successful delivery summary (draft)**
+- **Successful delivery summary** (changed by the maintainer on 2027-01-01: the serve banner and layout of a normal serve instead of a `Courier Complete` title)
   ```text
-  ## Courier Complete
+  {Orders Served banner}
+  Noodle Courier Served bowls to {served_count} regulars.
+
   Rewards total: **+{total_coins}c**, **+{total_sxp} SXP**, **+{total_rep} REP**.
   {discovery_unlock_level_up_and_other_reward_notices}
   ```
   - Aggregate the currency rewards from all successful serves. Preserve normal discovery, unlock, level-up, and other reward notices.
-  - Do not show per-order details/counts or a remaining-matches message; the green Courier button indicates that more eligible orders are available.
+  - One serve reads `Noodle Courier Served a bowl to 1 regular.`
+  - Do not show per-order or per-recipe details or a remaining-matches message; the green Courier button indicates that more eligible orders are available.
   - [x] Approved — successful reward summary and reward notices
   - Delivery:
     - [ ] Notice card
@@ -1357,8 +1360,8 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
     - [ ] Daily reminders: `Sends you a DM when your daily reward is ready.`
     - [ ] 24/7 House reminder: `Sends you a DM when your 24/7 House time from voting ends.`
     - [ ] Party shared orders: `Lets members of {party_name} start shared orders.`
-    - [ ] Party shared orders, new version: `Lets members of {party_name} start shared orders and cancel the ones they started.`
-    - [ ] Cancel refused: `Only the party leader or the member who started this order can cancel it.`
+    - [x] Party shared orders, new version (approved 2027-01-01): `Lets members of {party_name} start shared orders and cancel the ones they started.`
+    - [x] Cancel refused (approved 2027-01-01): `Only the party leader or the member who started this order can cancel it.`
     - [ ] Customize page: `Choose your reminders and menu buttons in Settings.` Help page: `Settings button — Choose your reminders and menu buttons.`
     - [ ] Old button: `That setting isn’t available anymore. Open Player Settings again.`
 
@@ -1618,6 +1621,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] A Courier delivery looks like a normal serve
+  - Date: 2027-01-01
+  - File(s): `src/game/courier.js`, `src/commands/noodle.js`, `test/courier.test.js`, this plan
+  - Change: The result shows the Orders Served banner, one line with the number of regulars, and the rewards in the layout of a normal serve. Requested by the maintainer. Also recorded: #276 (Forager's Moon) was merged as `d7d8d30`.
+  - Behavior impact: Display only. Level-up, discovery, badge and Prep Chef lines still appear.
+  - Risk and mitigation: Both results now use the same title and reward code, so they cannot drift apart.
+  - Verification: Tests compare the banner with a serve by hand and check one, two, 50 and 500 orders. The full suite result is recorded in #277.
 
 - [x] A party member can cancel the shared order they started
   - Date: 2027-01-01
