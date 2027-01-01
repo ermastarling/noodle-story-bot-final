@@ -188,12 +188,14 @@ test("Forage and Fishing list what active orders still need, and only what they 
   // An order that ran out can no longer be served, so nothing is gathered for it.
   const late = saved(userId);
   late.inv_ingredients = {};
-  late.orders.accepted = { ord_d: { ...acceptedOrder(forageRecipe.recipe_id), expires_at: Date.now() - 1000 } };
+  late.orders.accepted = { ord_d: { ...acceptedOrder(forageRecipe.recipe_id), expires_at: Date.now() + 50 } };
   save(late, userId);
+  // It runs out after the save, because saving already removes expired orders.
+  await new Promise((resolve) => setTimeout(resolve, 80));
   // Picking an ingredient redraws the menu without first removing expired orders.
   const pick = () => press(noodleCommand, `noodle:pick:forage_item_select:${userId}:0`, userId, [forageItem.item_id]);
   assert.doesNotMatch(text(await pick()), /Shopping List/);
-  late.orders.accepted.ord_e = acceptedOrder(forageRecipe.recipe_id);
+  late.orders.accepted = { ord_e: acceptedOrder(forageRecipe.recipe_id) };
   save(late, userId);
   assert.ok(text(await pick()).includes(`${name} — need **${forageItem.qty}**`));
 });
