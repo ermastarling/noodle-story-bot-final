@@ -78,7 +78,7 @@ import { newPlayerProfile, trackLastKitchen } from "../game/player.js";
 import { newServerState } from "../game/server.js";
 import { isRecipeCookAvailableForCurrentSeasonEvent, resolveEffectiveSeason, resolveSeasonOccurrence } from "../game/seasons.js";
 import { rollMarket, rollPlayerMarketStock, sellPrice, MARKET_ITEM_IDS } from "../game/market.js";
-import { ensureSpecialTrial, hasSkillAccess, recordTrialItems } from "../game/specialTrial.js";
+import { hasSkillAccess, prepareSpecialTrial, recordTrialItems } from "../game/specialTrial.js";
 import { creditSpecialPoints, takeSpecialNotices } from "../game/specialsNotices.js";
 import { specialsSchedule } from "../game/specialsSchedule.js";
 import {
@@ -4061,7 +4061,7 @@ function normalizePlayer(p) {
     p.seasons = { last_seen: null, last_rewarded_from: null, last_rewarded_at: null };
   }
   ensureTakeoutState(p);
-  ensureSpecialTrial(p, getLiveSpecial(specialsSchedule, nowTs()));
+  prepareSpecialTrial(p, getLiveSpecial(specialsSchedule, nowTs()), { now: nowTs(), bundle: content });
   return p;
 }
 

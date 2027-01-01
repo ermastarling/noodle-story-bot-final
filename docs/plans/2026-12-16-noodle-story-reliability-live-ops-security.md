@@ -1663,6 +1663,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Settled leftover skill trials before the next action (#280 review finding)
+  - Date: 2027-01-01
+  - File(s): `src/game/specialTrial.js`, `src/game/specialsNotices.js`, `src/commands/noodle.js`, `test/specials-events.test.js`, this plan
+  - Change: A trial that was still open from an earlier event is converted when the profile is loaded, not when the reply is built. The payout stays on the profile until the result card shows it.
+  - Behavior impact: A player who stays away between two Garden Bloom Festivals keeps the plot they plant on their return. The first catch of a new Dockside Derby is counted for the conversion at its end.
+  - Risk and mitigation: The conversion is saved together with the action, or redone on the next load when nothing was saved, so it is paid once.
+  - Verification: Two new tests, one per event, fail against the previous source. On a clean clone, 973 tests passed and 0 failed, with lint, syntax, action pinning and `review:guard`.
+
 - [~] Built the six remaining Specials (2E-2) and closed finished items
   - Date: 2027-01-01
   - File(s): `content/specials.json`; `src/game/specialTrial.js`, `src/game/specialsNotices.js`, `src/game/specialsSchedule.js` (new); `src/game/` (`specials.js`, `specialsLedger.js`, `garden.js`, `upgrades.js`); `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `src/index.js`, `src/db/schema.sql`, `src/jobs/dbMaintenance.js`, `src/ui/specialsView.js`; `test/specials-events.test.js` (new), `test/specials.test.js`, `test/slash-level-gates.test.js`, this plan
@@ -2007,7 +2015,7 @@ Done on 2027-01-01 for everything built under this plan. Repeat it only for late
 Result for the last release, on a clean clone on 2027-01-01. Earlier results are in the Change Log.
 
 - [x] `npm run lint`: passed.
-- [x] `npm test`, run in three parts: 971 passed, 0 failed.
+- [x] `npm test`, run in three parts: 973 passed, 0 failed.
 - [x] `npm run review:guard`: passed.
 - [x] `npm run check:syntax` and `npm run check:actions-pinned`: passed.
 - [ ] Manual canary for touched critical flows: open until each Special starts.

@@ -367,3 +367,52 @@ test("Dockside Derby: a trial player scores without learning fish recipes or rec
   assert.ok(profile("captain").inv_ingredients.crab > 0);
   assert.match(await run("angler", "fishing"), /Unlocks at shop level/);
 });
+
+test("a trial left open since an earlier event is settled before the first action of the next one", async () => {
+  const [january, march] = specialsSchedule.filter((entry) => entry.special.event_id === "garden_bloom_festival");
+  mock.timers.setTime(january.startsAt);
+  save("returner");
+  await run("returner", "garden");
+  for (let plot = 0; plot < 2; plot += 1) await run("returner", "plant", { strings: { seed: "scallions" } });
+  mock.timers.setTime(january.startsAt + 2 * HOUR);
+  await run("returner", "harvest");
+  const { coins } = profile("returner");
+
+  mock.timers.setTime(march.startsAt);
+  const reply = await run("returner", "plant", { strings: { seed: "scallions" } });
+  assert.match(reply, /Garden Bloom Festival has ended!.+Rewards: 50c/);
+  assert.match(reply, /temporarily unlocks Garden for you/);
+  const planted = profile("returner");
+  assert.equal(planted.garden.plots.filter((plot) => plot?.seed_id).length, 1, "the new plot survives the old trial");
+  assert.deepEqual([planted.garden.seeds.scallions, planted.garden.compost_bags], [4, 4]);
+  assert.equal(planted.coins, coins + 50);
+  assert.equal(planted.special_trial.instance_id, march.instanceId);
+  assert.equal(planted.special_trial_payouts, undefined);
+
+  mock.timers.setTime(march.startsAt + 2 * HOUR);
+  assert.doesNotMatch(await run("returner", "harvest"), /has ended!/);
+  assert.equal(score("returner", march), 1);
+  assert.equal(profile("returner").special_trial.items.scallions, 5, "the harvest belongs to the new trial");
+  assert.equal(profile("returner").coins, coins + 50, "the old trial is paid once");
+});
+
+test("the first catch of a new event is recorded when an older trial was still open", async () => {
+  const [february, april] = specialsSchedule.filter((entry) => entry.special.event_id === "dockside_derby");
+  const fish = (item) => run("drifter", "fishing", { strings: { item }, integers: { quantity: 2 } });
+  mock.timers.setTime(february.startsAt);
+  save("drifter");
+  await fish("crab");
+  const oldCrab = profile("drifter").special_trial.items.crab;
+  assert.ok(oldCrab > 0);
+  const { coins } = profile("drifter");
+
+  mock.timers.setTime(april.startsAt);
+  // Only what is left of the old catch after spoilage is converted.
+  await fish("salmon");
+  const after = profile("drifter");
+  assert.equal(after.special_trial.instance_id, april.instanceId);
+  assert.deepEqual(after.special_trial.items, { salmon: after.inv_ingredients.salmon });
+  assert.equal(after.inv_ingredients.crab, undefined);
+  assert.ok(after.coins >= coins && after.coins <= coins + oldCrab * 100);
+  assert.equal(score("drifter", april), 1);
+});

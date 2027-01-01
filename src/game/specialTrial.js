@@ -24,9 +24,8 @@ export function hasSkillAccess(player, skill, { schedule, now }) {
   return live?.special.trial?.skill === skill && needsTrial(player, live);
 }
 
-// Starts the trial record. Safe to call on every load: it changes nothing once the record exists, and a
-// record from an earlier event stays until it has been settled.
-export function ensureSpecialTrial(player, live) {
+// Starts the trial record. It changes nothing once the record exists.
+function ensureSpecialTrial(player, live) {
   if (!needsTrial(player, live) || player.special_trial) return;
   const { trial } = live.special;
   player.special_trial = {
@@ -72,7 +71,7 @@ function addItems(total, items) {
 // Ends a finished trial: gathered items still in the pantry and everything that was ready to collect
 // become coins, and the trial's garden or kitchen is emptied. A player who reached the permanent unlock
 // keeps it all instead. Returns null while there is nothing to settle.
-export function settleSpecialTrial(player, { now, bundle }) {
+function settleSpecialTrial(player, { now, bundle }) {
   const trial = player.special_trial;
   if (!trial) return null;
   if (PERMANENT_ACCESS[trial.skill](player)) {
@@ -109,4 +108,19 @@ export function settleSpecialTrial(player, { now, bundle }) {
   player.lifetime.coins_earned = (player.lifetime.coins_earned ?? 0) + coins;
   delete player.special_trial;
   return { instanceId: trial.instance_id, eventName: trial.event_name, coins };
+}
+
+// Call on every profile load, before the action: a trial that was left open from an earlier event must be
+// settled first, or it would empty what the player gathers in the current one. The outcome is kept on the
+// profile until `takeTrialPayouts` reads it for the result card.
+export function prepareSpecialTrial(player, live, { now, bundle }) {
+  const settled = settleSpecialTrial(player, { now, bundle });
+  if (settled) player.special_trial_payouts = [...(player.special_trial_payouts ?? []), settled];
+  ensureSpecialTrial(player, live);
+}
+
+export function takeTrialPayouts(player) {
+  const payouts = player.special_trial_payouts ?? [];
+  delete player.special_trial_payouts;
+  return payouts;
 }

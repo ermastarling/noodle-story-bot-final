@@ -7,7 +7,7 @@ import {
   buildSpecialTrialCard,
   formatSpecialRewardSummary
 } from "../ui/specialsView.js";
-import { ensureSpecialTrial, settleSpecialTrial, takeTrialStart } from "./specialTrial.js";
+import { prepareSpecialTrial, takeTrialPayouts, takeTrialStart } from "./specialTrial.js";
 import { getLiveSpecial } from "./specials.js";
 import { awardSpecialPoints, getParticipationReward, settleReward, takeCommunityGoals, takeEndedSpecialResults } from "./specialsLedger.js";
 import { specialsSchedule } from "./specialsSchedule.js";
@@ -24,19 +24,19 @@ export function creditSpecialPoints(db, player, { live, serverId, userId, points
 // trial, a started one and a reached community goal. `changed` tells the caller to save the profile.
 export function takeSpecialNotices(db, player, { serverId, userId, now, bundle }) {
   const live = getLiveSpecial(specialsSchedule, now);
-  const trial = settleSpecialTrial(player, { now, bundle });
+  prepareSpecialTrial(player, live, { now, bundle });
+  const payouts = takeTrialPayouts(player);
   const ended = takeEndedSpecialResults(db, player, { serverId, userId, now });
-  if (trial?.coins) {
-    const result = ended.find((entry) => entry.instanceId === trial.instanceId);
-    if (result) result.rewards.push({ coins: trial.coins });
-    else ended.push({ eventName: trial.eventName, rank: null, rewards: [{ coins: trial.coins }] });
+  for (const { instanceId, eventName, coins } of payouts) {
+    if (!coins) continue;
+    const result = ended.find((entry) => entry.instanceId === instanceId);
+    if (result) result.rewards.push({ coins });
+    else ended.push({ eventName, rank: null, rewards: [{ coins }] });
   }
-  const hadTrial = Boolean(player.special_trial);
-  ensureSpecialTrial(player, live);
   const started = takeTrialStart(player, live);
   const goals = takeCommunityGoals(db, player, { serverId, userId, now });
   return {
-    changed: Boolean(trial || started || ended.length || goals.length || Boolean(player.special_trial) !== hadTrial),
+    changed: Boolean(payouts.length || started || ended.length || goals.length),
     cards: [
       ...ended.map((entry) => buildSpecialEndedCard(entry, bundle)),
       ...(started ? [buildSpecialTrialCard(started)] : []),
