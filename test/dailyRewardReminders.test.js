@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { getDailyRewardReminderCronExpr } from "../src/jobs/dailyRewardReminders.js";
+// Keep the test off the on-disk game database.
+process.env.NOODLE_SKIP_DB = "1";
+
+const { getDailyRewardReminderCronExpr } = await import("../src/jobs/dailyRewardReminders.js");
 
 test("Daily reminder scheduler uses the approved once-daily UTC cron by default", () => {
   assert.equal(getDailyRewardReminderCronExpr({}), "15 0 * * *");

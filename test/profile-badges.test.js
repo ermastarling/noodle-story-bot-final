@@ -10,7 +10,11 @@ import {
 } from "../src/game/profileBadges.js";
 import { buildProfileBadgesV2Message, getProfileBadgePage } from "../src/ui/profileBadgesV2.js";
 import { buildProfileEditV2Message } from "../src/ui/profileFlowV2.js";
-import { renderProfileEmbed } from "../src/commands/noodle.js";
+
+// Keep the test off the on-disk game database.
+process.env.NOODLE_SKIP_DB = "1";
+
+const { renderProfileCard } = await import("../src/commands/noodle.js");
 
 const eligible = {
   badges: Array.from({ length: 10 }, (_, index) => `badge_${index}`),
@@ -150,8 +154,10 @@ test("Profile renders separate badge, achievement, and collection rows capped at
     collections: player.collections.completed
   };
 
-  const embed = renderProfileEmbed(player, "Chef", null, null);
-  const fields = new Map(embed.fields.map((field) => [field.name.replace(/^.*?\s/, ""), field.value]));
+  const card = renderProfileCard(player, null);
+  const fields = new Map(card.map((part) => String(part.content ?? "").match(/^\*\*.*?\s(\w+)\*\*\n([\s\S]*)$/))
+    .filter(Boolean)
+    .map(([, name, value]) => [name, value]));
   const countBadges = (text) => (text.match(/<a?:[^:]+:\d+>/g) ?? []).length;
 
   assert.equal(countBadges(fields.get("Badges")), PROFILE_BADGE_ROW_LIMIT);

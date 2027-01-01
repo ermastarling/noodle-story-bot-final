@@ -11,6 +11,8 @@ export const STARTER_PROFILE = {
 };
 
 export const INGREDIENT_CAPACITY_BASE = 50;
+// Rescue-only recipe: never learned, discovered or gifted, and cookable only while rescue is active.
+export const FALLBACK_RECIPE_ID = "simple_broth";
 export const BOWL_STORAGE_CAPACITY_BASE = 50;
 
 export const TUTORIAL_QUESTS = ["intro_order", "intro_market", "intro_forage", "intro_cook", "intro_serve"];

@@ -1,6 +1,7 @@
 import { theme } from "./theme.js";
 import { getSceneBannerUrl } from "./icons.js";
 import { normalizeRawContainerPayload } from "../util/rawPayload.js";
+import { markPublicResponseResolved } from "../infra/interactionErrorResponse.js";
 import { REST } from "@discordjs/rest";
 
 const MESSAGE_FLAG_EPHEMERAL = 1 << 6;
@@ -131,7 +132,8 @@ function resolveSceneBannerFromHeading(heading = "") {
     shared_order: ["party"],
     create_shared_order: ["party"],
     shared_order_status: ["party"],
-    shared_order_contributions: ["party"]
+    shared_order_contributions: ["party"],
+    upcoming_story_specials: ["event"]
   };
 
   const keywordAliases = {
@@ -187,6 +189,11 @@ function resolveSceneBannerFromHeading(heading = "") {
       candidates.push(...mapped);
     }
   }
+
+  // Special names can contain other scene keywords ("market"), so their own banner is tried first.
+  // Banner keys leave out apostrophes: "Forager’s Moon" is `foragers_moon`.
+  const special = normalizeHeadingSceneKey(heading.replace(/['’]/g, "")).match(/^live_story_special_(.+)$|^(.+)_has_ended$/);
+  if (special) candidates.unshift(`event_${special[1] ?? special[2]}`, "event");
 
   const uniqueCandidates = [...new Set(candidates.filter(Boolean))];
   for (const key of uniqueCandidates) {
@@ -396,20 +403,19 @@ function appendFooterSegment(components = [], segment = "") {
     const content = String(component?.content ?? "").trim();
     if (!content) continue;
     const lines = content.split("\n");
-    for (let lineIdx = lines.length - 1; lineIdx >= 0; lineIdx -= 1) {
-      const line = String(lines[lineIdx] ?? "").trim();
-      if (!line.startsWith("-# ")) continue;
-      lines[lineIdx] = `${line} • ${safeSegment}`;
-      out[idx] = { ...component, content: lines.join("\n") };
-      return out;
-    }
+    // Only small text at the very end is a footer. Further up it is content, such as who contributed to a shared order.
+    const line = lines.at(-1).trim();
+    if (!line.startsWith("-# ")) break;
+    lines[lines.length - 1] = `${line} • ${safeSegment}`;
+    out[idx] = { ...component, content: lines.join("\n") };
+    return out;
   }
 
   out.splice(insertIndex, 0, { type: 10, content: `-# ${safeSegment}` });
   return out;
 }
 
-function hasGreenButtonInComponents(components = []) {
+export function hasGreenButtonInComponents(components = []) {
   const stack = Array.isArray(components) ? [...components] : [];
   while (stack.length > 0) {
     const node = stack.pop();
@@ -437,6 +443,17 @@ function withOwnerFooter(components = [], ownerId = "") {
   const safeOwnerId = String(ownerId ?? "").trim();
   if (!safeOwnerId || hasOwnerFooter(sanitizedComponents)) return sanitizedComponents;
   return appendFooterSegment(sanitizedComponents, `Menu owner: <@${safeOwnerId}>`);
+}
+
+export function stripGreenButtonFooterTip(components = []) {
+  return components.flatMap((node) => {
+    if (Array.isArray(node?.components)) return [{ ...node, components: stripGreenButtonFooterTip(node.components) }];
+    if (Number(node?.type) !== 10) return [node];
+    const content = String(node.content ?? "")
+      .replace(/( • )?tip:\s*tap the green button\(s\) to continue\.?( • )?/i, (_, before, after) => (before && after ? " • " : ""))
+      .split("\n").filter((line) => line.trim() !== "-#").join("\n");
+    return content.trim() ? [{ ...node, content }] : [];
+  });
 }
 
 function withGreenButtonFooterTip(components = []) {
@@ -902,10 +919,12 @@ export async function rawWebhookEditOriginal(interaction, payload) {
   if (!interaction?.client?.api || !applicationId || !token) {
     throw new Error("Raw webhook edit unavailable: missing client api/applicationId/token");
   }
-  return interaction.client.api
+  const result = await interaction.client.api
     .webhooks(applicationId, token)
     .messages("@original")
     .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
+  markPublicResponseResolved(interaction);
+  return result;
 }
 
 export async function replyOrEditInteraction(interaction, payload) {

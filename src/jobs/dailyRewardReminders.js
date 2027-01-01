@@ -1,11 +1,12 @@
 import cron from "node-cron";
 import discordPkg from "discord.js";
-import { openDb, getPlayer, getLatestServerIdForUser, upsertPlayer } from "../db/index.js";
+import { openDb, getLastActiveAt, getPlayer, getLatestServerIdForUser } from "../db/index.js";
 import { dayKeyUTC, nowTs } from "../util/time.js";
 import { hasDailyRewardAvailable } from "../game/daily.js";
 import { hasUnlimitedMarketStock } from "../game/subscriptions.js";
-import { getIcon } from "../ui/icons.js";
+import { getButtonEmoji, getIcon } from "../ui/icons.js";
 import { emitTelemetry, runWithTelemetry } from "../infra/telemetry.js";
+import { mutatePlayerWithLock } from "../infra/playerMutation.js";
 import { buildComponentsV2PayloadWithNoticeCards } from "../ui/componentsV2.js";
 import { sendRawDm } from "../util/rawDm.js";
 
@@ -27,6 +28,8 @@ const ButtonStyle = {
 
 const DEFAULT_CRON = "15 0 * * *";
 const DEFAULT_MAX_INACTIVE_DAYS = 30;
+// Discord refuses these for good until the player changes something: closed DMs, or no shared server.
+export const UNDELIVERABLE_DM_CODES = new Set([50007, 50278]);
 const db = openDb();
 let isRunning = false;
 
@@ -48,6 +51,7 @@ function buildDmReminderComponents({ userId, serverId, channelUrl, optOut }) {
     new ButtonBuilder()
       .setCustomId(`noodle:dm:reminders_toggle:${userId}:${serverId}`)
       .setLabel(optOut ? "Enable reminders" : "Disable reminders")
+      .setEmoji(getButtonEmoji(optOut ? "status_complete" : "cancel"))
       .setStyle(optOut ? ButtonStyle.Success : ButtonStyle.Secondary)
   );
   return [row];
@@ -108,7 +112,7 @@ async function trySendReminderForUser(client, userId, {
   }
 
   const resolvedServerId = preferredServerId || getLatestServerIdForUser(db, userId) || "global";
-  const player = getPlayer(db, resolvedServerId, userId);
+  const player = getPlayer(db, resolvedServerId, userId, { fresh: true });
   if (!player) return { ok: false, reason: "player_missing", serverId: resolvedServerId };
 
   normalizeNotifications(player);
@@ -121,6 +125,10 @@ async function trySendReminderForUser(client, userId, {
   }
   if (player.notifications.last_daily_reminder_day === todayKey && !force) {
     return { ok: false, reason: "already_sent_today", serverId: resolvedServerId };
+  }
+  const undeliverableAt = Number(player.notifications.dm_undeliverable_at) || 0;
+  if (undeliverableAt > 0 && !force && (getLastActiveAt(db, resolvedServerId, userId) ?? 0) <= undeliverableAt) {
+    return { ok: false, reason: "undeliverable_until_active", serverId: resolvedServerId };
   }
 
   const lastGuildId = player.notifications.last_noodle_guild_id ?? resolvedServerId;
@@ -142,10 +150,11 @@ async function trySendReminderForUser(client, userId, {
 
   try {
     await sendRawDm(client, user.id, payload);
-    player.notifications.last_daily_reminder_day = todayKey;
-    upsertPlayer(db, resolvedServerId, userId, player, null, player.schema_version ?? 1);
-    return { ok: true, reason: "sent", serverId: resolvedServerId };
   } catch (error) {
+    if (UNDELIVERABLE_DM_CODES.has(Number(error?.code))) {
+      await markDmUndeliverable(resolvedServerId, userId, error);
+      return { ok: false, reason: "undeliverable", serverId: resolvedServerId };
+    }
     emitTelemetry("hard_failure_dm_send", {
       route: "jobs:daily_reward_reminder",
       userId,
@@ -156,9 +165,51 @@ async function trySendReminderForUser(client, userId, {
     });
     return { ok: false, reason: "send_failed", serverId: resolvedServerId };
   }
+
+  try {
+    // A reminder is not play. If it counted, the inactivity limit could never stop the reminders.
+    await mutatePlayerWithLock(db, { serverId: resolvedServerId, userId, countsAsActivity: false }, (current) => {
+      normalizeNotifications(current);
+      delete current.notifications.dm_undeliverable_at;
+      if (!current.notifications.last_daily_reminder_day || current.notifications.last_daily_reminder_day < todayKey) {
+        current.notifications.last_daily_reminder_day = todayKey;
+      }
+      return { result: null };
+    });
+    return { ok: true, reason: "sent", serverId: resolvedServerId };
+  } catch (error) {
+    emitTelemetry("hard_failure_daily_reminder_persist", {
+      route: "jobs:daily_reward_reminder",
+      userId,
+      guildId: lastGuildId || resolvedServerId,
+      errorCode: error?.code ?? null,
+      errorName: error?.name ?? null,
+      errorMessage: String(error?.message ?? error ?? "unknown_error")
+    });
+    return { ok: false, reason: "sent_state_unconfirmed", serverId: resolvedServerId };
+  }
 }
 
-function normalizeNotifications(player) {
+// The player is skipped until they play again. If this save fails, the next run only tries once more.
+async function markDmUndeliverable(serverId, userId, sendError) {
+  emitTelemetry("dm_undeliverable", {
+    route: "jobs:daily_reward_reminder",
+    userId,
+    guildId: serverId,
+    errorCode: sendError?.code ?? null
+  });
+  try {
+    await mutatePlayerWithLock(db, { serverId, userId, countsAsActivity: false }, (current) => {
+      normalizeNotifications(current);
+      current.notifications.dm_undeliverable_at = nowTs();
+      return { result: null };
+    });
+  } catch (error) {
+    console.error("Failed to record an undeliverable daily reminder:", error?.code ?? error?.message ?? error);
+  }
+}
+
+export function normalizeNotifications(player) {
   if (!player.notifications) {
     player.notifications = {
       pending_pantry_messages: [],
@@ -191,7 +242,15 @@ function normalizeNotifications(player) {
   }
 }
 
-async function sendDailyRewardReminders(client, getKnownServerIds) {
+export function getReminderActivityCutoff(now) {
+  const maxInactiveDays = Number.parseInt(process.env.NOODLE_DAILY_REMINDER_MAX_INACTIVE_DAYS || "", 10);
+  const maxInactive = Number.isFinite(maxInactiveDays) && maxInactiveDays > 0
+    ? maxInactiveDays
+    : DEFAULT_MAX_INACTIVE_DAYS;
+  return now - (maxInactive * 24 * 60 * 60 * 1000);
+}
+
+export async function sendDailyRewardReminders(client, getKnownServerIds) {
   if (!db) return false;
   if (isRunning) return "skipped";
   isRunning = true;
@@ -199,11 +258,7 @@ async function sendDailyRewardReminders(client, getKnownServerIds) {
 
   const now = nowTs();
   const todayKey = dayKeyUTC(now);
-  const maxInactiveDays = Number.parseInt(process.env.NOODLE_DAILY_REMINDER_MAX_INACTIVE_DAYS || "", 10);
-  const maxInactive = Number.isFinite(maxInactiveDays) && maxInactiveDays > 0
-    ? maxInactiveDays
-    : DEFAULT_MAX_INACTIVE_DAYS;
-  const inactiveCutoff = now - (maxInactive * 24 * 60 * 60 * 1000);
+  const inactiveCutoff = getReminderActivityCutoff(now);
 
   try {
     await getKnownServerIds();
@@ -230,7 +285,7 @@ async function sendDailyRewardReminders(client, getKnownServerIds) {
         todayKey,
         force: false
       });
-      if (result.reason === "send_failed") sendFailures += 1;
+      if (result.reason === "send_failed" || result.reason === "sent_state_unconfirmed") sendFailures += 1;
     }
     return sendFailures === 0;
   } finally {

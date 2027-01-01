@@ -1,20 +1,8 @@
 import { buildComponentsV2MenuPayload } from "./componentsV2.js";
+import { sceneButton as button } from "./sceneButton.js";
 
 function text(content) {
   return { type: 10, content: String(content ?? "").trim() || "-" };
-}
-
-function button({ sceneKey, actionKey, userId, token, arg, label, style = 2, disabled = false } = {}) {
-  const customId = arg
-    ? `noodle:v2:${sceneKey}:${actionKey}:${userId}:${token}:${arg}`
-    : `noodle:v2:${sceneKey}:${actionKey}:${userId}:${token}`;
-  return {
-    type: 2,
-    style,
-    label,
-    custom_id: customId,
-    disabled: Boolean(disabled)
-  };
 }
 
 function countComponentsDeep(component) {
@@ -120,6 +108,7 @@ export function buildServePickerV2Message({
           userId: safeUserId,
           token: safeToken,
           label: selectedCount > 0 ? `Serve Selected (${selectedCount})` : "Select Orders First",
+          icon: "serve",
           style: 3,
           disabled: selectedCount <= 0
         }),
@@ -129,10 +118,11 @@ export function buildServePickerV2Message({
           userId: safeUserId,
           token: safeToken,
           label: "Serve All",
+          icon: "serve",
           style: safeCanServeAll ? 3 : 2,
           disabled: !safeCanServeAll
         }),
-        button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", style: 2 })
+        button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", icon: "back", style: 2 })
       ]
     });
     const overflowLineBudget = countComponentsDeep(text("_...and 1 more order(s)._"));
@@ -152,6 +142,7 @@ export function buildServePickerV2Message({
           token: safeToken,
           arg: shortId,
           label: isSelected ? "Selected" : "Select",
+          icon: "status_complete",
           style: isSelected ? 3 : 1,
           disabled: false
         })
@@ -183,6 +174,7 @@ export function buildServePickerV2Message({
         userId: safeUserId,
         token: safeToken,
         label: selectedCount > 0 ? `Serve Selected (${selectedCount})` : "Select Orders First",
+        icon: "serve",
         style: 3,
         disabled: selectedCount <= 0
       }),
@@ -192,10 +184,11 @@ export function buildServePickerV2Message({
         userId: safeUserId,
         token: safeToken,
         label: "Serve All",
+        icon: "serve",
         style: safeCanServeAll ? 3 : 2,
         disabled: !safeCanServeAll
       }),
-      button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", style: 2 })
+      button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", icon: "back", style: 2 })
     ]
   });
 
@@ -216,9 +209,9 @@ export function buildServeResultV2Message({ userId, token, outcomeCode, detailLi
       {
         type: 1,
         components: [
-          button({ sceneKey, actionKey: "ord", userId: safeUserId, token: safeToken, label: "Orders", style: 1 }),
-          button({ sceneKey, actionKey: "cook", userId: safeUserId, token: safeToken, label: "Cook", style: 3 }),
-          button({ sceneKey, actionKey: "again", userId: safeUserId, token: safeToken, label: "Serve More", style: 2 })
+          button({ sceneKey, actionKey: "ord", userId: safeUserId, token: safeToken, label: "Orders", icon: "orders", style: 1 }),
+          button({ sceneKey, actionKey: "cook", userId: safeUserId, token: safeToken, label: "Cook", icon: "cook", style: 3 }),
+          button({ sceneKey, actionKey: "again", userId: safeUserId, token: safeToken, label: "Serve More", icon: "serve", style: 2 })
         ]
       }
     ]

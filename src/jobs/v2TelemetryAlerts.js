@@ -1,4 +1,5 @@
 import path from "path";
+import { formatUptime } from "../infra/healthSnapshot.js";
 import { runWithTelemetry } from "../infra/telemetry.js";
 import {
   buildGoNoGoRecommendation,
@@ -67,12 +68,22 @@ export function buildReportText({
   issueCheck = null,
   thresholds = {},
   telemetryMode = "all",
-  sampleRate = 1
+  sampleRate = 1,
+  health = null
 } = {}) {
   const metricSummary = summary && typeof summary === "object" ? summary : {};
   const lines = [
     `Window: last ${code(`${windowHours}h`)}`,
     "Scope: sampled bot interactions, instrumented scheduled-job runs, and V2 diagnostics. This is measured activity, not continuous uptime or Discord availability.",
+    ...(health
+      ? [
+          "",
+          "Right now (a single snapshot):",
+          `- Process running for ${code(formatUptime(health.uptimeSeconds))}, using ${code(`${health.rssMb} MB`)} (heap ${code(`${health.heapMb} MB`)})`,
+          `- Database: ${health.databaseMs == null ? "not responding" : `answered in ${code(formatMs(health.databaseMs))}`}`,
+          `- Discord gateway: ${health.gatewayReady ? "ready" : "not ready"}, ping ${code(formatMs(health.gatewayPingMs))}`
+        ]
+      : []),
     "",
     "What was observed:",
     `- Log records in this window: ${code(safe(metricSummary.recordsInWindow, "0"))}`,
@@ -175,7 +186,7 @@ export function buildReportText({
   return `${head}${tail}`.slice(0, REPORT_TEXT_BUDGET);
 }
 
-export function startV2TelemetryAlertScheduler({ sendAlert, env = process.env, logger = console } = {}) {
+export function startV2TelemetryAlertScheduler({ sendAlert, getHealth = () => null, env = process.env, logger = console } = {}) {
   if (typeof sendAlert !== "function") {
     throw new Error("startV2TelemetryAlertScheduler requires sendAlert callback");
   }
@@ -274,7 +285,8 @@ export function startV2TelemetryAlertScheduler({ sendAlert, env = process.env, l
         issueCheck,
         thresholds,
         telemetryMode,
-        sampleRate
+        sampleRate,
+        health: getHealth()
       });
 
       // Avoid replay-style startup chatter when there is no actionable telemetry issue.

@@ -1214,6 +1214,20 @@
         {"item_id": "topping_brisket", "qty": 1}
       ]
     },
+    "starfall_grove_noodles": {
+      "recipe_id": "starfall_grove_noodles",
+      "name": "Starfall Grove Noodles",
+      "tier": "rare",
+      "season": null,
+      "event_reward_only": true,
+      "ingredients": [
+        {"item_id": "broth_ginger", "qty": 1},
+        {"item_id": "noodles_fine", "qty": 1},
+        {"item_id": "forest_mushrooms", "qty": 1},
+        {"item_id": "topping_roasted_pork", "qty": 1},
+        {"item_id": "star_anise", "qty": 1}
+      ]
+    },
     "clear_shio_bowl": {
       "recipe_id": "clear_shio_bowl",
       "name": "Clear Shio Bowl",
