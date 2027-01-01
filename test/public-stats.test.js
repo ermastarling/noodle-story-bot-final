@@ -77,11 +77,14 @@ test("The bot serves its counts after startup without renaming a channel", async
       import discord from "discord.js";
       import http from "node:http";
       import net from "node:net";
-      const guild = { id: "${guildId}", name: "Official", memberCount: 5, approximateMemberCount: 42 };
       discord.Client.prototype.login = async function() {
         this.user = { id: "1", tag: "bot#0001" };
-        this.guilds.cache.set(guild.id, guild);
-        this.guilds.fetch = async () => guild;
+        // The bot already knows the server, with an older member count. Only a real request returns 42.
+        const known = { id: "${guildId}", name: "Official", channels: [], roles: [], members: [] };
+        this.guilds.cache.set(known.id, new discord.Guild(this, { ...known, member_count: 5 }));
+        Object.defineProperty(this, "api", { value: {
+          guilds: () => ({ get: async () => ({ id: known.id, name: known.name, approximate_member_count: 42 }) })
+        } });
         setImmediate(() => this.emit("ready", this));
         return "mock";
       };

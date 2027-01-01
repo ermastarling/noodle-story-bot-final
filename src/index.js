@@ -2218,7 +2218,7 @@ console.log(`[startup] Node.js ${process.version}`);
 
   // Also refreshes the public snapshot, but only from a fresh Discord answer and a real shop count.
   async function readOfficialCounts(precomputedCounts = null) {
-    const freshGuild = await client.guilds.fetch(officialGuildId, { force: true }).catch(() => null);
+    const freshGuild = await client.guilds.fetch({ guild: officialGuildId, force: true }).catch(() => null);
     const officialGuild = freshGuild || client.guilds.cache.get(officialGuildId);
     if (!officialGuild) return null;
     const counts = precomputedCounts && typeof precomputedCounts === "object"
