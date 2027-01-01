@@ -1322,14 +1322,14 @@ Exit: `npm run review:all` passes on the committed branch.
 Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke checks, and rendered-copy review; 2F is consolidated into 1E, and 2E cannot start until its activation table is approved.
 
 - [ ] 2A settings and shared row policy completed and verified.
-- [ ] 2B official counts and widget completed and verified.
+- [~] 2B official counts and widget completed and verified. Open: preview review and the check of the live address after the deploy.
 - [ ] 2C menus and order controls completed and verified.
-- [ ] 2D giveaways completed and verified.
+- [x] 2D giveaways completed and verified.
 - [ ] 2E Specials completed and verified under its activation gates.
-- [~] 2G runtime health and counting completed and verified. Done: false job failures. Open: health snapshot, remaining failure causes, counting overview.
+- [x] 2G runtime health and counting completed and verified.
 - [ ] 2H Courier completed and verified.
 - [x] 2I Clear Menu completed and verified.
-- [ ] 2J native social containers completed and verified.
+- [x] 2J native social containers completed and verified.
 - [ ] Focused tests, routing/fallback checks and rendered-copy review recorded for each active slice; 2F is covered by 1E.
 
 #### 2A Player Settings
@@ -1519,10 +1519,10 @@ Exit: every item belonging to the release is covered and passing, with exact com
 - [ ] Shared-order contributor/ingredient/quantity rendering, refresh parity, Fishing-locked viewer display, unchanged permissions and Discord payload limits.
 - [ ] Noodle Courier hire/level gating, placement, acceptance/capacity parity including full and reopened slots, matched/unmatched inventory, serve-reward and response parity, discoveries/unlocks, level-ups, quest credit, retry/idempotency, whole-action rollback, and green-button matching-state tests; normal Serve green-state tests for ready/not-ready cooking states.
 - [ ] Event overlay/season preservation, eligible-config parity and provenance, approved leaderboard tie cases, permanent-unlock upgrade guards including stale interactions, Fishing trial recipe lock and reward substitution, Starfall Grove exclusive grant and normal-discovery exclusions, partial-capacity claims/retries, banners, indicators, and end conversion tests.
-- [ ] Daily order menu clearing, and unchanged social card payloads after the container change.
-- [ ] Giveaway thread reuse, reminder once, and ephemeral VALOR command initial-defer/response tests.
-- [ ] Counting marker/dedupe/pin/permission/restart, channel-change, canary isolation and subsequent-deployment tests.
-- [ ] Health snapshot, widget, CORS, migration rerun tests.
+- [x] Daily order menu clearing, and unchanged social card payloads after the container change.
+- [x] Giveaway thread reuse, reminder once, and ephemeral VALOR command initial-defer/response tests.
+- [x] Counting marker/dedupe/pin/permission/restart, channel-change, canary isolation and subsequent-deployment tests.
+- [x] Health snapshot, widget, CORS, migration rerun tests.
 - [ ] Dependency alert/PR recheck.
 
 ### Phase 5 - Release Readiness (repeat for each release)
@@ -1575,6 +1575,46 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] Built social and profile cards as containers directly (2J)
+  - Date: 2027-01-01
+  - File(s): `src/commands/noodleSocial.js`, `src/commands/noodle.js`, `src/ui/profileFlowV2.js`, `test/shared-order-solo-leader.test.js`, `test/live-regressions-08-03.test.js`, `test/profile-badges.test.js`, `test/profile-flow-v2.test.js`, `test/profile-persistent-notice-v2-merge.test.js`, this plan
+  - Change: `buildSocialCard` returns container text and replaces the embed-shaped builder and its converter. The shared-order view and its refresh share one card, and so do both stats views. The profile builder passes its values by name, so nothing recognises the profile by field names any more. The separate social profile page is removed; its route, reachable only from very old messages, opens the normal profile page.
+  - Behavior impact: None on current pages, with one correction: a display name containing `•` no longer leaves part of itself at the bottom of a card.
+  - Risk and mitigation: A replayed session of 105 actions was compared before and after, with V2 menus on and off: all 107 messages were identical and all 36 card locations were reached. The old profile route still waits out a brief lock. `noodle.js` keeps its own embed conversion for other cards, as scoped.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 131 test files passed (902/902), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Added the public counts route and website widget, and corrected the member count (2B)
+  - Date: 2027-01-01
+  - File(s): `src/infra/publicStats.js` (new), `src/index.js`, `docs/widget/noodle-stats-widget.html` (new), `docs/widget/preview.html` (new), `test/public-stats.test.js` (new), `docs/ENVIRONMENT.md`, `README.md`, this plan
+  - Change: `GET /public/noodle-stats` on the existing webhook port returns server, shop and member counts with `updated_at`. It reads a stored snapshot, taken at startup and at each counter refresh. Member counts use `approximateMemberCount`. `NOODLE_PUBLIC_STATS_ENABLED=0` removes the route.
+  - Behavior impact: The official member counter shows Discord's current figure. Nothing changes on the website until the widget is pasted there.
+  - Risk and mitigation: Requests never reach the database or Discord. A failed Discord or database read keeps the previous snapshot and its time, so the widget reports old data instead of a wrong number. Open: the maintainer's review of the preview, and a request to the live address after the deploy.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 131 test files passed (902/902), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Announced VALOR winners in a thread and added the Sunday reminder (2D)
+  - Date: 2027-01-01
+  - File(s): `src/jobs/weeklyGiveaways.js`, `src/jobs/scheduledDelivery.js`, `src/game/giveaways.js`, `src/commands/noodle.js`, `test/giveaways.test.js`, `test/noodle-dev-admin.test.js`, `docs/ENVIRONMENT.md`, `docs/FEATURE_ROLLOUT_ENVIRONMENT.md`, `docs/FEATURE_ROLLOUT_CHECKLIST.md`, `README.md`, this plan
+  - Change: VALOR winner and fulfillment messages go to the thread on the giveaway post. One reminder per week is posted on Sunday from 18:00 UTC. Coin and VALOR prizes are drawn between the lowest and highest amount of the pool, in steps of 1,000 and 5. `giveaway_valor_fulfilled` always answers privately.
+  - Behavior impact: The approved winner sentence is followed by the existing line that names who sends the VALOR within 48 hours, because that mention is how they learn about it. The thread is named `Giveaway: {prize}`. Other prizes are still confirmed in the channel. Average prize values are unchanged.
+  - Risk and mitigation: Opening the thread can be repeated safely, so it happens before the message is claimed; an uncertain message is never repeated. Without thread permissions the announcement waits and is tried every five minutes. If the giveaway post was deleted, the channel is used. Both parts have their own switch. A reminder missed on Sunday is not sent later.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 131 test files passed (902/902), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Posted the counting rules once, added bot health, and acknowledged staff buttons first (2G, part 2)
+  - Date: 2027-01-01
+  - File(s): `src/jobs/countingOverview.js` (new), `src/infra/healthSnapshot.js` (new), `src/jobs/v2TelemetryAlerts.js`, `src/ui/countingNotices.js`, `src/db/schema.sql`, `src/index.js`, `src/commands/noodle.js`, `test/counting-overview.test.js` (new), `test/health-snapshot.test.js` (new), `test/discord-js-components.test.js` (new), `docs/ENVIRONMENT.md`, `docs/FEATURE_ROLLOUT_CHECKLIST.md`, `README.md`, this plan
+  - Change: The approved counting overview is posted and pinned once per environment. The telemetry report and `/noodle-dev status` show uptime, database and gateway state. Staff buttons are acknowledged on arrival like all other menu buttons.
+  - Behavior impact: Staff menus no longer show "interaction failed" when the database is briefly busy.
+  - Risk and mitigation: The `pin_confirmed` state of Contract 3 is folded into `complete` with `pinned_at`. An uncertain post is looked up in the channel and never repeated blindly. The bot needs the separate Pin Messages permission. Failure tracing: the `INVALID_TYPE` errors are covered by the existing fallbacks, now tested with real discord.js objects; the giveaway preview stopped on purpose after an uncertain post; the single work-ping failure could not be reproduced.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 131 test files passed (902/902), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
+
+- [x] Stopped daily reminders after 30 days without playing
+  - Date: 2027-01-01
+  - File(s): `src/jobs/dailyRewardReminders.js`, `test/daily-reminder-undeliverable.test.js`, this plan
+  - Change: Sending a reminder no longer updates the player's last active time.
+  - Behavior impact: Reminders stop 30 days after the last play, and the existing inactivity rules, including ingredient spoilage (at most 24 hours per return) and the welcome-back message, also apply to reminded players.
+  - Risk and mitigation: Players who are inactive now had that time moved by past reminders, so their reminders stop about 30 days after the deploy. This answers the open question in the entry on false job failures.
+  - Verification: The new tests fail against the previous source. On a clean checkout of the branch, 131 test files passed (902/902), with lint, syntax, action pinning and `review:guard`. The workspace database checksum was unchanged.
 
 - [x] Added Clear Menu to the daily order board menu (2I)
   - Date: 2027-01-01
