@@ -1,5 +1,5 @@
 import { buildComponentsV2MenuPayload } from "./componentsV2.js";
-import { normalizeComponentEmoji } from "./icons.js";
+import { getButtonEmoji, normalizeComponentEmoji } from "./icons.js";
 
 function asText(content) {
   return { type: 10, content: String(content ?? "").trim() || "-" };
@@ -117,6 +117,7 @@ export function buildOrdersBoardV2Message({
               components: [asText(line)],
               accessory: actionButton({
                 label: "Serve Ready",
+                emoji: getButtonEmoji("serve"),
                 actionKey: "sv",
                 userId: safeUserId,
                 token: safeToken,

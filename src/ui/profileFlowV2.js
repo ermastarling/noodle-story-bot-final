@@ -187,6 +187,12 @@ function buildProfileEditActionRows({ userId, specializationsAvailable = false, 
       type: 1,
       components: [
         button({
+          label: "Settings",
+          customId: `noodle:nav:settings:${safeUserId}`,
+          style: BUTTON_STYLE_SECONDARY,
+          emoji: buttonEmoji.settings
+        }),
+        button({
           label: "Back",
           customId: `noodle:nav:profile:${safeUserId}`,
           style: BUTTON_STYLE_SECONDARY,
@@ -228,6 +234,7 @@ export function buildProfileEditV2Message({
       "- Change your shop name and tagline.",
       "- Change your shop specialization.",
       "- Choose the badges shown on your profile.",
+      "- Choose your reminders and menu buttons in Settings.",
       "- Check out the Store for premium specializations, coin packs, and subscription perks."
     ].join("\n"))
   ];
@@ -394,12 +401,14 @@ export function buildSpecializationConfirmV2Message({
         button({
           label: "Confirm",
           customId: `noodle:profile:specialize_confirm:${userId}:${specId}`,
-          style: BUTTON_STYLE_SUCCESS
+          style: BUTTON_STYLE_SUCCESS,
+          emoji: buttonEmoji.confirm
         }),
         button({
           label: "Cancel",
           customId: `noodle:profile:specialize_cancel:${userId}`,
-          style: BUTTON_STYLE_SECONDARY
+          style: BUTTON_STYLE_SECONDARY,
+          emoji: buttonEmoji.cancel
         })
       ]
     });

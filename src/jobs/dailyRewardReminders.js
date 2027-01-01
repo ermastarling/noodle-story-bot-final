@@ -4,7 +4,7 @@ import { openDb, getLastActiveAt, getPlayer, getLatestServerIdForUser } from "..
 import { dayKeyUTC, nowTs } from "../util/time.js";
 import { hasDailyRewardAvailable } from "../game/daily.js";
 import { hasUnlimitedMarketStock } from "../game/subscriptions.js";
-import { getIcon } from "../ui/icons.js";
+import { getButtonEmoji, getIcon } from "../ui/icons.js";
 import { emitTelemetry, runWithTelemetry } from "../infra/telemetry.js";
 import { mutatePlayerWithLock } from "../infra/playerMutation.js";
 import { buildComponentsV2PayloadWithNoticeCards } from "../ui/componentsV2.js";
@@ -29,7 +29,7 @@ const ButtonStyle = {
 const DEFAULT_CRON = "15 0 * * *";
 const DEFAULT_MAX_INACTIVE_DAYS = 30;
 // Discord refuses these for good until the player changes something: closed DMs, or no shared server.
-const UNDELIVERABLE_DM_CODES = new Set([50007, 50278]);
+export const UNDELIVERABLE_DM_CODES = new Set([50007, 50278]);
 const db = openDb();
 let isRunning = false;
 
@@ -51,6 +51,7 @@ function buildDmReminderComponents({ userId, serverId, channelUrl, optOut }) {
     new ButtonBuilder()
       .setCustomId(`noodle:dm:reminders_toggle:${userId}:${serverId}`)
       .setLabel(optOut ? "Enable reminders" : "Disable reminders")
+      .setEmoji(getButtonEmoji(optOut ? "status_complete" : "cancel"))
       .setStyle(optOut ? ButtonStyle.Success : ButtonStyle.Secondary)
   );
   return [row];
@@ -208,7 +209,7 @@ async function markDmUndeliverable(serverId, userId, sendError) {
   }
 }
 
-function normalizeNotifications(player) {
+export function normalizeNotifications(player) {
   if (!player.notifications) {
     player.notifications = {
       pending_pantry_messages: [],
@@ -241,6 +242,14 @@ function normalizeNotifications(player) {
   }
 }
 
+export function getReminderActivityCutoff(now) {
+  const maxInactiveDays = Number.parseInt(process.env.NOODLE_DAILY_REMINDER_MAX_INACTIVE_DAYS || "", 10);
+  const maxInactive = Number.isFinite(maxInactiveDays) && maxInactiveDays > 0
+    ? maxInactiveDays
+    : DEFAULT_MAX_INACTIVE_DAYS;
+  return now - (maxInactive * 24 * 60 * 60 * 1000);
+}
+
 export async function sendDailyRewardReminders(client, getKnownServerIds) {
   if (!db) return false;
   if (isRunning) return "skipped";
@@ -249,11 +258,7 @@ export async function sendDailyRewardReminders(client, getKnownServerIds) {
 
   const now = nowTs();
   const todayKey = dayKeyUTC(now);
-  const maxInactiveDays = Number.parseInt(process.env.NOODLE_DAILY_REMINDER_MAX_INACTIVE_DAYS || "", 10);
-  const maxInactive = Number.isFinite(maxInactiveDays) && maxInactiveDays > 0
-    ? maxInactiveDays
-    : DEFAULT_MAX_INACTIVE_DAYS;
-  const inactiveCutoff = now - (maxInactive * 24 * 60 * 60 * 1000);
+  const inactiveCutoff = getReminderActivityCutoff(now);
 
   try {
     await getKnownServerIds();

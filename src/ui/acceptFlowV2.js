@@ -1,22 +1,8 @@
 import { buildComponentsV2MenuPayload } from "./componentsV2.js";
-import { getButtonEmoji, normalizeComponentEmoji } from "./icons.js";
+import { sceneButton as button } from "./sceneButton.js";
 
 function text(content) {
   return { type: 10, content: String(content ?? "").trim() || "-" };
-}
-
-function button({ sceneKey, actionKey, userId, token, arg, label, style = 2, disabled = false, emoji = null } = {}) {
-  const customId = arg
-    ? `noodle:v2:${sceneKey}:${actionKey}:${userId}:${token}:${arg}`
-    : `noodle:v2:${sceneKey}:${actionKey}:${userId}:${token}`;
-  return {
-    type: 2,
-    style,
-    label,
-    custom_id: customId,
-    disabled: Boolean(disabled),
-    ...(emoji ? { emoji } : {})
-  };
 }
 
 function countComponentsDeep(component) {
@@ -108,18 +94,19 @@ export function buildAcceptPickerV2Message({
         userId: safeUserId,
         token: safeToken,
         label: selectedCount > 0 ? `Accept Selected (${selectedCount})` : "Select Orders First",
+        icon: "orders",
         style: selectedCount > 0 ? 3 : 1,
         disabled: selectedCount <= 0
       }),
-      button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", style: hasAcceptedOrders ? 3 : 2 }),
-      button({ sceneKey, actionKey: "cnl", userId: safeUserId, token: safeToken, label: "Cancel", style: 2 })
+      button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", icon: "back", style: hasAcceptedOrders ? 3 : 2 }),
+      button({ sceneKey, actionKey: "cnl", userId: safeUserId, token: safeToken, label: "Cancel", icon: "cancel", style: 2 })
     ]
   };
   const paginationRowTemplate = {
     type: 1,
     components: [
-      button({ sceneKey, actionKey: "pg", userId: safeUserId, token: safeToken, arg: "prev", label: "Prev", style: 2, emoji: normalizeComponentEmoji(getButtonEmoji("back")) }),
-      button({ sceneKey, actionKey: "pg", userId: safeUserId, token: safeToken, arg: "next", label: "Next", style: 2, emoji: normalizeComponentEmoji(getButtonEmoji("next")) })
+      button({ sceneKey, actionKey: "pg", userId: safeUserId, token: safeToken, arg: "prev", label: "Prev", icon: "back", style: 2 }),
+      button({ sceneKey, actionKey: "pg", userId: safeUserId, token: safeToken, arg: "next", label: "Next", icon: "next", style: 2 })
     ]
   };
   const overflowLineTemplate = text("_...and 1 more order(s)._");
@@ -146,6 +133,7 @@ export function buildAcceptPickerV2Message({
           token: safeToken,
           arg: shortId,
           label: directAccept ? "Accept" : (isSelected ? "Selected" : "Select"),
+          icon: directAccept ? "orders" : "status_complete",
           style: directAccept ? 3 : (isSelected ? 3 : 1),
           disabled: !directAccept && !isSelected && selectionCapReached
         })
@@ -189,9 +177,9 @@ export function buildAcceptConfirmV2Message({ userId, token, selectedLine, selec
       {
         type: 1,
         components: [
-          button({ sceneKey, actionKey: "cfm", userId: safeUserId, token: safeToken, arg: safeShort, label: "Confirm", style: 3 }),
-          button({ sceneKey, actionKey: "cnl", userId: safeUserId, token: safeToken, label: "Cancel", style: 2 }),
-          button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", style: 2 })
+          button({ sceneKey, actionKey: "cfm", userId: safeUserId, token: safeToken, arg: safeShort, label: "Confirm", icon: "status_complete", style: 3 }),
+          button({ sceneKey, actionKey: "cnl", userId: safeUserId, token: safeToken, label: "Cancel", icon: "cancel", style: 2 }),
+          button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", icon: "back", style: 2 })
         ]
       }
     ]
@@ -212,8 +200,8 @@ export function buildAcceptResultV2Message({ userId, token, outcomeCode, detailL
       {
         type: 1,
         components: [
-          button({ sceneKey, actionKey: "ord", userId: safeUserId, token: safeToken, label: "Orders", style: 1 }),
-          button({ sceneKey, actionKey: "ck", userId: safeUserId, token: safeToken, label: "Cook", style: 3 })
+          button({ sceneKey, actionKey: "ord", userId: safeUserId, token: safeToken, label: "Orders", icon: "orders", style: 1 }),
+          button({ sceneKey, actionKey: "ck", userId: safeUserId, token: safeToken, label: "Cook", icon: "cook", style: 3 })
         ]
       }
     ]

@@ -86,6 +86,8 @@ test("runtime schema migration adds giveaway delivery fields idempotently", () =
       created_at INTEGER NOT NULL
     )
   `);
+  db.exec("CREATE TABLE guild_parties (party_id TEXT PRIMARY KEY)");
+  db.exec("INSERT INTO guild_parties (party_id) VALUES ('existing')");
   db.exec("CREATE TABLE scheduled_game_updates (schedule_id TEXT PRIMARY KEY)");
   db.exec("CREATE TABLE update_gift_campaigns (update_id TEXT PRIMARY KEY, production_delivered_at INTEGER)");
   db.exec("CREATE TABLE scheduled_message_delivery (job_id TEXT PRIMARY KEY)");
@@ -93,6 +95,8 @@ test("runtime schema migration adds giveaway delivery fields idempotently", () =
   ensureRuntimeSchemaColumns(db);
   ensureRuntimeSchemaColumns(db);
   const columns = db.prepare("PRAGMA table_info(weekly_giveaways)").all();
+  // Parties created before the setting existed stay leader-only.
+  assert.equal(db.prepare("SELECT members_can_start_orders FROM guild_parties").pluck().get(), 0);
   assert.equal(columns.some((column) => column.name === "confirmation_status"), true);
   assert.equal(columns.some((column) => column.name === "confirmation_started_at"), true);
   assert.equal(columns.some((column) => column.name === "valor_confirmation_status"), true);

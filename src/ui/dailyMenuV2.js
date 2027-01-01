@@ -1,6 +1,6 @@
 import { theme } from "./theme.js";
 import { buildComponentsV2MenuPayload } from "./componentsV2.js";
-import { getButtonEmoji } from "./icons.js";
+import { buttonEmoji } from "./sceneButton.js";
 
 export function buildDailyMenuV2Message({
   userId,
@@ -28,7 +28,6 @@ export function buildDailyMenuV2Message({
     String(nextChangeAt ?? "").trim(),
     `**Current menu**\n${menuText}`
   ].filter(Boolean);
-  const clearEmoji = getButtonEmoji("cancel");
   const menuButtons = [
     ...(showSaveButton
       ? [
@@ -36,12 +35,14 @@ export function buildDailyMenuV2Message({
             type: 2,
             style: 3,
             label: "Save Menu",
+            ...buttonEmoji("status_complete"),
             custom_id: `noodle:pick:daily_menu_confirm:${safeUserId}`
           },
           {
             type: 2,
             style: 2,
             label: "Cancel Draft",
+            ...buttonEmoji("cancel"),
             custom_id: `noodle:pick:daily_menu_cancel:${safeUserId}`
           }
         ]
@@ -51,7 +52,7 @@ export function buildDailyMenuV2Message({
           type: 2,
           style: 2,
           label: "Clear Menu",
-          ...(clearEmoji ? { emoji: typeof clearEmoji === "string" ? { name: clearEmoji } : clearEmoji } : {}),
+          ...buttonEmoji("cancel"),
           custom_id: `noodle:pick:daily_menu_clear:${safeUserId}`
         }]
       : [])
@@ -69,6 +70,7 @@ export function buildDailyMenuV2Message({
         type: 2,
         style: 2,
         label: "Back",
+        ...buttonEmoji("back"),
         custom_id: `noodle:nav:orders:${safeUserId}`
       }]
     }

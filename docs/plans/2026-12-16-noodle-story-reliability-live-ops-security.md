@@ -1322,8 +1322,8 @@ Exit: `npm run review:all` passes on the committed branch.
 
 Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke checks, and rendered-copy review; 2F is consolidated into 1E, and 2E cannot start until its activation table is approved.
 
-- [ ] 2A settings and shared row policy completed and verified.
-- [~] 2B official counts and widget completed and verified. The preview was approved on 2027-01-01. Open: the check of the live address after the deploy.
+- [~] 2A settings and shared row policy completed and verified. Open: approval of the new settings wording (2A).
+- [x] 2B official counts and widget completed and verified. Live on 2027-01-01: the public address returns current counts and the widget works on the website.
 - [ ] 2C menus and order controls completed and verified.
 - [x] 2D giveaways completed and verified.
 - [ ] 2E Specials completed and verified under its activation gates.
@@ -1344,6 +1344,21 @@ Exit: each active 2A–2H slice passes targeted tests, routing/fallback smoke ch
 - `noodle.js`, `noodleSocial.js`, `noodleStaff.js`, `noodleUpgrades.js`, `noodleQuests.js` and `noodleDecor.js` normalize payloads separately; call the same filter from each.
 - Do the §4 emoji audit in the same sweep.
 - Verify full and essential-only payloads on Components V2. Complete decision 3's safety check before removing any V1 code.
+- Implemented 2027-01-01 on `feature/release-d`:
+  - A button is additional only when its custom ID is on the list in `src/ui/menuPreference.js` and it carries the name of the menu it opens. The same link labelled Back, Cancel or Counter stays. Menus without a slash command stay too: News, About, Customize, Collections, Badges, Store. So do the tutorial and recovery mode.
+  - The filter runs in `commit`/`componentCommit` of `noodle.js` and in the payload normalizer of `noodleSocial.js`. The staff, upgrades and quest commands have no additional buttons; their only navigation is Back.
+  - A player sees the party setting only while leading a party. Members with permission can start an order; cancelling, refreshing and completing it stay with the leader.
+  - The House reminder runs every five minutes, handles each expiry once, ignores expiries older than six hours and uses the same inactivity limit as the daily reminder.
+  - V1 code is not removed, so decision 3's safety check is not needed yet.
+  - Icons: `Claim Gift` (daily_reward), `Serve Ready` (serve), the tutorial's next step (next) and `Settings` (customize) were not in the §4 table. Documented no-icon buttons: support and vote links, Open Channel, Buy Needed, the three quest tabs and the shared-order quantities.
+  - Wording to approve:
+    - [ ] Button `Settings`, title `Player Settings`, buttons `Turn On` and `Turn Off`, states `On` and `Off`
+    - [ ] Hide additional buttons: `Hides shortcuts to other menus. Buttons a menu needs always stay.`
+    - [ ] Daily reminders: `Sends you a DM when your daily reward is ready.`
+    - [ ] 24/7 House reminder: `Sends you a DM when your 24/7 House time from voting ends.`
+    - [ ] Party shared orders: `Lets members of {party_name} start shared orders.`
+    - [ ] Customize page: `Choose your reminders and menu buttons in Settings.` Help page: `Settings button — Choose your reminders and menu buttons.`
+    - [ ] Old button: `That setting isn’t available anymore. Open Player Settings again.`
 
 #### 2B Official counts/widget
 
@@ -1576,6 +1591,22 @@ Scope index only; completion status is tracked in the implementation phases and 
 ## 11. Change Log
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
+
+- [x] Added Player Settings, the 24/7 House reminder and the approved button icons (2A)
+  - Date: 2027-01-01
+  - File(s): `src/game/playerSettings.js`, `src/ui/settingsV2.js`, `src/ui/menuPreference.js`, `src/infra/menuPreference.js`, `src/ui/sceneButton.js`, `src/jobs/houseVoteReminders.js`, `src/jobs/dailyRewardReminders.js`, `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `src/game/social.js`, `src/db/schema.sql`, `src/db/migrations.js`, `src/index.js`, `src/ui/*V2.js`, `test/player-settings.test.js`, `test/house-vote-reminders.test.js`, `test/db-migrations.test.js`, `docs/ENVIRONMENT.md`, this plan
+  - Change: Customize has a Settings page for additional buttons, both reminders and, for party leaders, shared orders started by members. Every button of the §4 audit has its icon. The accept, cook, serve and cancel screens share one button builder.
+  - Behavior impact: All defaults keep today's behavior, except that players with vote-based House time now get one DM when it ends.
+  - Risk and mitigation: One new column, `guild_parties.members_can_start_orders`, default off. Permission is checked again inside the saving transaction. If hiding would leave no usable button, the menu is sent unchanged.
+  - Verification: The new tests open 28 menus with the setting off and on and compare every button. The full suite result is recorded in the release D pull request.
+
+- [x] Deployed release C
+  - Date: 2027-01-01
+  - File(s): this plan
+  - Change: #274 was merged as `71cf3dc` and deployed. The maintainer confirmed the counting rules were posted and pinned, and the website widget works. Checked from outside: the public stats address returns counts, and the Discord, Stripe and vote addresses answer and refuse unsigned requests.
+  - Behavior impact: None beyond release C.
+  - Risk and mitigation: The winner thread and the Sunday reminder are still unconfirmed until they next occur.
+  - Verification: See Change.
 
 - [x] Fixed four more findings from the #274 review
   - Date: 2027-01-01

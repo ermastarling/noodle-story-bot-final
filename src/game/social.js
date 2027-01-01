@@ -291,6 +291,21 @@ export function inviteUserToParty(db, serverId, partyId, inviteTargetId) {
   return { partyId, partyName: party.party_name };
 }
 
+export function canStartSharedOrder(party, userId) {
+  if (!party) return false;
+  return party.leader_user_id === userId || Number(party.members_can_start_orders) === 1;
+}
+
+// The leader and the party are checked in the same statement that saves, so an old menu cannot change
+// a party that was disbanded, left or handed over. Returns whether the setting was saved.
+export function setPartyMembersCanStartOrders(db, partyId, leaderUserId, enabled) {
+  return db.prepare(`
+    UPDATE guild_parties SET members_can_start_orders = ?
+    WHERE party_id = ? AND leader_user_id = ? AND status = 'active'
+      AND EXISTS (SELECT 1 FROM party_members WHERE party_id = guild_parties.party_id AND user_id = ? AND left_at IS NULL)
+  `).run(enabled ? 1 : 0, partyId, leaderUserId, leaderUserId).changes === 1;
+}
+
 /**
  * Get party info
  */

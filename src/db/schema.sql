@@ -392,7 +392,8 @@ CREATE TABLE IF NOT EXISTS guild_parties (
   created_at INTEGER NOT NULL,
   disbanded_at INTEGER,
   max_members INTEGER NOT NULL DEFAULT 4,
-  status TEXT NOT NULL DEFAULT 'active'
+  status TEXT NOT NULL DEFAULT 'active',
+  members_can_start_orders INTEGER NOT NULL DEFAULT 0 CHECK (members_can_start_orders IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS party_members (

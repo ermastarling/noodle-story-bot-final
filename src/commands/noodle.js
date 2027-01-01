@@ -163,6 +163,7 @@ import {
 import { socialMainMenuRow as _socialMainMenuRow, socialMainMenuRowNoProfile } from "./noodleSocial.js";
 import {
   getUserActiveParty,
+  setPartyMembersCanStartOrders,
   getActiveBlessing,
   clearExpiredBlessings,
   BLESSING_EFFECTS,
@@ -408,6 +409,9 @@ import {
   buildSpecializationUpdatedV2Message,
   buildDecorSetsV2Message
 } from "../ui/profileFlowV2.js";
+import { buildPlayerSettingsV2Message } from "../ui/settingsV2.js";
+import { getPlayerSettings, setPlayerSetting } from "../game/playerSettings.js";
+import { applyMenuPreference } from "../infra/menuPreference.js";
 import discordPkg from "discord.js";
 import { SlashCommandBuilder } from "@discordjs/builders";
 const {
@@ -1625,6 +1629,7 @@ function buildHelpPage({ page, userId, user }) {
             "• `/noodle-staff` — Hire, level, and manage your staff.",
             "• `/noodle specialize` — Choose a shop specialization.",
             "• Shop Name & Tagline buttons — Edit shop name/tagline.",
+            "• Settings button — Choose your reminders and menu buttons.",
             "• Store button — Open the premium store."
           ].join("\n"),
           inline: true
@@ -1733,6 +1738,7 @@ function buildDmReminderComponents({ userId, serverId, channelUrl, optOut }) {
     new ButtonBuilder()
       .setCustomId(`noodle:dm:reminders_toggle:${userId}:${serverId}`)
       .setLabel(optOut ? "Enable reminders" : "Disable reminders")
+      .setEmoji(getButtonEmoji(optOut ? "status_complete" : "cancel"))
       .setStyle(optOut ? ButtonStyle.Success : ButtonStyle.Secondary)
   );
   return [row];
@@ -2027,10 +2033,12 @@ function gardenPageRow(userId, page = 0) {
     new ButtonBuilder()
       .setCustomId(`noodle:nav:garden:${userId}:0`)
       .setLabel("Plots")
+      .setEmoji(getButtonEmoji("planted"))
       .setStyle(page === 0 ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle:nav:garden:${userId}:1`)
       .setLabel("Seeds / Compost")
+      .setEmoji(getButtonEmoji("seeds"))
       .setStyle(page === 1 ? ButtonStyle.Primary : ButtonStyle.Secondary)
   );
 }
@@ -2519,6 +2527,7 @@ function noodleSpecializeSelectRow(userId) {
     new ButtonBuilder()
       .setCustomId(`noodle:profile:specialize_select:${userId}`)
       .setLabel("Select Specialization")
+      .setEmoji(getButtonEmoji("sparkle"))
       .setStyle(ButtonStyle.Primary)
   );
 }
@@ -2710,6 +2719,7 @@ function noodleUpdateGiftClaimRow(userId, updateId) {
     new ButtonBuilder()
       .setCustomId(`noodle:action:update_gift_claim:${userId}:${updateId}`)
       .setLabel("Claim Gift")
+      .setEmoji(getButtonEmoji("daily_reward"))
       .setStyle(ButtonStyle.Success)
   );
 }
@@ -4306,10 +4316,13 @@ function getProfileV2ButtonEmoji() {
     stats: getButtonEmoji("stats"),
     quests: getButtonEmoji("quests"),
     customize: getButtonEmoji("customize"),
+    settings: getButtonEmoji("customize"),
     badges: getButtonEmoji("badges"),
     note: getButtonEmoji("note"),
     tag: getButtonEmoji("tag"),
     sparkle: getButtonEmoji("sparkle"),
+    confirm: getButtonEmoji("status_complete"),
+    cancel: getButtonEmoji("cancel"),
     back: getButtonEmoji("back"),
     next: getButtonEmoji("next")
   };
@@ -4721,6 +4734,7 @@ const LEGACY_TO_V2_SUBS = new Set([
   "giveaway_winner",
   "profile",
   "profile_edit",
+  "settings",
   "badges",
   "specialize",
   "decor",
@@ -4995,6 +5009,7 @@ if (shouldAutoConvertCommerceComponentPayload(interaction, sourcePayload)) {
   sourcePayload = convertLegacyEmbedPayloadToComponentsV2(sourcePayload);
 }
 
+sourcePayload = applyMenuPreference(db, interaction, sourcePayload);
 const { ephemeral, targetMessageId, targetChannelId, ...rawRest } = sourcePayload;
 let rest = normalizePayloadContent(rawRest);
 rest = normalizeComponentsV2Payload(rest);
@@ -5541,6 +5556,7 @@ export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, 
     new ButtonBuilder()
       .setCustomId(`noodle:nav:profile:${userId}`)
       .setLabel("Cancel")
+      .setEmoji(getButtonEmoji("cancel"))
       .setStyle(ButtonStyle.Secondary)
   );
   rows.push(new ActionRowBuilder().addComponents(...footerButtons));
@@ -5591,22 +5607,27 @@ function buildSellQuantityRow(userId, selectedIds, page, selectionToken = null) 
     new ButtonBuilder()
       .setCustomId(sell1Id)
       .setLabel("Sell 1 each")
+      .setEmoji(getButtonEmoji("x1"))
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
       .setCustomId(sell5Id)
       .setLabel("Sell 5 each")
+      .setEmoji(getButtonEmoji("x5"))
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(sell10Id)
       .setLabel("Sell 10 each")
+      .setEmoji(getButtonEmoji("x10"))
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`noodle:nav:sell:${userId}:${safePage}`)
       .setLabel("Clear")
+      .setEmoji(getButtonEmoji("cancel"))
       .setStyle(ButtonStyle.Danger),
     new ButtonBuilder()
       .setCustomId(`noodle:nav:profile:${userId}`)
       .setLabel("Cancel")
+      .setEmoji(getButtonEmoji("cancel"))
       .setStyle(ButtonStyle.Secondary)
   );
 }
@@ -5697,6 +5718,7 @@ function buildSellPickerPayload({ userId, p, s, ownerUser: _ownerUser, page = 0 
   const cancelButton = new ButtonBuilder()
     .setCustomId(`noodle:nav:profile:${userId}`)
     .setLabel("Cancel")
+    .setEmoji(getButtonEmoji("cancel"))
     .setStyle(ButtonStyle.Secondary);
 
   const navRow = totalPages > 1
@@ -5872,11 +5894,13 @@ function buildAcceptPickerPayload({ userId, serverId, p, s, ownerUser, page = 0 
       new ButtonBuilder()
         .setCustomId(`noodle:pick:accept_commit:${userId}`)
         .setLabel(`Accept Selected (${selectedOrderIds.length})`)
+        .setEmoji(getButtonEmoji("orders"))
         .setStyle(selectedOrderIds.length > 0 ? ButtonStyle.Success : ButtonStyle.Secondary)
         .setDisabled(selectedOrderIds.length === 0),
       new ButtonBuilder()
         .setCustomId(`noodle:pick:accept_clear:${userId}:${safePage}`)
         .setLabel("Clear Selection")
+        .setEmoji(getButtonEmoji("cancel"))
         .setStyle(ButtonStyle.Secondary)
         .setDisabled(selectedOrderIds.length === 0)
     )
@@ -6031,11 +6055,13 @@ function buildCancelServePickerPayload({ action, userId, serverId, p, ownerUser,
         new ButtonBuilder()
           .setCustomId(`noodle:pick:cancel_commit:${userId}`)
           .setLabel(`Cancel Selected (${cancelSelectedOrderIds.length})`)
+          .setEmoji(getButtonEmoji("cancel"))
           .setStyle(cancelSelectedOrderIds.length > 0 ? ButtonStyle.Danger : ButtonStyle.Secondary)
           .setDisabled(cancelSelectedOrderIds.length === 0),
         new ButtonBuilder()
           .setCustomId(`noodle:pick:cancel_clear:${userId}:${safePage}`)
           .setLabel("Clear Selection")
+          .setEmoji(getButtonEmoji("cancel"))
           .setStyle(ButtonStyle.Secondary)
           .setDisabled(cancelSelectedOrderIds.length === 0)
       )
@@ -7021,6 +7047,29 @@ function getAllowedForageIdsForPlayer(player) {
   return (FORAGE_ITEM_IDS ?? []).filter((id) => allowed.has(id));
 }
 
+// Shows only the icon. The label stays as a fallback when the icon is missing.
+function iconOnlyButton(label, icon) {
+  const emoji = getButtonEmoji(icon);
+  const button = new ButtonBuilder();
+  return emoji ? button.setEmoji(emoji) : button.setLabel(label);
+}
+
+function buildGatherQuantityRow(kind, userId, itemId, page) {
+  return new ActionRowBuilder().addComponents([1, 2, 3, 4, 5].map((quantity) => (
+    iconOnlyButton(`x${quantity}`, `x${quantity}`)
+      .setCustomId(`noodle:pick:${kind}_qty:${userId}:${itemId}:${quantity}:${page}`)
+      .setStyle(quantity === 5 ? ButtonStyle.Primary : ButtonStyle.Secondary)
+  )));
+}
+
+function buildCompostQuantityRow(userId) {
+  return new ActionRowBuilder().addComponents([5, 10].map((quantity) => (
+    iconOnlyButton(`Add ${quantity}`, `plus${quantity}`)
+      .setCustomId(`noodle:garden:compost_add:${userId}:${quantity}`)
+      .setStyle(ButtonStyle.Primary)
+  )));
+}
+
 function buildForagePickerRows({ userId, player, randomPrimary = true, page = 0 }) {
   const forageIds = getAllowedForageIdsForPlayer(player)
     .slice()
@@ -7119,13 +7168,7 @@ function buildForageMenuPayload({
   const allowedForageIds = new Set(getAllowedForageIdsForPlayer(player));
   const selectedForageItemId = allowedForageIds.has(normalizedSelectedItemId) ? normalizedSelectedItemId : null;
   const forageQtyRow = selectedForageItemId
-    ? new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:1:${safePage}`).setLabel("x1").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:2:${safePage}`).setLabel("x2").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:3:${safePage}`).setLabel("x3").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:4:${safePage}`).setLabel("x4").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:5:${safePage}`).setLabel("x5").setStyle(ButtonStyle.Primary)
-      )
+    ? buildGatherQuantityRow("forage", userId, selectedForageItemId, safePage)
     : null;
   const forageBaseDescription = forageCount > 0
     ? [
@@ -7259,13 +7302,7 @@ function buildFishingMenuPayload({
   const allowedFishingIds = new Set(getAllowedFishingIdsForPlayer(player));
   const selectedFishingItemId = allowedFishingIds.has(normalizedSelectedItemId) ? normalizedSelectedItemId : null;
   const fishingQtyRow = selectedFishingItemId
-    ? new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:1:${safePage}`).setLabel("x1").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:2:${safePage}`).setLabel("x2").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:3:${safePage}`).setLabel("x3").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:4:${safePage}`).setLabel("x4").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:5:${safePage}`).setLabel("x5").setStyle(ButtonStyle.Primary)
-      )
+    ? buildGatherQuantityRow("fishing", userId, selectedFishingItemId, safePage)
     : null;
 
   const fishingBaseDescription = fishingCount > 0
@@ -7362,6 +7399,7 @@ const msgId = sourceMessageId || "none";
 const buyOneButton = new ButtonBuilder()
   .setCustomId(`noodle:multibuy:buy1:${userId}:${msgId}`)
   .setLabel("Buy 1 each")
+  .setEmoji(getButtonEmoji("x1"))
   .setStyle(ButtonStyle.Success);
 
 let btnRow = new ActionRowBuilder().addComponents(buyOneButton);
@@ -7381,14 +7419,17 @@ if (!limitToBuy1) {
     new ButtonBuilder()
       .setCustomId(`noodle:multibuy:buy5:${userId}:${msgId}`)
       .setLabel("Buy 5 each")
+      .setEmoji(getButtonEmoji("x5"))
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`noodle:multibuy:buy10:${userId}:${msgId}`)
       .setLabel("Buy 10 each")
+      .setEmoji(getButtonEmoji("x10"))
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`noodle:multibuy:clear:${userId}:${msgId}`)
       .setLabel("Clear")
+      .setEmoji(getButtonEmoji("cancel"))
       .setStyle(ButtonStyle.Danger)
   );
   btnRow = new ActionRowBuilder().addComponents(...components);
@@ -7563,6 +7604,7 @@ const commit = async (payload, { skipProfilePreparation = false } = {}) => {
 if (overrides?.silentResponse === true) {
   return payload;
 }
+payload = applyMenuPreference(db, interaction, payload);
 // Slash: use editReply since we deferred at the start
 if (interaction.isChatInputCommand?.()) {
 const base = { ...(payload ?? {}) };
@@ -8955,21 +8997,25 @@ if (inDevPath && sub === "dashboard") {
     new ButtonBuilder()
       .setCustomId(`noodle-dev:dashboard:nav:${userId}:0:${clampedServerPage}`)
       .setLabel("Servers")
+      .setEmoji(getButtonEmoji("group"))
       .setStyle(page === 0 ? ButtonStyle.Primary : ButtonStyle.Secondary)
       .setDisabled(page === 0),
     new ButtonBuilder()
       .setCustomId(`noodle-dev:dashboard:nav:${userId}:1:${clampedServerPage}`)
       .setLabel("Status")
+      .setEmoji(getButtonEmoji("stats"))
       .setStyle(page === 1 ? ButtonStyle.Primary : ButtonStyle.Secondary)
       .setDisabled(page === 1),
     new ButtonBuilder()
       .setCustomId(`noodle-dev:dashboard:nav:${userId}:0:${prevServerPage}`)
       .setLabel("Prev")
+      .setEmoji(getButtonEmoji("back"))
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(page !== 0 || totalServerPages <= 1),
     new ButtonBuilder()
       .setCustomId(`noodle-dev:dashboard:nav:${userId}:0:${nextServerPage}`)
       .setLabel("Next")
+      .setEmoji(getButtonEmoji("next"))
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(page !== 0 || totalServerPages <= 1)
   );
@@ -9385,6 +9431,17 @@ if (sub === "profile_edit") {
     mainComponents: legacyEmbedsToV2TextComponentsForLegacy([embed]), notices: [],
     components: [noodleProfileEditRow(userId, { specializationsAvailable }), noodleProfileEditBackRow(userId)]
   });
+}
+
+if (sub === "settings") {
+  const party = db ? getUserActiveParty(db, userId, serverId) ?? getUserActiveParty(db, userId) : null;
+  return commit(buildPlayerSettingsV2Message({
+    userId,
+    settings: getPlayerSettings(ensurePlayer(serverId, userId)),
+    party: party?.leader_user_id === userId
+      ? { partyId: party.party_id, name: party.party_name, membersCanStartOrders: Number(party.members_can_start_orders) === 1 }
+      : null
+  }));
 }
 
 if (sub === "badges") {
@@ -12430,13 +12487,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
       ? normalizedForageItemId
       : null;
     const forageQtyRow = selectedForageItemId
-      ? new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:1:${foragePickerRows.safePage}`).setLabel("x1").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:2:${foragePickerRows.safePage}`).setLabel("x2").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:3:${foragePickerRows.safePage}`).setLabel("x3").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:4:${foragePickerRows.safePage}`).setLabel("x4").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:5:${foragePickerRows.safePage}`).setLabel("x5").setStyle(ButtonStyle.Primary)
-        )
+      ? buildGatherQuantityRow("forage", userId, selectedForageItemId, foragePickerRows.safePage)
       : null;
     const navRows = buildForageFishingNavRows({
       userId,
@@ -12791,13 +12842,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
       ? normalizedFishingItemId
       : null;
     const fishingQtyRow = selectedFishingItemId
-      ? new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:1:${fishingPickerRows.safePage}`).setLabel("x1").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:2:${fishingPickerRows.safePage}`).setLabel("x2").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:3:${fishingPickerRows.safePage}`).setLabel("x3").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:4:${fishingPickerRows.safePage}`).setLabel("x4").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:5:${fishingPickerRows.safePage}`).setLabel("x5").setStyle(ButtonStyle.Primary)
-        )
+      ? buildGatherQuantityRow("fishing", userId, selectedFishingItemId, fishingPickerRows.safePage)
       : null;
     const navRows = buildForageFishingNavRows({
       userId,
@@ -16500,7 +16545,7 @@ if (kind === "dm" && action === "reminders_toggle") {
 }
 
 // lock UI to owner when ownerId is present
-if (ownerId && ownerId !== userId && (kind === "nav" || kind === "action" || kind === "pick" || kind === "multibuy" || kind === "profile" || kind === "decor")) {
+if (ownerId && ownerId !== userId && (kind === "nav" || kind === "action" || kind === "pick" || kind === "multibuy" || kind === "profile" || kind === "decor" || kind === "settings")) {
 return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
 }
 
@@ -16551,6 +16596,30 @@ if (interaction.isSelectMenu?.() && kind === "garden" && action === "harvest_sel
   });
 }
 
+
+/* ---------------- PLAYER SETTINGS ---------------- */
+if (kind === "settings" && action === "set") {
+  const [settingKey, enabledArg, partyId] = parts.slice(4);
+  const enabled = enabledArg === "1";
+  let saved = false;
+  if (settingKey === "party_orders") {
+    saved = Boolean(db) && setPartyMembersCanStartOrders(db, partyId ?? "", userId, enabled);
+  } else if (db) {
+    try {
+      saved = await mutatePlayerWithLock(db, { serverId, userId }, (player) => {
+        const changed = setPlayerSetting(player, settingKey, enabled);
+        return { result: changed, save: changed };
+      });
+    } catch (error) {
+      if (error?.code !== "ERR_LOCK_BUSY") console.error("Player setting could not be saved:", error);
+      return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
+    }
+  }
+  if (!saved) {
+    return componentCommit(interaction, { content: "That setting isn’t available anymore. Open Player Settings again.", ephemeral: true });
+  }
+  return runNoodle(interaction, { sub: "settings", overrides: { messageId: interaction.message?.id } });
+}
 
 /* ---------------- PROFILE SPECIALIZATION BUTTONS ---------------- */
 if (kind === "profile" && (action === "edit_shop_name" || action === "edit_tagline")) {
@@ -16865,16 +16934,7 @@ if (kind === "action" && action === "compost" && interaction.isButton?.()) {
       .addOptions(options)
   );
 
-  const actionRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`noodle:garden:compost_add:${userId}:5`)
-      .setLabel("Add 5")
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`noodle:garden:compost_add:${userId}:10`)
-      .setLabel("Add 10")
-      .setStyle(ButtonStyle.Primary)
-  );
+  const actionRow = buildCompostQuantityRow(userId);
 
   const backRow = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -16965,16 +17025,7 @@ if (interaction.isSelectMenu?.() && kind === "garden" && action === "compost_sel
       .addOptions(options)
   );
 
-  const actionRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`noodle:garden:compost_add:${userId}:5`)
-      .setLabel("Add 5")
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`noodle:garden:compost_add:${userId}:10`)
-      .setLabel("Add 10")
-      .setStyle(ButtonStyle.Primary)
-  );
+  const actionRow = buildCompostQuantityRow(userId);
 
   const selectionList = selections
     .map((raw) => {
@@ -17171,16 +17222,7 @@ if (interaction.isButton?.() && kind === "garden" && action === "compost_add") {
       )
     : null;
 
-  const actionRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`noodle:garden:compost_add:${userId}:5`)
-      .setLabel("Add 5")
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`noodle:garden:compost_add:${userId}:10`)
-      .setLabel("Add 10")
-      .setStyle(ButtonStyle.Primary)
-  );
+  const actionRow = buildCompostQuantityRow(userId);
 
   const compostDescription = summary;
 
@@ -18542,10 +18584,12 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
       new ButtonBuilder()
         .setCustomId(`noodle:profile:specialize_confirm:${userId}:${specId}`)
         .setLabel("Confirm")
+        .setEmoji(getButtonEmoji("status_complete"))
         .setStyle(ButtonStyle.Success),
       new ButtonBuilder()
         .setCustomId(`noodle:profile:specialize_cancel:${userId}`)
         .setLabel("Cancel")
+        .setEmoji(getButtonEmoji("cancel"))
         .setStyle(ButtonStyle.Secondary)
     );
 
@@ -18879,6 +18923,7 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
               new ButtonBuilder()
                 .setCustomId(`noodle:nav:profile:${interaction.user.id}`)
                 .setLabel("Back")
+                .setEmoji(getButtonEmoji("back"))
                 .setStyle(ButtonStyle.Secondary)
             );
             components = [btnRow, sellRow];
