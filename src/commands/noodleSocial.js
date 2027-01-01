@@ -1942,7 +1942,6 @@ async function grantBlessingComponent(interaction, targetId, sourceMessageId) {
   } catch (err) {
     return componentCommit(interaction, {
       content: `${getIcon("error")} ${blessingErrorMessage(err)}`,
-      components: [new ActionRowBuilder().addComponents(blessButton(userId))],
       ephemeral: true
     });
   }

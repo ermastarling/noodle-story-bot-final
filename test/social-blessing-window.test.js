@@ -90,6 +90,8 @@ test("blessing errors preserve windows, private deferrals, and sequential retrie
       for (const [target, text] of [[activeId, /already has an active blessing/], [cooldownId, /cooldown active/]]) {
         const calls = await run(route, target);
         assert.match(JSON.stringify(calls), text, `${route} error`);
+        // The private error has no button; the menu it came from stays open.
+        assert.doesNotMatch(JSON.stringify(calls), /custom_?id/i, `${route} error has no buttons`);
         assert.ok(!calls.some(([name]) => name === "source"), route);
         if (route === "slash") {
           assert.deepEqual(calls.map(([name]) => name), ["deferReply", "delete", "followUp"]);
@@ -143,7 +145,7 @@ test("blessing errors preserve windows, private deferrals, and sequential retrie
       channel: { messages: { fetch: async () => { throw new Error("not found"); } } }
     });
     assert.match(JSON.stringify(rejectedMissingSource), /already has an active blessing/);
-    assert.match(JSON.stringify(rejectedMissingSource), new RegExp(`noodle-social:action:bless:${owner}`));
+    assert.doesNotMatch(JSON.stringify(rejectedMissingSource), /custom_?id/i);
     const reopen = interaction("picker", activeId, {
       customId: `noodle-social:action:bless:${owner}`,
       isButton: () => true, isSelectMenu: () => false,
