@@ -352,7 +352,7 @@ import {
   KITCHEN_UNLOCK_LEVEL
 } from "../game/kitchen.js";
 import { theme } from "../ui/theme.js";
-import { getIcon, getIconUrl, getButtonEmoji, resolveIcon, getSceneBannerUrl } from "../ui/icons.js";
+import { getIcon, getIconUrl, getButtonEmoji, normalizeComponentEmoji, resolveIcon, getSceneBannerUrl } from "../ui/icons.js";
 import {
   buildComponentsV2MenuPayload,
   buildComponentsV2PayloadWithNoticeCards,
@@ -11312,6 +11312,7 @@ if (sub === "status") {
               type: 2,
               style: 2,
               label: "Refresh",
+              emoji: normalizeComponentEmoji(getButtonEmoji("refresh")),
               custom_id: `noodle:nav:status:${userId}`
             }
           ]

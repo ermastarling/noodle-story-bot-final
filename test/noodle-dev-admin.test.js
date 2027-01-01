@@ -19,7 +19,8 @@ fs.copyFileSync(path.join(root, "package.json"), path.join(fixture, "package.jso
 fs.symlinkSync(path.join(root, "node_modules"), path.join(fixture, "node_modules"), "dir");
 const load = (relativePath) => import(pathToFileURL(path.join(fixture, relativePath)).href);
 
-const { openDb } = await load("src/db/index.js");
+const { openDb, upsertPlayer } = await load("src/db/index.js");
+const { newPlayerProfile } = await load("src/game/player.js");
 const { noodleDevCommand } = await load("src/commands/noodleDev.js");
 const { runNoodle } = await load("src/commands/noodle.js");
 const { setPlayerShopLevel } = await load("src/game/serve.js");
@@ -305,6 +306,30 @@ test("runNoodle dev slash falls back to reply when defer cannot be recovered", a
   assert.equal(interaction.client.token, "token-from-env");
   assert.equal(editReplyCalls, 0);
   assert.equal(replyCalls, 1);
+});
+
+test("the developer status page shows an icon on Refresh", async () => {
+  const replies = [];
+  const respond = async (payload) => { replies.push(payload); return { id: "message" }; };
+  const user = { id: DEV_ID, tag: "dev-admin#0001" };
+  const player = newPlayerProfile(DEV_ID);
+  player.tutorial = { active: false, queue: [], completed: [] };
+  upsertPlayer(db, "guild-1", DEV_ID, player, null, player.schema_version);
+  process.env.NOODLE_COMPONENTS_V2_ENABLED = "1";
+  await runNoodle({
+    guildId: "guild-1", user, member: { id: DEV_ID, user },
+    client: { token: "token", user: { id: "bot-1", tag: "bot#0001" }, guilds: { cache: new Map() } },
+    deferred: true, replied: false, isChatInputCommand: () => true, isCommand: () => false,
+    reply: respond, editReply: respond, followUp: respond
+  }, { sub: "status", group: "dev" });
+  delete process.env.NOODLE_COMPONENTS_V2_ENABLED;
+  const buttons = [];
+  JSON.stringify(replies, (_key, value) => {
+    if (value?.label === "Refresh") buttons.push(value);
+    return value;
+  });
+  assert.equal(buttons.length, 1);
+  assert.ok(buttons[0].emoji);
 });
 
 test("setPlayerShopLevel reconciles shop level and SXP state", () => {
