@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildProfileHomeV2Message } from "../src/ui/profileFlowV2.js";
+import { buildProfileCardComponents, buildProfileHomeV2Message } from "../src/ui/profileFlowV2.js";
 
 // Keep the test off the on-disk game database.
 process.env.NOODLE_SKIP_DB = "1";
@@ -32,16 +32,11 @@ test("Profile V2 + persistent notice merge preserves profile body and avoids fal
     userId: "123456789012345678",
     ownerId: "123456789012345678",
     viewingSelf: false,
-    embed: {
+    card: buildProfileCardComponents({
       title: "Profile",
       description: "Your cozy noodle shop status.",
-      fields: [
-        { name: "Bowls Served", value: "42", inline: true },
-        { name: "Level", value: "4", inline: true },
-        { name: "REP", value: "88", inline: true },
-        { name: "Coins", value: "1234", inline: true }
-      ]
-    }
+      stats: { bowlsServed: "42", level: "4", rep: "88", coins: "1234" }
+    })
   });
 
   const merged = applyPersistentNoticeCardsForTest(v2ProfilePayload, [{
@@ -65,16 +60,11 @@ test("Profile V2 conversion keeps main container when multiple notices are prese
     userId: "123456789012345678",
     ownerId: "123456789012345678",
     viewingSelf: false,
-    embed: {
+    card: buildProfileCardComponents({
       title: "Profile",
       description: "Persistent profile body should remain visible.",
-      fields: [
-        { name: "Bowls Served", value: "42", inline: true },
-        { name: "Level", value: "4", inline: true },
-        { name: "REP", value: "88", inline: true },
-        { name: "Coins", value: "1234", inline: true }
-      ]
-    }
+      stats: { bowlsServed: "42", level: "4", rep: "88", coins: "1234" }
+    })
   });
 
   const payloadWithNotices = {

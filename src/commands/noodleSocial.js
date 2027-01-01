@@ -23,8 +23,8 @@ import { applySxpLevelUp } from "../game/serve.js";
 import { applyQuestProgress, buildQuestOptions } from "../game/quests.js";
 import { catchUpTakeoutBeforeQuestCredit } from "../game/takeout.js";
 import { getLearnedRecipes } from "../game/resilience.js";
-import { loadAchievementsContent, loadBadgesContent, loadContentBundle, loadEventsContent, loadNewsContent, loadQuestsContent, loadSettingsCatalog, loadSpecializationsContent } from "../content/index.js";
-import { noodleMainMenuRowNoProfile, displayItemName as _displayItemName, renderProfileEmbed, runNoodle } from "./noodle.js";
+import { loadAchievementsContent, loadBadgesContent, loadContentBundle, loadEventsContent, loadNewsContent, loadQuestsContent, loadSettingsCatalog } from "../content/index.js";
+import { displayItemName as _displayItemName, runNoodle } from "./noodle.js";
 import { shouldForceTutorialCommand } from "../game/tutorialRouting.js";
 import {
   grantBlessing,
@@ -59,16 +59,12 @@ import { resolveEffectiveSeason } from "../game/seasons.js";
 import { buildSettingsMap } from "../settings/resolve.js";
 import { grantEventBadgesForKnownRecipes } from "../game/badges.js";
 import { evaluatePlayerAchievements, hasClaimableAchievementRewards } from "../game/achievements.js";
-import { hasNewShopLevelSpecialization } from "../game/specialization.js";
 import { isFishingIngredientLocked } from "../game/fishing.js";
-import { nowTs, dayKeyUTC, parseYYYYMMDD } from "../util/time.js";
+import { nowTs } from "../util/time.js";
 import { hasUnreadNewsUpdate } from "../util/news.js";
-import { hasDailyRewardAvailable } from "../game/daily.js";
-import { getOrdersMeta } from "../game/orders.js";
 import { shouldRetainPersistentPartyNotice } from "../game/socialNoticeRouting.js";
 import { containsProfanity } from "../util/profanity.js";
 import { normalizeRawContainerPayload } from "../util/rawPayload.js";
-import { theme } from "../ui/theme.js";
 import { getIcon, getButtonEmoji } from "../ui/icons.js";
 import { buildSpecialEndedCard } from "../ui/specialsView.js";
 import {
@@ -104,7 +100,6 @@ const eventsContent = loadEventsContent();
 const settingsCatalog = loadSettingsCatalog();
 const newsContent = loadNewsContent();
 const content = withEventRecipes(baseContent, eventsContent);
-const specializationsContent = loadSpecializationsContent();
 const badgesContent = loadBadgesContent();
 const achievementsContent = loadAchievementsContent();
 const questsContent = loadQuestsContent();
@@ -159,111 +154,17 @@ const LEADERBOARD_PAGE_SIZE = 10;
 const GLOBAL_LEADERBOARD_MAX_PLAYERS = 100;
 const GLOBAL_LEADERBOARD_PROBE_SERVER_ID = "__leaderboard_probe__";
 
-function buildCardSpec() {
-  const embed = {
-    title: "",
-    description: "",
-    color: theme.colors.info,
-    fields: []
-  };
-
-  embed.setTitle = function setTitle(title = "") {
-    this.title = String(title ?? "").trim();
-    return this;
-  };
-  embed.setDescription = function setDescription(description = "") {
-    this.description = String(description ?? "").trim();
-    return this;
-  };
-  embed.setColor = function setColor(color = theme.colors.info) {
-    this.color = color;
-    return this;
-  };
-  embed.addFields = function addFields(...fields) {
-    this.fields = [...(Array.isArray(this.fields) ? this.fields : []), ...fields.flat().filter(Boolean)];
-    return this;
-  };
-  embed.setFields = function setFields(...fields) {
-    this.fields = fields.flat().filter(Boolean);
-    return this;
-  };
-  embed.setFooter = function setFooter(footer = {}) {
-    this.footer = { ...(this.footer ?? {}), ...(footer ?? {}) };
-    return this;
-  };
-  embed.setImage = function setImage(url = "") {
-    this.image = { ...(this.image ?? {}), url: String(url ?? "").trim() };
-    return this;
-  };
-  embed.setThumbnail = function setThumbnail(url = "") {
-    this.thumbnail = { ...(this.thumbnail ?? {}), url: String(url ?? "").trim() };
-    return this;
-  };
-  embed.setURL = function setURL(url = "") {
-    this.url = String(url ?? "").trim();
-    return this;
-  };
-  embed.setTimestamp = function setTimestamp(timestamp = Date.now()) {
-    const date = timestamp instanceof Date ? timestamp : new Date(timestamp);
-    this.timestamp = date.toISOString();
-    return this;
-  };
-
-  return embed;
-}
-
-function cardSpecToTextComponents(card = {}) {
-  const raw = card?.toJSON?.() ?? card ?? {};
+// Container text for one card: the heading, then the description, fields and footer as one text block.
+function buildSocialCard({ title, description, fields = [], footer } = {}) {
+  const clean = (value) => String(value ?? "").trim();
   const components = [];
-  const title = String(raw?.title ?? "").trim();
-  const description = String(raw?.description ?? "").trim();
-
-  if (title) {
-    components.push({ type: 10, content: `## ${title}` });
-  }
-
-  const textBlocks = [];
-  if (description) {
-    textBlocks.push(description);
-  }
-
-  const fields = Array.isArray(raw?.fields) ? raw.fields : [];
-  for (const field of fields) {
-    const name = String(field?.name ?? "").trim();
-    const value = String(field?.value ?? "").trim();
-    if (!name && !value) continue;
-    if (name && value) {
-      textBlocks.push(`**${name}**\n${value}`);
-    } else {
-      textBlocks.push(name || value);
-    }
-  }
-
-  const footerText = String(raw?.footer?.text ?? "").trim();
-  const sanitizedFooterText = footerText
-    .split("•")
-    .map((segment) => String(segment ?? "").trim())
-    .filter((segment) => segment && !/^owner\s*:/i.test(segment))
-    .join(" • ")
-    .trim();
-  if (sanitizedFooterText) {
-    textBlocks.push(sanitizedFooterText);
-  }
-
-  if (textBlocks.length > 0) {
-    components.push({ type: 10, content: textBlocks.join("\n\n") });
-  }
-
-  const imageUrl = String(raw?.image?.url ?? "").trim();
-  if (imageUrl) {
-    components.push({ type: 12, items: [{ media: { url: imageUrl } }] });
-  }
-
-  const thumbnailUrl = String(raw?.thumbnail?.url ?? "").trim();
-  if (thumbnailUrl) {
-    components.push({ type: 12, items: [{ media: { url: thumbnailUrl } }] });
-  }
-
+  if (clean(title)) components.push({ type: 10, content: `## ${clean(title)}` });
+  const blocks = [
+    clean(description),
+    ...fields.filter(Boolean).map(({ name, value }) => [clean(name) && `**${clean(name)}**`, clean(value)].filter(Boolean).join("\n")),
+    clean(footer)
+  ].filter(Boolean);
+  if (blocks.length) components.push({ type: 10, content: blocks.join("\n\n") });
   return components;
 }
 
@@ -593,88 +494,6 @@ function buildGlobalLeaderboardView({ leaderboardPage, userId, ownerUser: _owner
 /*  UI Button Helpers                                                  */
 /* ------------------------------------------------------------------ */
 
-function ownerFooterText(userOrMember) {
-  const member = userOrMember?.user ? userOrMember : null;
-  const fallbackUser = member?.user ?? userOrMember;
-  const displayName = member?.displayName ?? userOrMember?.displayName ?? userOrMember?.nickname ?? null;
-  const tag = fallbackUser?.tag ?? fallbackUser?.username ?? "Unknown";
-  const name = displayName ?? fallbackUser?.globalName ?? tag;
-  return `Owner: ${name}`;
-}
-
-function applyOwnerFooter(embed, user) {
-  if (embed && user) {
-    embed.setFooter({ text: ownerFooterText(user) });
-  }
-  return embed;
-}
-
-function hasGreenButton(components) {
-  const rows = Array.isArray(components) ? components : (components ? [components] : []);
-  for (const row of rows) {
-    const rowJson = row?.toJSON ? row.toJSON() : row;
-    const comps = row?.components ?? rowJson?.components ?? [];
-    for (const comp of comps) {
-      const style = comp?.style ?? comp?.data?.style;
-      if (style === ButtonStyle.Success || style === 3) return true;
-      if (typeof style === "string" && style.toLowerCase() === "success") return true;
-    }
-  }
-  return false;
-}
-
-function applyGreenButtonFooter(embeds, components) {
-  if (!Array.isArray(embeds) || embeds.length === 0) return embeds;
-  if (!hasGreenButton(components)) return embeds;
-
-  const note = "Tip: Tap the green button(s) to continue.";
-  return embeds.map((embed) => {
-    const footerText = embed?.footer?.text ?? embed?.data?.footer?.text ?? "";
-    if (footerText.includes("green button")) return embed;
-    const nextText = footerText ? `${footerText} • ${note}` : note;
-    if (typeof embed?.setFooter === "function") {
-      embed.setFooter({ text: nextText });
-    } else if (embed?.data) {
-      embed.data.footer = { ...(embed.data.footer ?? {}), text: nextText };
-    } else if (embed) {
-      embed.footer = { ...(embed.footer ?? {}), text: nextText };
-    }
-    return embed;
-  });
-}
-
-function buildMarketRefreshFooterText(existingFooterText, marketRestockMs, nowMs = Date.now()) {
-  if (!marketRestockMs) return existingFooterText;
-  if (existingFooterText?.toLowerCase?.().includes("market restock:")) return existingFooterText;
-
-  const locale = "en-US";
-  const dateText = new Date(marketRestockMs).toLocaleString(locale, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit"
-  });
-
-  const diffMs = marketRestockMs - nowMs;
-  const absMinutes = Math.round(Math.abs(diffMs) / 60000);
-  let _relativeText = "";
-  if (absMinutes === 0) {
-    _relativeText = "now";
-  } else if (absMinutes < 60) {
-    _relativeText = `${absMinutes} min ${diffMs >= 0 ? "from now" : "ago"}`;
-  } else {
-    const hours = Math.round(absMinutes / 60);
-    const mins = absMinutes % 60;
-    const hourPart = `${hours} hr${hours === 1 ? "" : "s"}`;
-    const minPart = mins ? ` ${mins} min` : "";
-    _relativeText = `${hourPart}${minPart} ${diffMs >= 0 ? "from now" : "ago"}`;
-  }
-
-  const marketText = `New Orders Arrive: ${dateText}`;
-  return existingFooterText ? `${existingFooterText} • ${marketText}` : marketText;
-}
-
 function hasProjectedAchievementRewards(player) {
   if (!player || typeof player !== "object") return false;
   const projectedPlayer = structuredClone(player);
@@ -871,27 +690,20 @@ function buildRecentPickerPayload(interaction, {
   title,
   verb,
   sourceMessageId,
-  page = 0,
-  color = theme.colors.info
+  page = 0
 }) {
   const targetIds = getRecentTargetIds(serverId, userId, { limit: RECENT_SOCIAL_PICKER_MAX_RESULTS });
   const { safePage, totalPages, pageIds } = getRecentPickerPage(targetIds, page);
   const options = buildRecentUserOptions(interaction, pageIds, { descriptionPrefix: `${verb} recent player` });
   const hasOptions = options.length > 0;
 
-  const embed = buildCardSpec()
-    .setTitle(title)
-    .setDescription(hasOptions
+  const card = buildSocialCard({
+    title,
+    description: hasOptions
       ? `Pick a recent player to ${verb.toLowerCase()}.`
-      : "No recent players yet.")
-    .setColor(color);
-  applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-  if (totalPages > 1) {
-    const footerText = embed?.footer?.text ?? embed?.data?.footer?.text ?? "";
-    const pageText = `Page ${safePage + 1}/${totalPages}`;
-    embed.setFooter({ text: footerText ? `${footerText} • ${pageText}` : pageText });
-  }
+      : "No recent players yet.",
+    footer: totalPages > 1 ? `Page ${safePage + 1}/${totalPages}` : ""
+  });
 
   const select = new StringSelectMenuBuilder()
     .setCustomId(`noodle-social:select:recent_target:${userId}:${mode}:${sourceMessageId ?? "none"}`)
@@ -910,7 +722,7 @@ function buildRecentPickerPayload(interaction, {
   components.push(socialMainMenuRow(userId, { serverId }));
 
   return {
-    mainComponents: cardSpecToTextComponents(embed),
+    mainComponents: card,
     notices: [],
     components
   };
@@ -1109,6 +921,56 @@ function hasNonLeaderContributor(contributions, leaderUserId) {
 }
 
 const SHARED_ORDER_NEEDS_CONTRIBUTOR_TEXT = "At least one other party member must contribute before the leader can complete this shared order.";
+
+function buildSharedOrderCard({ recipe, sharedOrder, uiProgress, canComplete }) {
+  const ingredientLines = uiProgress.items.map((item) => {
+    const itemName = content.items[item.ingredientId]?.name || `Item #${item.ingredientId}`;
+    const bar = item.remaining > 0
+      ? `[${item.contributed}/${item.required}]`
+      : `${getIcon("status_complete")} [${item.required}/${item.required}]`;
+    return `${itemName} ${bar}`;
+  }).join("\n");
+  return buildSocialCard({
+    title: `${getIcon("serve")} Shared Order • ${recipe.name}`,
+    description: `**Recipe**: ${recipe.name}\n**Servings**: ${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS}`,
+    fields: [
+      { name: `${getIcon("ingredient_capacity")} Ingredients`, value: ingredientLines || "No ingredients" },
+      { name: "Status", value: sharedOrderStatusText({ isComplete: uiProgress.isComplete, canComplete }) }
+    ]
+  });
+}
+
+function buildSocialStatsCard({ userId, tipStats, party, blessing }) {
+  let partyText = "Not in a party";
+  if (party) {
+    const memberInfo = party.members.find((member) => member.user_id === userId);
+    partyText = `**${party.party_name}**\nYour contributions: ${memberInfo?.contribution_points || 0} points`;
+  }
+  let blessingText = "None";
+  if (blessing) {
+    const remainingHours = Math.max(0, Math.ceil((blessing.expires_at - nowTs()) / (60 * 60 * 1000)));
+    const blessingNames = {
+      discovery_chance_add: "Enhanced Discovery",
+      limited_time_window_add: "Extended Time Window",
+      quality_shift: "Quality Boost",
+      npc_weight_mult: "Customer Favor",
+      coin_bonus: "Coin Bonus",
+      rep_bonus: "Reputation Bonus"
+    };
+    blessingText = `**${blessingNames[blessing.type] || blessing.type}**\nExpires in: ${remainingHours} hour${remainingHours !== 1 ? "s" : ""}`;
+  }
+  return buildSocialCard({
+    title: `${getIcon("stats")} Your Social Stats`,
+    fields: [
+      {
+        name: `${getIcon("tips")} Tips`,
+        value: `Sent: ${tipStats.sent.count} tips (${tipStats.sent.total}c)\nReceived: ${tipStats.received.count} tips (${tipStats.received.total}c)`
+      },
+      { name: `${getIcon("party")} Party`, value: partyText },
+      { name: `${getIcon("bless")} Active Blessing`, value: blessingText }
+    ]
+  });
+}
 
 function sharedOrderStatusText({ isComplete, canComplete }) {
   if (canComplete) return `${getIcon("status_complete")} Ready to complete!`;
@@ -1315,15 +1177,12 @@ function convertPayloadToComponentsV2(interaction, payload = {}) {
   const hasSourceNativeComponents = Array.isArray(payload?.mainComponents) || Array.isArray(payload?.notices);
   const safeContent = String(payload?.content ?? "").trim();
   const contentComponent = safeContent ? [{ type: 10, content: safeContent }] : [];
-  const embedComponents = Array.isArray(payload?.embeds)
-    ? payload.embeds.flatMap((embed) => cardSpecToTextComponents(embed))
-    : [];
   if (hasSourceNativeComponents) {
     const explicitMainComponents = Array.isArray(payload?.mainComponents) ? payload.mainComponents : [];
     const normalizedRows = normalizeLegacyComponentRows(payload?.components);
     const isEphemeral = payload?.ephemeral === true || ((Number(payload?.flags) & (1 << 6)) !== 0);
     const built = buildComponentsV2PayloadWithNoticeCards({
-      mainComponents: [...contentComponent, ...embedComponents, ...explicitMainComponents, ...normalizedRows],
+      mainComponents: [...contentComponent, ...explicitMainComponents, ...normalizedRows],
       notices: Array.isArray(payload?.notices) ? payload.notices : [],
       ownerId: interaction?.user?.id ?? payload?.ownerId,
       ephemeral: isEphemeral
@@ -1337,7 +1196,7 @@ function convertPayloadToComponentsV2(interaction, payload = {}) {
   }
 
   const built = buildComponentsV2PayloadWithNoticeCards({
-    mainComponents: [...contentComponent, ...embedComponents, ...normalizeLegacyComponentRows(payload?.components)],
+    mainComponents: [...contentComponent, ...normalizeLegacyComponentRows(payload?.components)],
     notices: [],
     ownerId: interaction?.user?.id ?? payload.ownerId,
     ephemeral: payload.ephemeral === true || ((Number(payload.flags) & (1 << 6)) !== 0)
@@ -1818,17 +1677,6 @@ function resolveJoinPartyServerId(serverId, partyIdPrefix) {
   return matches[0].server_id;
 }
 
-function ensureServer(serverId) {
-  if (!db) return newServerState(serverId);
-  let s = getServer(db, serverId);
-  if (!s) {
-    s = newServerState(serverId);
-    const rev = upsertServer(db, serverId, s, null);
-    s.state_rev = rev;
-  }
-  return s;
-}
-
 function ensurePlayer(serverId, userId, { fresh = false } = {}) {
   if (!db) return newPlayerProfile(userId);
   let p = getPlayer(db, serverId, userId, { fresh });
@@ -2058,18 +1906,15 @@ async function grantBlessingComponent(interaction, targetId, sourceMessageId) {
   const isLeader = party?.leader_user_id === userId;
   const existingOrder = party ? getActiveSharedOrderByParty(db, party.party_id) : null;
   const partyRow = party ? partyActionRow(userId, true, isLeader, !!existingOrder) : partyCreationRow(userId);
-  const embed = buildCardSpec()
-    .setTitle(`${getIcon("star")} Blessing Granted!`)
-    .setDescription(
-      `<@${userId}> blessed <@${targetId}>!\n\n` +
+  const card = buildSocialCard({
+    title: `${getIcon("star")} Blessing Granted!`,
+    description: `<@${userId}> blessed <@${targetId}>!\n\n` +
       `${getIcon("effect")} **Effect**: ${BLESSING_LABELS[blessing.type] || blessing.type}\n` +
       `${getIcon("time")} **Duration**: ${expiresInHours} hours\n` +
       `${getIcon("cooldown")} **Cooldown ends**: <t:${Math.floor(cooldownEnds / 1000)}:F>`
-    )
-    .setColor(theme.colors.warning);
-  applyOwnerFooter(embed, interaction.member ?? interaction.user);
+  });
   return componentCommit(interaction, {
-    mainComponents: cardSpecToTextComponents(embed),
+    mainComponents: card,
     notices: [],
     components: [partyRow, socialMainMenuRow(userId, { serverId })],
     targetMessageId: sourceMessageId,
@@ -2282,21 +2127,19 @@ async function handleParty(interaction) {
 
       const result = createParty(db, serverId, userId, cleanedName);
 
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("party")} Party Created!`)
-        .setDescription(`You've created the party **${result.partyName}**`)
-        .addFields(
-          { name: "Party ID", value: formatPartyIdDisplay(result.partyId), inline: true },
-          { name: "Leader", value: `<@${userId}>`, inline: true }
-        )
-        .setColor(theme.colors.success);
-
-      applyOwnerFooter(embed, interaction.member ?? interaction.user);
+      const card = buildSocialCard({
+        title: `${getIcon("party")} Party Created!`,
+        description: `You've created the party **${result.partyName}**`,
+        fields: [
+          { name: "Party ID", value: formatPartyIdDisplay(result.partyId) },
+          { name: "Leader", value: `<@${userId}>` }
+        ]
+      });
 
       return {
         ok: true,
         response: {
-          mainComponents: cardSpecToTextComponents(embed),
+          mainComponents: card,
           notices: [],
           components: [partyActionRow(userId, true, true, false), socialMainMenuRow(userId, { serverId })]
         }
@@ -2312,17 +2155,15 @@ async function handleParty(interaction) {
         const joinServerId = resolveJoinPartyServerId(serverId, partyId);
         const result = joinParty(db, joinServerId, partyId, userId);
         
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("party")} Joined Party!`)
-          .setDescription(`You've joined the party **${result.partyName}**`)
-          .setColor(theme.colors.success);
-
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        const card = buildSocialCard({
+          title: `${getIcon("party")} Joined Party!`,
+          description: `You've joined the party **${result.partyName}**`
+        });
 
         return {
           ok: true,
           response: {
-            mainComponents: cardSpecToTextComponents(embed),
+            mainComponents: card,
             notices: [],
             components: [partyActionRow(userId, true, false, false), socialMainMenuRow(userId, { serverId })]
           }
@@ -2341,14 +2182,13 @@ async function handleParty(interaction) {
       try {
         leaveParty(db, currentParty.party_id, userId);
 
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("party")} Party`)
-          .setDescription(`${getIcon("status_complete")} You've left the party **${currentParty.party_name}**.`)
-          .setColor(theme.colors.info);
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        const card = buildSocialCard({
+          title: `${getIcon("party")} Party`,
+          description: `${getIcon("status_complete")} You've left the party **${currentParty.party_name}**.`
+        });
 
         const replyObj = {
-          mainComponents: cardSpecToTextComponents(embed),
+          mainComponents: card,
           notices: [],
           components: [partyCreationRow(userId), socialMainMenuRow(userId, { serverId })]
         };
@@ -2373,24 +2213,22 @@ async function handleParty(interaction) {
         .map((m, i) => `${i + 1}. <@${m.user_id}> (${m.contribution_points} points)`)
         .join("\n");
 
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("party")} Party • ${currentParty.party_name}`)
-        .setDescription(`Party ID:\n${formatPartyIdDisplay(currentParty.party_id)}`)
-        .addFields(
-          { name: "Leader", value: `<@${currentParty.leader_user_id}>`, inline: true },
-          { name: "Members", value: `${currentParty.members.length}/${currentParty.max_members}`, inline: true },
-          { name: "Member List", value: memberList || "No members", inline: false }
-        )
-        .setColor(theme.colors.info);
-
-      applyOwnerFooter(embed, interaction.member ?? interaction.user);
+      const card = buildSocialCard({
+        title: `${getIcon("party")} Party • ${currentParty.party_name}`,
+        description: `Party ID:\n${formatPartyIdDisplay(currentParty.party_id)}`,
+        fields: [
+          { name: "Leader", value: `<@${currentParty.leader_user_id}>` },
+          { name: "Members", value: `${currentParty.members.length}/${currentParty.max_members}` },
+          { name: "Member List", value: memberList || "No members" }
+        ]
+      });
 
       const isLeader = currentParty.leader_user_id === userId;
       const existingOrder = getActiveSharedOrderByParty(db, currentParty.party_id);
       return {
         ok: true,
         response: {
-          mainComponents: cardSpecToTextComponents(embed),
+          mainComponents: card,
           notices: [],
           components: [partyActionRow(userId, true, isLeader, !!existingOrder), socialMainMenuRow(userId, { serverId })]
         }
@@ -2446,11 +2284,10 @@ async function handleParty(interaction) {
           return { ok: false, error: `${getIcon("error")} No eligible party members found to transfer leadership.` };
         }
 
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("party")} Transfer Leadership`)
-          .setDescription("Pick a party member from recent players.")
-          .setColor(theme.colors.info);
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        const card = buildSocialCard({
+          title: `${getIcon("party")} Transfer Leadership`,
+          description: "Pick a party member from recent players."
+        });
 
         const menu = new StringSelectMenuBuilder()
           .setCustomId(`noodle-social:select:recent_target:${userId}:transfer`)
@@ -2462,7 +2299,7 @@ async function handleParty(interaction) {
         return {
           ok: true,
           response: {
-            mainComponents: cardSpecToTextComponents(embed),
+            mainComponents: card,
             notices: [],
             components: [new ActionRowBuilder().addComponents(menu), socialMainMenuRow(userId, { serverId })]
           }
@@ -2513,11 +2350,10 @@ async function handleParty(interaction) {
           return { ok: false, error: `${getIcon("error")} No kick-eligible party members found.` };
         }
 
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("party")} Kick Party Member`)
-          .setDescription("Pick a party member from recent players.")
-          .setColor(theme.colors.warning);
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        const card = buildSocialCard({
+          title: `${getIcon("party")} Kick Party Member`,
+          description: "Pick a party member from recent players."
+        });
 
         const menu = new StringSelectMenuBuilder()
           .setCustomId(`noodle-social:select:recent_target:${userId}:kick`)
@@ -2529,7 +2365,7 @@ async function handleParty(interaction) {
         return {
           ok: true,
           response: {
-            mainComponents: cardSpecToTextComponents(embed),
+            mainComponents: card,
             notices: [],
             components: [new ActionRowBuilder().addComponents(menu), socialMainMenuRow(userId, { serverId })]
           }
@@ -2633,18 +2469,17 @@ async function handleTip(interaction) {
   } catch (err) {
     return errorReply(interaction, `${getIcon("error")} ${tipErrorMessage(err)}`);
   }
-  const embed = buildCardSpec()
-    .setTitle(`${getIcon("tips")} Tip Sent!`)
-    .setDescription(`<@${userId}> tipped <@${targetUser.id}> **${amount}c**!`)
-    .setColor(theme.colors.highlight);
-  if (message) embed.addFields({ name: "Message", value: message, inline: false });
-  embed.addFields(
-    { name: "Your Balance", value: `${result.senderCoins}c`, inline: true },
-    { name: "Their Balance", value: `${result.receiverCoins}c`, inline: true }
-  );
-  applyOwnerFooter(embed, interaction.member ?? interaction.user);
+  const card = buildSocialCard({
+    title: `${getIcon("tips")} Tip Sent!`,
+    description: `<@${userId}> tipped <@${targetUser.id}> **${amount}c**!`,
+    fields: [
+      message ? { name: "Message", value: message } : null,
+      { name: "Your Balance", value: `${result.senderCoins}c` },
+      { name: "Their Balance", value: `${result.receiverCoins}c` }
+    ]
+  });
   return sendSocialPayload(interaction, await prepareSocialPayload(interaction, {
-    mainComponents: cardSpecToTextComponents(embed),
+    mainComponents: card,
     notices: [],
     components: [socialMainMenuRow(userId, { serverId })]
   }));
@@ -2681,18 +2516,15 @@ async function handleVisit(interaction) {
   const expiresInHours = Math.max(0, Math.round((blessing.expires_at - nowTs()) / (60 * 60 * 1000)));
   const cooldownEnds = blessingCooldownEnds(blessing);
   const blessingName = BLESSING_LABELS[blessing.type] || blessing.type;
-  const embed = buildCardSpec()
-    .setTitle(`${getIcon("star")} Shop Visit!`)
-    .setDescription(
-      `<@${userId}> visited <@${targetUser.id}>'s shop and granted them a **Blessing**!\n\n` +
+  const card = buildSocialCard({
+    title: `${getIcon("star")} Shop Visit!`,
+    description: `<@${userId}> visited <@${targetUser.id}>'s shop and granted them a **Blessing**!\n\n` +
       `${getIcon("effect")} **Effect**: ${blessingName}\n` +
       `${getIcon("time")} **Duration**: ${expiresInHours} hours\n` +
       `${getIcon("cooldown")} **Cooldown ends**: <t:${Math.floor(cooldownEnds / 1000)}:F>`
-    )
-    .setColor(theme.colors.warning);
-  applyOwnerFooter(embed, interaction.member ?? interaction.user);
+  });
   const replyObj = {
-    mainComponents: cardSpecToTextComponents(embed),
+    mainComponents: card,
     notices: [],
     components: [socialMainMenuRow(userId, { serverId })]
   };
@@ -2777,63 +2609,10 @@ async function handleStats(interaction) {
     const party = getUserActivePartyBridge(serverId, userId);
     const blessing = getActiveBlessing(player);
 
-    const embed = buildCardSpec()
-      .setTitle(`${getIcon("stats")} Your Social Stats`)
-      .setColor(theme.colors.success);
-
-    applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-    // Tips
-    embed.addFields({
-      name: `${getIcon("tips")} Tips`,
-      value: `Sent: ${tipStats.sent.count} tips (${tipStats.sent.total}c)\nReceived: ${tipStats.received.count} tips (${tipStats.received.total}c)`,
-      inline: false
-    });
-
-    // Party
-    if (party) {
-      const memberInfo = party.members.find(m => m.user_id === userId);
-      embed.addFields({
-        name: `${getIcon("party")} Party`,
-        value: `**${party.party_name}**\nYour contributions: ${memberInfo?.contribution_points || 0} points`,
-        inline: false
-      });
-    } else {
-      embed.addFields({
-        name: `${getIcon("party")} Party`,
-        value: "Not in a party",
-        inline: false
-      });
-    }
-
-    // Blessing
-    if (blessing) {
-      const remainingMs = blessing.expires_at - nowTs();
-      const remainingHours = Math.max(0, Math.ceil(remainingMs / (60 * 60 * 1000)));
-      const blessingNames = {
-          discovery_chance_add: "Enhanced Discovery",
-          limited_time_window_add: "Extended Time Window",
-          quality_shift: "Quality Boost",
-          npc_weight_mult: "Customer Favor",
-        coin_bonus: "Coin Bonus",
-        rep_bonus: "Reputation Bonus"
-      };
-      const blessingName = blessingNames[blessing.type] || blessing.type;
-      embed.addFields({
-        name: `${getIcon("bless")} Active Blessing`,
-        value: `**${blessingName}**\nExpires in: ${remainingHours} hour${remainingHours !== 1 ? 's' : ''}`,
-        inline: false
-      });
-    } else {
-      embed.addFields({
-        name: `${getIcon("bless")} Active Blessing`,
-        value: "None",
-        inline: false
-      });
-    }
+    const card = buildSocialStatsCard({ userId, tipStats, party, blessing });
 
     return sendSocialPayload(interaction, await prepareSocialPayload(interaction, {
-      mainComponents: cardSpecToTextComponents(embed),
+      mainComponents: card,
       notices: [], 
       components: [socialMainMenuRow(userId, { serverId, achievementRewardsAvailable })]
     }));
@@ -2905,18 +2684,17 @@ async function handleComponent(interaction) {
         try {
           const result = createParty(db, serverId, userId, cleanedName);
 
-          const embed = buildCardSpec()
-            .setTitle(`${getIcon("party")} Party Created!`)
-            .setDescription(`You've created the party **${result.partyName}**`)
-            .addFields(
-              { name: "Party ID", value: formatPartyIdDisplay(result.partyId), inline: true },
-              { name: "Leader", value: `<@${userId}>`, inline: true }
-            )
-            .setColor(theme.colors.success);
+          const card = buildSocialCard({
+            title: `${getIcon("party")} Party Created!`,
+            description: `You've created the party **${result.partyName}**`,
+            fields: [
+              { name: "Party ID", value: formatPartyIdDisplay(result.partyId) },
+              { name: "Leader", value: `<@${userId}>` }
+            ]
+          });
 
-          applyOwnerFooter(embed, interaction.member ?? interaction.user);
           const replyObj = {
-            mainComponents: cardSpecToTextComponents(embed),
+            mainComponents: card,
             notices: [],
             components: [partyActionRow(userId, true, true, false), socialMainMenuRow(userId, { serverId })]
           };
@@ -2965,17 +2743,15 @@ async function handleComponent(interaction) {
           const joinServerId = resolveJoinPartyServerId(serverId, partyId);
           const result = joinParty(db, joinServerId, partyId, userId);
           
-          const embed = buildCardSpec()
-            .setTitle(`${getIcon("confetti")} Joined Party!`)
-            .setDescription(`You've joined the party **${result.partyName}**`)
-            .setColor(theme.colors.success);
-
-          applyOwnerFooter(embed, interaction.member ?? interaction.user);
+          const card = buildSocialCard({
+            title: `${getIcon("confetti")} Joined Party!`,
+            description: `You've joined the party **${result.partyName}**`
+          });
 
           return {
             ok: true,
             response: {
-              mainComponents: cardSpecToTextComponents(embed),
+              mainComponents: card,
               notices: [],
               components: [partyActionRow(userId, true, false, false), socialMainMenuRow(userId, { serverId })]
             },
@@ -3025,18 +2801,16 @@ async function handleComponent(interaction) {
             const inviteResult = inviteUserToParty(db, currentParty.server_id, currentParty.party_id, targetId);
             noteRecentSocialUser(serverId, targetId);
             
-            const embed = buildCardSpec()
-              .setTitle(`${getIcon("status_complete")} User Invited!`)
-              .setDescription(`<@${targetId}> has been invited to **${inviteResult.partyName}**`)
-              .setColor(theme.colors.success);
-
-            applyOwnerFooter(embed, interaction.member ?? interaction.user);
+            const card = buildSocialCard({
+              title: `${getIcon("status_complete")} User Invited!`,
+              description: `<@${targetId}> has been invited to **${inviteResult.partyName}**`
+            });
 
             const existingOrder = getActiveSharedOrderByParty(db, currentParty.party_id);
             return {
               ok: true,
               response: {
-                mainComponents: cardSpecToTextComponents(embed),
+                mainComponents: card,
                 notices: [],
                 components: [partyActionRow(userId, true, true, !!existingOrder), socialMainMenuRow(userId, { serverId })]
               }
@@ -3099,17 +2873,16 @@ async function handleComponent(interaction) {
       const isLeader = party?.leader_user_id === userId;
       const existingOrder = party ? getActiveSharedOrderByParty(db, party.party_id) : null;
       const partyRow = party ? partyActionRow(userId, true, isLeader, !!existingOrder) : partyCreationRow(userId);
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("tips")} Tip Sent!`)
-        .setDescription(`<@${userId}> tipped <@${targetId}> **${amount}c**!`)
-        .setColor(theme.colors.highlight);
-      embed.addFields(
-        { name: "Your Balance", value: `${result.senderCoins}c`, inline: true },
-        { name: "Their Balance", value: `${result.receiverCoins}c`, inline: true }
-      );
-      applyOwnerFooter(embed, interaction.member ?? interaction.user);
+      const card = buildSocialCard({
+        title: `${getIcon("tips")} Tip Sent!`,
+        description: `<@${userId}> tipped <@${targetId}> **${amount}c**!`,
+        fields: [
+          { name: "Your Balance", value: `${result.senderCoins}c` },
+          { name: "Their Balance", value: `${result.receiverCoins}c` }
+        ]
+      });
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(embed),
+        mainComponents: card,
         notices: [],
         components: [partyRow, socialMainMenuRow(userId, { serverId })],
         targetMessageId: sourceMessageId
@@ -3239,15 +3012,11 @@ async function handleComponent(interaction) {
             upsertPlayer(db, serverId, userId, player, null, player.schema_version);
             contributeToSharedOrder(db, sharedOrder.shared_order_id, userId, ingredientId, quantity);
 
-            const embed = buildCardSpec()
-              .setTitle(`${getIcon("status_complete")} Shared Order • Contribution Recorded`)
-              .setDescription(
-                `You contributed **${quantity}× ${ingredient.name}** to the shared order.\n\n` +
+            const card = buildSocialCard({
+              title: `${getIcon("status_complete")} Shared Order • Contribution Recorded`,
+              description: `You contributed **${quantity}× ${ingredient.name}** to the shared order.\n\n` +
                 `Thank you for helping the party! ${getIcon("party")}`
-              )
-              .setColor(theme.colors.success);
-
-            applyOwnerFooter(embed, interaction.member ?? interaction.user);
+            });
 
             const isLeader = party.leader_user_id === userId;
             const updatedContributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
@@ -3263,7 +3032,7 @@ async function handleComponent(interaction) {
             return {
               ok: true,
               payload: {
-                mainComponents: cardSpecToTextComponents(embed),
+                mainComponents: card,
                 notices: [],
                 components: [sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })],
                 targetMessageId: sourceMessageId,
@@ -3379,17 +3148,16 @@ async function handleComponent(interaction) {
             const inviteResult = inviteUserToParty(db, currentParty.server_id, currentParty.party_id, targetId);
             noteRecentSocialUser(serverId, targetId);
 
-            const embed = buildCardSpec()
-              .setTitle(`${getIcon("status_complete")} User Invited!`)
-              .setDescription(`<@${targetId}> has been invited to **${inviteResult.partyName}**`)
-              .setColor(theme.colors.success);
-            applyOwnerFooter(embed, interaction.member ?? interaction.user);
+            const card = buildSocialCard({
+              title: `${getIcon("status_complete")} User Invited!`,
+              description: `<@${targetId}> has been invited to **${inviteResult.partyName}**`
+            });
 
             const existingOrder = getActiveSharedOrderByParty(db, currentParty.party_id);
             return {
               ok: true,
               payload: {
-                mainComponents: cardSpecToTextComponents(embed),
+                mainComponents: card,
                 notices: [],
                 components: [partyActionRow(userId, true, true, !!existingOrder), socialMainMenuRow(userId, { serverId })],
                 targetMessageId: sourceMessageId
@@ -3511,15 +3279,13 @@ async function handleComponent(interaction) {
           .setStyle(ButtonStyle.Secondary)
       );
 
-      const servingsEmbed = buildCardSpec()
-        .setTitle(`${getIcon("serve")} Create Shared Order`)
-        .setDescription(`**Recipe**: ${recipe.name}\n\nStep 2: How many servings should your party make?`)
-        .setColor(theme.colors.info);
-
-      applyOwnerFooter(servingsEmbed, interaction.member ?? interaction.user);
+      const servingsCard = buildSocialCard({
+        title: `${getIcon("serve")} Create Shared Order`,
+        description: `**Recipe**: ${recipe.name}\n\nStep 2: How many servings should your party make?`
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(servingsEmbed),
+        mainComponents: servingsCard,
         notices: [],
         components: [new ActionRowBuilder().addComponents(menu), backRow]
       });
@@ -3620,28 +3386,22 @@ async function handleComponent(interaction) {
             const ingredientBlock = ingredientList || "_No visible ingredients required before your current fishing unlock._";
 
             const totalReward = servings * SHARED_ORDER_REWARD.coinsPerServing;
-            const embed = buildCardSpec()
-              .setTitle(`${getIcon("serve")} Shared Order Created!`)
-              .setDescription(
-                `**${recipe.name}**\n\n` +
+            const card = buildSocialCard({
+              title: `${getIcon("serve")} Shared Order Created!`,
+              description: `**${recipe.name}**\n\n` +
                 `${getIcon("ingredient_capacity")} **Servings**: ${servings}\n` +
                 `${getIcon("coins")} **Reward**: ${totalReward}c (${SHARED_ORDER_REWARD.coinsPerServing}c per serving)\n` +
-                `${getIcon("group")} **Ingredients Needed**:\n${ingredientBlock}`
-              )
-              .addFields({
-                name: `${getIcon("idea")} How It Works`,
-                value: "All party members must already know the selected recipe. Any party member can tap **Contribute** to add any amount of any ingredient the order still needs. Once every ingredient is covered, the party leader taps **Complete Order**, but at least one other party member must have contributed first, so leaders should leave some for the party. When complete, everyone who helped gets rewarded!",
-                inline: false
-              })
-              .setColor(theme.colors.success);
-
-            applyOwnerFooter(embed, interaction.member ?? interaction.user);
+                `${getIcon("group")} **Ingredients Needed**:\n${ingredientBlock}`,
+              fields: [
+                { name: `${getIcon("idea")} How It Works`, value: "All party members must already know the selected recipe. Any party member can tap **Contribute** to add any amount of any ingredient the order still needs. Once every ingredient is covered, the party leader taps **Complete Order**, but at least one other party member must have contributed first, so leaders should leave some for the party. When complete, everyone who helped gets rewarded!" }
+              ]
+            });
 
             const isLeader = currentParty.leader_user_id === userId;
             return {
               ok: true,
               payload: {
-                mainComponents: cardSpecToTextComponents(embed),
+                mainComponents: card,
                 notices: [],
                 components: [partyActionRow(userId, true, isLeader, true), socialMainMenuRow(userId, { serverId })]
               }
@@ -3721,19 +3481,16 @@ async function handleComponent(interaction) {
       const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
       const canComplete = progress.isComplete && hasOtherContributor;
 
-      const qtyEmbed = buildCardSpec()
-        .setTitle(`${getIcon("contribute")} Shared Order • Contribute Ingredient`)
-        .setDescription(
-          `Ingredient: **${ingredient.name}**\n` +
+      const qtyCard = buildSocialCard({
+        title: `${getIcon("contribute")} Shared Order • Contribute Ingredient`,
+        description: `Ingredient: **${ingredient.name}**\n` +
           `Remaining needed: **${selected.remaining}**\n` +
           `You have: **${availableQty}**\n` +
           "\nChoose quantity:"
-        )
-        .setColor(theme.colors.info);
-      applyOwnerFooter(qtyEmbed, interaction.member ?? interaction.user);
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(qtyEmbed),
+        mainComponents: qtyCard,
         notices: [],
         components: [qtyRow, sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
       });
@@ -3749,14 +3506,13 @@ async function handleComponent(interaction) {
       }
       const party = getUserActivePartyBridge(serverId, userId);
       if (!party) {
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("party")} Party`)
-          .setDescription("You're not in any party. Create or join one!")
-          .setColor(theme.colors.info);
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        const card = buildSocialCard({
+          title: `${getIcon("party")} Party`,
+          description: "You're not in any party. Create or join one!"
+        });
         return componentCommit(interaction, {
           content: " ",
-          mainComponents: cardSpecToTextComponents(embed),
+          mainComponents: card,
           notices: [],
           components: [partyCreationRow(userId), socialMainMenuRow(userId, { serverId })],
           ephemeral: false
@@ -3767,40 +3523,27 @@ async function handleComponent(interaction) {
         .map((m, i) => `${i + 1}. <@${m.user_id}> (${m.contribution_points} points)`)
         .join("\n");
 
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("party")} Party • ${party.party_name}`)
-        .setDescription(`**Party Name**: ${party.party_name}\nParty ID:\n${formatPartyIdDisplay(party.party_id)}`)
-        .addFields(
-          { name: "Leader", value: `<@${party.leader_user_id}>`, inline: true },
-          { name: "Members", value: `${party.members.length}/${party.max_members}`, inline: true },
-          { name: "Member List", value: memberList || "No members", inline: false }
-        )
-        .setColor(theme.colors.info);
-
-      applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-      applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
       const isLeader = party.leader_user_id === userId;
       const existingOrder = getActiveSharedOrderByParty(db, party.party_id);
+      let sharedOrderText = "None active.";
       if (existingOrder) {
-        const recipe = content.recipes?.[existingOrder.order_id];
-        const recipeName = recipe?.name ?? existingOrder.order_id;
+        const recipeName = content.recipes?.[existingOrder.order_id]?.name ?? existingOrder.order_id;
         const servings = existingOrder.servings ?? SHARED_ORDER_MIN_SERVINGS;
-        embed.addFields({
-          name: `\n${getIcon("serve")} Shared Order`,
-          value: `Active — **${recipeName}** (${servings} servings)`,
-          inline: false
-        });
-      } else {
-        embed.addFields({
-          name: `\n${getIcon("serve")} Shared Order`,
-          value: "None active.",
-          inline: false
-        });
+        sharedOrderText = `Active — **${recipeName}** (${servings} servings)`;
       }
+
+      const card = buildSocialCard({
+        title: `${getIcon("party")} Party • ${party.party_name}`,
+        description: `**Party Name**: ${party.party_name}\nParty ID:\n${formatPartyIdDisplay(party.party_id)}`,
+        fields: [
+          { name: "Leader", value: `<@${party.leader_user_id}>` },
+          { name: "Members", value: `${party.members.length}/${party.max_members}` },
+          { name: "Member List", value: memberList || "No members" },
+          { name: `${getIcon("serve")} Shared Order`, value: sharedOrderText }
+        ]
+      });
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(embed),
+        mainComponents: card,
         notices: [],
         components: [partyActionRow(userId, true, isLeader, !!existingOrder), socialMainMenuRow(userId, { serverId })]
       });
@@ -3814,60 +3557,10 @@ async function handleComponent(interaction) {
       const party = getUserActivePartyBridge(serverId, userId);
       const blessing = getActiveBlessing(player);
 
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("stats")} Your Social Stats`)
-        .setColor(theme.colors.success);
-
-      applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-      embed.addFields({
-        name: `${getIcon("tips")} Tips`,
-        value: `Sent: ${tipStats.sent.count} tips (${tipStats.sent.total}c)\nReceived: ${tipStats.received.count} tips (${tipStats.received.total}c)`,
-        inline: false
-      });
-
-      if (party) {
-        const memberInfo = party.members.find(m => m.user_id === userId);
-        embed.addFields({
-          name: `${getIcon("party")} Party`,
-          value: `**${party.party_name}**\nYour contributions: ${memberInfo?.contribution_points || 0} points`,
-          inline: false
-        });
-      } else {
-        embed.addFields({
-          name: `${getIcon("party")} Party`,
-          value: "Not in a party",
-          inline: false
-        });
-      }
-
-      if (blessing) {
-        const remainingMs = blessing.expires_at - nowTs();
-        const remainingHours = Math.max(0, Math.ceil(remainingMs / (60 * 60 * 1000)));
-        const blessingNames = {
-          discovery_chance_add: "Enhanced Discovery",
-          limited_time_window_add: "Extended Time Window",
-          quality_shift: "Quality Boost",
-          npc_weight_mult: "Customer Favor",
-          coin_bonus: "Coin Bonus",
-          rep_bonus: "Reputation Bonus"
-        };
-        const blessingName = blessingNames[blessing.type] || blessing.type;
-        embed.addFields({
-          name: `${getIcon("bless")} Active Blessing`,
-          value: `**${blessingName}**\nExpires in: ${remainingHours} hour${remainingHours !== 1 ? "s" : ""}`,
-          inline: false
-        });
-      } else {
-        embed.addFields({
-          name: `${getIcon("bless")} Active Blessing`,
-          value: "None",
-          inline: false
-        });
-      }
+      const card = buildSocialStatsCard({ userId, tipStats, party, blessing });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(embed),
+        mainComponents: card,
         notices: [],
         components: statsViewButtons(userId, { newsAvailable, achievementRewardsAvailable })
       });
@@ -3928,45 +3621,9 @@ async function handleComponent(interaction) {
       return componentCommit(interaction, view);
     }
 
+    // Only buttons on very old messages still lead here.
     if (action === "profile") {
-      const player = await prepareSocialProfile(serverId, userId);
-      const server = ensureServer(serverId);
-      const party = getUserActivePartyBridge(serverId, userId);
-      const activeSharedOrder = (party?.party_id && db) ? getActiveSharedOrderByParty(db, party.party_id) : null;
-      const partyHasActiveOrder = Boolean(activeSharedOrder);
-      const questsAvailable = hasDailyRewardAvailable(player, nowTs())
-        || Object.values(player?.quests?.active ?? {}).some((quest) => quest?.completed_at && !quest?.claimed_at);
-      const specializationsAvailable = hasNewShopLevelSpecialization(player, specializationsContent);
-
-      const embed = renderProfileEmbed(
-        player,
-        interaction.member?.displayName ?? interaction.user?.username,
-        party?.party_name,
-        interaction.member ?? interaction.user
-      );
-      const marketStockKnown = player.market_stock && Object.keys(player.market_stock).length > 0;
-      const hasMarketStock = marketStockKnown && Object.values(player.market_stock ?? {}).some((qty) => Number(qty) > 0);
-      const { availableCount, totalCount } = getOrdersMeta(player);
-      const ordersKnown = totalCount > 0;
-      const remainingOrders = ordersKnown ? availableCount : null;
-      if ((ordersKnown && remainingOrders === 0) || (marketStockKnown && !hasMarketStock)) {
-        const marketRestockDay = player.market_stock_day ?? server.market_day ?? dayKeyUTC();
-        const marketRestockMs = parseYYYYMMDD(marketRestockDay) + (24 * 60 * 60 * 1000);
-        const existingFooter = embed?.footer?.text ?? embed?.data?.footer?.text ?? "";
-        const footerText = buildMarketRefreshFooterText(existingFooter, marketRestockMs);
-        embed.setFooter({ text: footerText });
-      }
-      const profileComponents = [
-        noodleMainMenuRowNoProfile(userId),
-        socialMainMenuRowNoProfile(userId, { questsAvailable, specializationsAvailable, partyHasActiveOrder })
-      ];
-      applyGreenButtonFooter([embed], profileComponents);
-
-      return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(embed),
-        notices: [],
-        components: profileComponents
-      });
+      return runNoodle(interaction, { sub: "profile" });
     }
   }
 
@@ -3981,8 +3638,7 @@ async function handleComponent(interaction) {
         title: `${getIcon("tips")} Tip`,
         verb: "Tip",
         sourceMessageId,
-        page: 0,
-        color: theme.colors.info
+        page: 0
       });
       return componentCommit(interaction, payload);
     }
@@ -3996,8 +3652,7 @@ async function handleComponent(interaction) {
         title: `${getIcon("bless")} Bless`,
         verb: "Bless",
         sourceMessageId,
-        page: 0,
-        color: theme.colors.info
+        page: 0
       });
       return componentCommit(interaction, payload);
     }
@@ -4012,9 +3667,9 @@ async function handleComponent(interaction) {
       }
 
       const configByMode = {
-        tip: { title: `${getIcon("tips")} Tip`, verb: "Tip", color: theme.colors.info },
-        bless: { title: `${getIcon("bless")} Bless`, verb: "Bless", color: theme.colors.info },
-        invite: { title: `${getIcon("party")} Invite User`, verb: "Invite", color: theme.colors.info }
+        tip: { title: `${getIcon("tips")} Tip`, verb: "Tip" },
+        bless: { title: `${getIcon("bless")} Bless`, verb: "Bless" },
+        invite: { title: `${getIcon("party")} Invite User`, verb: "Invite" }
       };
 
       const cfg = configByMode[mode];
@@ -4025,8 +3680,7 @@ async function handleComponent(interaction) {
         title: cfg.title,
         verb: cfg.verb,
         sourceMessageId,
-        page: Number.isFinite(requestedPage) ? requestedPage : 0,
-        color: cfg.color
+        page: Number.isFinite(requestedPage) ? requestedPage : 0
       });
       return componentCommit(interaction, payload);
     }
@@ -4044,7 +3698,7 @@ async function handleComponent(interaction) {
       const hasActiveOrder = !!existingOrder;
       const isLeader = party.leader_user_id === userId;
       let canComplete = false;
-      let embed = null;
+      let card = null;
 
       if (existingOrder) {
         const recipe = content.recipes[existingOrder.order_id];
@@ -4060,58 +3714,22 @@ async function handleComponent(interaction) {
           const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
           canComplete = uiProgress.isComplete && hasOtherContributor;
 
-          // Build ingredient progress display
-          const ingredientLines = uiProgress.items.map(item => {
-            const itemData = content.items[item.ingredientId];
-            const itemName = itemData?.name || `Item #${item.ingredientId}`;
-            const bar = item.remaining > 0 
-              ? `[${item.contributed}/${item.required}]` 
-              : `${getIcon("status_complete")} [${item.required}/${item.required}]`;
-            return `${itemName} ${bar}`;
-          }).join('\n');
-
-          embed = buildCardSpec()
-            .setTitle(`${getIcon("serve")} Shared Order • ${recipe.name}`)
-            .setDescription(`**Recipe**: ${recipe.name}\n**Servings**: ${existingOrder.servings ?? SHARED_ORDER_MIN_SERVINGS}`)
-            .addFields(
-              {
-                name: `${getIcon("ingredient_capacity")} Ingredients`,
-                value: ingredientLines || "No ingredients",
-                inline: false
-              },
-              {
-                name: "Status",
-                value: sharedOrderStatusText({ isComplete: uiProgress.isComplete, canComplete }),
-                inline: false
-              }
-            )
-            .setColor(canComplete ? theme.colors.success : theme.colors.warning)
-            .setFooter({ text: ownerFooterText(interaction.member ?? interaction.user) });
+          card = buildSharedOrderCard({ recipe, sharedOrder: existingOrder, uiProgress, canComplete });
         }
       }
 
-      const replyObj = {
+      card ??= buildSocialCard({
+        title: `${getIcon("serve")} Shared Order`,
+        description: isLeader
+          ? "No active order. Click **Create Shared Order** to start one."
+          : "No active order yet. Ask your party leader to create one!"
+      });
+
+      return componentCommit(interaction, {
+        mainComponents: card,
+        notices: [],
         components: [sharedOrderActionRow(userId, hasActiveOrder, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
-      };
-
-      if (embed) {
-        replyObj.embeds = [embed];
-      } else {
-        const emptyEmbed = buildCardSpec()
-          .setTitle(`${getIcon("serve")} Shared Order`)
-          .setDescription(
-            isLeader
-              ? "No active order. Click **Create Shared Order** to start one."
-              : "No active order yet. Ask your party leader to create one!"
-          )
-          .setColor(theme.colors.warning);
-
-        applyOwnerFooter(emptyEmbed, interaction.member ?? interaction.user);
-
-        replyObj.embeds = [emptyEmbed];
-      }
-
-      return componentCommit(interaction, replyObj);
+      });
     }
 
     if (action === "shared_order_refresh") {
@@ -4157,37 +3775,11 @@ async function handleComponent(interaction) {
       const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
       const canComplete = uiProgress.isComplete && hasOtherContributor;
 
-      const ingredientLines = uiProgress.items.map((item) => {
-        const itemData = content.items[item.ingredientId];
-        const itemName = itemData?.name || `Item #${item.ingredientId}`;
-        const bar = item.remaining > 0
-          ? `[${item.contributed}/${item.required}]`
-          : `${getIcon("status_complete")} [${item.required}/${item.required}]`;
-        return `${itemName} ${bar}`;
-      }).join("\n");
-
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("serve")} Shared Order • ${recipe.name}`)
-        .setDescription(`**Recipe**: ${recipe.name}\n**Servings**: ${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS}`)
-        .addFields(
-          {
-            name: `${getIcon("ingredient_capacity")} Ingredients`,
-            value: ingredientLines || "No ingredients",
-            inline: false
-          },
-          {
-            name: "Status",
-            value: sharedOrderStatusText({ isComplete: uiProgress.isComplete, canComplete }),
-            inline: false
-          }
-        )
-        .setColor(canComplete ? theme.colors.success : theme.colors.warning)
-        .setFooter({ text: ownerFooterText(interaction.member ?? interaction.user) });
-
+      const card = buildSharedOrderCard({ recipe, sharedOrder, uiProgress, canComplete });
       const targetMessageId = interaction.message?.id ?? null;
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(embed),
+        mainComponents: card,
         notices: [],
         components: [sharedOrderActionRow(userId, true, true, canComplete), socialMainMenuRow(userId, { serverId })],
         targetMessageId
@@ -4251,15 +3843,13 @@ async function handleComponent(interaction) {
           .setStyle(ButtonStyle.Secondary)
       );
 
-      const createEmbed = buildCardSpec()
-        .setTitle(`${getIcon("serve")} Create Shared Order`)
-        .setDescription("Step 1: Pick a recipe that your party members know.")
-        .setColor(theme.colors.info);
-
-      applyOwnerFooter(createEmbed, interaction.member ?? interaction.user);
+      const createCard = buildSocialCard({
+        title: `${getIcon("serve")} Create Shared Order`,
+        description: "Step 1: Pick a recipe that your party members know."
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(createEmbed),
+        mainComponents: createCard,
         notices: [],
         components: [new ActionRowBuilder().addComponents(menu), backRow]
       });
@@ -4280,18 +3870,18 @@ async function handleComponent(interaction) {
         .map((m, i) => `${i + 1}. <@${m.user_id}> (${m.contribution_points} points)`)
         .join("\n");
 
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("party")} Party • ${party.party_name}`)
-        .setDescription(`**Party Name**: ${party.party_name}\nParty ID:\n${formatPartyIdDisplay(party.party_id)}`)
-        .addFields(
-          { name: "Leader", value: `<@${party.leader_user_id}>`, inline: true },
-          { name: "Members", value: `${party.members.length}/${party.max_members}`, inline: true },
-          { name: "Member List", value: memberList || "No members", inline: false }
-        )
-        .setColor(theme.colors.info);
+      const card = buildSocialCard({
+        title: `${getIcon("party")} Party • ${party.party_name}`,
+        description: `**Party Name**: ${party.party_name}\nParty ID:\n${formatPartyIdDisplay(party.party_id)}`,
+        fields: [
+          { name: "Leader", value: `<@${party.leader_user_id}>` },
+          { name: "Members", value: `${party.members.length}/${party.max_members}` },
+          { name: "Member List", value: memberList || "No members" }
+        ]
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(embed),
+        mainComponents: card,
         notices: [],
         components: [socialMainMenuRow(userId, { serverId })]
       });
@@ -4309,15 +3899,13 @@ async function handleComponent(interaction) {
       try {
         leaveParty(db, currentParty.party_id, userId);
 
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("party")} Party`)
-          .setDescription(`${getIcon("status_complete")} You've left the party **${currentParty.party_name}**.`)
-          .setColor(theme.colors.info);
-
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        const card = buildSocialCard({
+          title: `${getIcon("party")} Party`,
+          description: `${getIcon("status_complete")} You've left the party **${currentParty.party_name}**.`
+        });
 
         return componentCommit(interaction, {
-          mainComponents: cardSpecToTextComponents(embed),
+          mainComponents: card,
           notices: [],
           components: [socialMainMenuRow(userId, { serverId })]
         });
@@ -4353,8 +3941,7 @@ async function handleComponent(interaction) {
         title: `${getIcon("party")} Invite User`,
         verb: "Invite",
         sourceMessageId,
-        page: 0,
-        color: theme.colors.info
+        page: 0
       });
       return componentCommit(interaction, payload);
     }
@@ -4422,18 +4009,16 @@ async function handleComponent(interaction) {
         .addOptions(ingredientOptions);
 
       const isLeader = party.leader_user_id === userId;
-      const contributeEmbed = buildCardSpec()
-        .setTitle(`${getIcon("contribute")} Shared Order • Contribute Ingredients`)
-        .setDescription(`**Recipe**: ${recipe.name}\nPick an ingredient to add. You can add any amount, up to what the order still needs and what you have.`)
-        .setColor(theme.colors.info);
-
-      applyOwnerFooter(contributeEmbed, interaction.member ?? interaction.user);
+      const contributeCard = buildSocialCard({
+        title: `${getIcon("contribute")} Shared Order • Contribute Ingredients`,
+        description: `**Recipe**: ${recipe.name}\nPick an ingredient to add. You can add any amount, up to what the order still needs and what you have.`
+      });
 
       const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
       const canComplete = progress.isComplete && hasOtherContributor;
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(contributeEmbed),
+        mainComponents: contributeCard,
         notices: [],
         components: [new ActionRowBuilder().addComponents(menu), sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
       });
@@ -4535,14 +4120,11 @@ async function handleComponent(interaction) {
             upsertPlayer(db, serverId, userId, player, null, player.schema_version);
             contributeToSharedOrder(db, sharedOrder.shared_order_id, userId, ingredientId, quantity);
 
-            const embed = buildCardSpec()
-              .setTitle(`${getIcon("status_complete")} Shared Order • Contribution Recorded`)
-              .setDescription(
-                `You contributed **${quantity}x ${ingredient.name}** to the shared order.\n\n` +
+            const card = buildSocialCard({
+              title: `${getIcon("status_complete")} Shared Order • Contribution Recorded`,
+              description: `You contributed **${quantity}x ${ingredient.name}** to the shared order.\n\n` +
                 `Thank you for helping the party! ${getIcon("party")}`
-              )
-              .setColor(theme.colors.success);
-            applyOwnerFooter(embed, interaction.member ?? interaction.user);
+            });
 
             const isLeader = party.leader_user_id === userId;
             const updatedContributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
@@ -4560,26 +4142,23 @@ async function handleComponent(interaction) {
             const qtyRow = buildSharedOrderQuantityRow({ userId, ingredientId, maxQuantity: updatedMaxQty });
 
             if (qtyRow && (updatedIngredient?.remaining ?? 0) > 0) {
-              const continueEmbed = buildCardSpec()
-                .setTitle(`${getIcon("status_complete")} Shared Order • Contribution Recorded`)
-                .setDescription(
-                  `Added **${quantity}x ${ingredient.name}**.\n` +
+              const continueCard = buildSocialCard({
+                title: `${getIcon("status_complete")} Shared Order • Contribution Recorded`,
+                description: `Added **${quantity}x ${ingredient.name}**.\n` +
                   `Remaining needed: **${updatedIngredient.remaining}**\n` +
                   `You have left: **${updatedOwned}**\n\n` +
                   "Choose another quantity or switch ingredients."
-                )
-                .setColor(theme.colors.success);
-              applyOwnerFooter(continueEmbed, interaction.member ?? interaction.user);
+              });
 
               return record({
-                mainComponents: cardSpecToTextComponents(continueEmbed),
+                mainComponents: continueCard,
                 notices: [],
                 components: [qtyRow, sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
               });
             }
 
             return record({
-              mainComponents: cardSpecToTextComponents(embed),
+              mainComponents: card,
               notices: [],
               components: [sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
             });
@@ -4650,20 +4229,16 @@ async function handleComponent(interaction) {
       }
 
       // Confirm completion
-      const promptEmbed = buildCardSpec()
-        .setTitle(`${getIcon("serve")} Shared Order • Complete Order?`)
-        .setDescription(
-          `${recipe?.name ? `**${recipe.name}** (${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
+      const promptCard = buildSocialCard({
+        title: `${getIcon("serve")} Shared Order • Complete Order?`,
+        description: `${recipe?.name ? `**${recipe.name}** (${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
           "Mark this shared order as complete? This will distribute rewards to all contributors."
-        )
-        .setColor(theme.colors.success);
-
-      applyOwnerFooter(promptEmbed, interaction.member ?? interaction.user);
+      });
 
       const targetMessageId = interaction.message?.id ?? null;
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(promptEmbed),
+        mainComponents: promptCard,
         notices: [],
         components: [
           new ActionRowBuilder().addComponents(
@@ -4706,18 +4281,14 @@ async function handleComponent(interaction) {
       }
 
       const recipe = content.recipes?.[sharedOrder.order_id];
-      const promptEmbed = buildCardSpec()
-        .setTitle(`${getIcon("warning")} Shared Order • Cancel Order?`)
-        .setDescription(
-          `${recipe?.name ? `**${recipe.name}** (${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
+      const promptCard = buildSocialCard({
+        title: `${getIcon("warning")} Shared Order • Cancel Order?`,
+        description: `${recipe?.name ? `**${recipe.name}** (${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
           "Contributors will not receive rewards, but their ingredients will be returned."
-        )
-        .setColor(theme.colors.warning);
-
-      applyOwnerFooter(promptEmbed, interaction.member ?? interaction.user);
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(promptEmbed),
+        mainComponents: promptCard,
         notices: [],
         components: [
           new ActionRowBuilder().addComponents(
@@ -4900,21 +4471,17 @@ async function handleComponent(interaction) {
           ? rewardLines.join("\n")
           : "No contributions recorded.";
 
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("serve")} Shared Order • Complete`)
-          .setDescription(
-            `**${recipe.name}** (${servings} servings)\n\n` +
+        const card = buildSocialCard({
+          title: `${getIcon("serve")} Shared Order • Complete`,
+          description: `**${recipe.name}** (${servings} servings)\n\n` +
             `${getIcon("group")} **Contributors**: ${Object.keys(contributorQuantities).length}\n` +
             `${getIcon("leaderboard")} **Rewards**:\n${rewardText}`
-          )
-          .setColor(theme.colors.success);
-
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        });
 
         const isLeader = party.leader_user_id === userId;
         const existingOrder = getActiveSharedOrderByParty(db, party.party_id);
         const commitPayload = {
-          mainComponents: cardSpecToTextComponents(embed),
+          mainComponents: card,
           notices: [],
           components: [partyActionRow(userId, true, isLeader, !!existingOrder), socialMainMenuRow(userId, { serverId })]
         };
@@ -4944,18 +4511,14 @@ async function handleComponent(interaction) {
       const isLeader = party.leader_user_id === userId;
       const existingOrder = getActiveSharedOrderByParty(db, party.party_id);
       const recipe = existingOrder ? content.recipes?.[existingOrder.order_id] : null;
-      const cancelEmbed = buildCardSpec()
-        .setTitle(`${getIcon("cancel")} Shared Order • Completion Cancelled`)
-        .setDescription(
-          `${recipe?.name ? `**${recipe.name}** (${existingOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
+      const cancelCard = buildSocialCard({
+        title: `${getIcon("cancel")} Shared Order • Completion Cancelled`,
+        description: `${recipe?.name ? `**${recipe.name}** (${existingOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
           "Shared order completion cancelled."
-        )
-        .setColor(theme.colors.warning);
-
-      applyOwnerFooter(cancelEmbed, interaction.member ?? interaction.user);
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(cancelEmbed),
+        mainComponents: cancelCard,
         notices: [],
         components: [partyActionRow(userId, true, isLeader, !!existingOrder), socialMainMenuRow(userId, { serverId })]
       });
@@ -5053,18 +4616,14 @@ async function handleComponent(interaction) {
       }
 
       const recipe = content.recipes?.[sharedOrder.order_id];
-      const cancelEmbed = buildCardSpec()
-        .setTitle(`${getIcon("broom")} Shared Order • Cancelled`)
-        .setDescription(
-          `${recipe?.name ? `**${recipe.name}** (${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
+      const cancelCard = buildSocialCard({
+        title: `${getIcon("broom")} Shared Order • Cancelled`,
+        description: `${recipe?.name ? `**${recipe.name}** (${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
           "Contributions have been returned to the party."
-        )
-        .setColor(theme.colors.warning);
-
-      applyOwnerFooter(cancelEmbed, interaction.member ?? interaction.user);
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(cancelEmbed),
+        mainComponents: cancelCard,
         notices: [],
         components: [sharedOrderActionRow(userId, false, true), socialMainMenuRow(userId, { serverId })]
       });
@@ -5095,15 +4654,13 @@ async function handleComponent(interaction) {
           canComplete = progress.isComplete && hasOtherContributor;
         }
       }
-      const keepEmbed = buildCardSpec()
-        .setTitle(`${getIcon("status_complete")} Shared Order • Kept`)
-        .setDescription("Keeping the shared order active.")
-        .setColor(theme.colors.info);
-
-      applyOwnerFooter(keepEmbed, interaction.member ?? interaction.user);
+      const keepCard = buildSocialCard({
+        title: `${getIcon("status_complete")} Shared Order • Kept`,
+        description: "Keeping the shared order active."
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(keepEmbed),
+        mainComponents: keepCard,
         notices: [],
         components: [sharedOrderActionRow(userId, !!existingOrder, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
       });

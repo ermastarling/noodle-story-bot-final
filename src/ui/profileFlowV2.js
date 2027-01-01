@@ -34,27 +34,6 @@ function formatProfileStatsGrid(rows = []) {
   return ["```", ...lines, "```"].join("\n");
 }
 
-function normalizeFieldName(name = "") {
-  return String(name ?? "")
-    .replace(/<a?:[^:>]+:\d+>/g, " ")
-    .toLowerCase()
-    .replace(/:[a-z0-9_+-]+:/gi, " ")
-    .replace(/\b\d{5,}\b/g, " ")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-function findFieldValue(fields = [], canonicalName = "") {
-  const wanted = normalizeFieldName(canonicalName);
-  for (const field of fields) {
-    const name = normalizeFieldName(field?.name);
-    if (name !== wanted) continue;
-    const value = String(field?.value ?? "").trim();
-    if (value) return value;
-  }
-  return "-";
-}
-
 function button({
   label,
   customId,
@@ -543,9 +522,22 @@ export function buildDecorSetsV2Message({
   });
 }
 
+// The profile itself, without the navigation below it.
+export function buildProfileCardComponents({ title, description, stats = {}, sections = [], imageUrl } = {}) {
+  const components = [asText(`## ${String(title ?? "").trim() || "Profile"}`)];
+  if (description) components.push(asText(description));
+  components.push(asText(formatProfileStatsGrid([
+    { leftLabel: "Bowls Served", leftValue: stats.bowlsServed, rightLabel: "Level", rightValue: stats.level },
+    { leftLabel: "REP", leftValue: stats.rep, rightLabel: "Coins", rightValue: stats.coins }
+  ])));
+  for (const { name, value } of sections) components.push(asText(`**${name}**\n${value}`));
+  if (imageUrl) components.push({ type: 12, items: [{ media: { url: imageUrl } }] });
+  return components;
+}
+
 export function buildProfileHomeV2Message({
   userId,
-  embed,
+  card = [],
   viewingSelf = true,
   showTakeout = false,
   newsAvailable = false,
@@ -555,48 +547,7 @@ export function buildProfileHomeV2Message({
   buttonEmoji = {},
   ownerId
 } = {}) {
-  const raw = embed?.toJSON?.() ?? embed ?? {};
-  const title = String(raw?.title ?? "").trim() || "Profile";
-  const description = String(raw?.description ?? "").trim();
-  const fields = Array.isArray(raw?.fields) ? raw.fields : [];
-  const decorImageUrl = String(raw?.image?.url ?? "").trim();
-
-  const bowlsServed = findFieldValue(fields, "Bowls Served");
-  const level = findFieldValue(fields, "Level");
-  const rep = findFieldValue(fields, "REP");
-  const coins = findFieldValue(fields, "Coins");
-
-  const components = [asText(`## ${title}`)];
-  if (description) components.push(asText(description));
-
-  components.push(asText(formatProfileStatsGrid([
-    { leftLabel: "Bowls Served", leftValue: bowlsServed, rightLabel: "Level", rightValue: level },
-    { leftLabel: "REP", leftValue: rep, rightLabel: "Coins", rightValue: coins }
-  ])));
-
-  for (const field of fields) {
-    const name = String(field?.name ?? "").trim();
-    const value = String(field?.value ?? "").trim();
-    if (!name && !value) continue;
-
-    const normalized = normalizeFieldName(name);
-    if (normalized === "bowls served" || normalized === "level" || normalized === "rep" || normalized === "coins") {
-      continue;
-    }
-
-    components.push(asText([name ? `**${name}**` : "", value || "-"].filter(Boolean).join("\n")));
-  }
-
-  if (decorImageUrl) {
-    components.push({
-      type: 12,
-      items: [
-        {
-          media: { url: decorImageUrl }
-        }
-      ]
-    });
-  }
+  const components = [...card];
 
   if (viewingSelf) {
     components.push(...buildProfileActionRows({

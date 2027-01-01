@@ -398,6 +398,7 @@ import {
   deriveCancelOutcome
 } from "../ui/cancelFlowV2.js";
 import {
+  buildProfileCardComponents,
   buildProfileHomeV2Message,
   buildProfileEditV2Message,
   buildSpecializationListV2Message,
@@ -4098,7 +4099,7 @@ function buildProfileBadgesPayload(player, userId, category = "badges", requeste
   });
 }
 
-function renderProfileEmbed(player, displayName, partyName, ownerUser) {
+function renderProfileCard(player, partyName) {
   if (!player.profile) {
     player.profile = {
       shop_name: "My Noodle Shop",
@@ -4168,44 +4169,23 @@ function renderProfileEmbed(player, displayName, partyName, ownerUser) {
   }
   const titlePrefix = activePerkTitleIcons.length ? `${activePerkTitleIcons.join(" ")} ` : "";
 
-  const embed = {
+  return buildProfileCardComponents({
     title: `${titlePrefix}${getIcon("profile")} ${player.profile.shop_name}`,
     description,
-    color: theme.colors.primary,
-    fields: [
-      {
-        name: `${getIcon("serve")} Bowls Served`,
-        value: String(player.lifetime.bowls_served_total || 0),
-        inline: true
-      },
-      {
-        name: `${getIcon("sxp")} Level`,
-        value: String(player.shop_level || 1),
-        inline: true
-      },
-      {
-        name: `${getIcon("rep")} REP`,
-        value: String(player.rep || 0),
-        inline: true
-      },
-      {
-        name: `${getIcon("coins")} Coins`,
-        value: `${player.coins || 0}c`,
-        inline: true
-      },
-      { name: `${getIcon("badges")} Badges`, value: badgesText, inline: false },
-      { name: `${getIcon("sparkle")} Achievements`, value: achievementsText, inline: false },
-      { name: `${getIcon("collections")} Collections`, value: collectionsText, inline: false },
-      { name: `${getIcon("decor")} Decor Set`, value: decorSetValue, inline: false }
-    ]
-  };
-
-  if (decorSetImageUrl) {
-    embed.image = { url: decorSetImageUrl };
-  }
-
-  applyOwnerFooter(embed, ownerUser);
-  return embed;
+    stats: {
+      bowlsServed: player.lifetime.bowls_served_total || 0,
+      level: player.shop_level || 1,
+      rep: player.rep || 0,
+      coins: `${player.coins || 0}c`
+    },
+    sections: [
+      { name: `${getIcon("badges")} Badges`, value: badgesText },
+      { name: `${getIcon("sparkle")} Achievements`, value: achievementsText },
+      { name: `${getIcon("collections")} Collections`, value: collectionsText },
+      { name: `${getIcon("decor")} Decor Set`, value: decorSetValue }
+    ],
+    imageUrl: decorSetImageUrl
+  });
 }
 
 function isSpecializationVisible(player, spec) {
@@ -4559,121 +4539,10 @@ function normalizeComponentsV2Payload(payload = {}) {
   return payload;
 }
 
-function normalizeEmbedFieldName(name = "") {
-  return String(name ?? "")
-    .replace(/<a?:[^:>]+:\d+>/g, " ")
-    .toLowerCase()
-    .replace(/:[a-z0-9_+-]+:/gi, " ")
-    .replace(/\b\d{5,}\b/g, " ")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-function buildProfileEmbedV2Components(raw = {}) {
-  const title = String(raw?.title ?? "").trim();
-  const description = String(raw?.description ?? "").trim();
-  const fields = Array.isArray(raw?.fields) ? raw.fields : [];
-  const footerText = sanitizeLegacyFooterForV2(raw?.footer?.text ?? "");
-  const imageUrl = String(raw?.image?.url ?? "").trim();
-  const thumbnailUrl = String(raw?.thumbnail?.url ?? "").trim();
-
-  const components = [];
-  if (title) components.push({ type: 10, content: `## ${title}` });
-  if (description) components.push({ type: 10, content: description });
-
-  const fieldMap = new Map();
-  for (const field of fields) {
-    const normalized = normalizeEmbedFieldName(field?.name);
-    const value = String(field?.value ?? "").trim();
-    if (!normalized || !value) continue;
-    fieldMap.set(normalized, value);
-  }
-
-  const bowlsServed = fieldMap.get("bowls served") ?? "-";
-  const level = fieldMap.get("level") ?? "-";
-  const rep = fieldMap.get("rep") ?? "-";
-  const coins = fieldMap.get("coins") ?? "-";
-
-  const statRows = [
-    { leftLabel: "Bowls Served", leftValue: bowlsServed, rightLabel: "Level", rightValue: level },
-    { leftLabel: "REP", leftValue: rep, rightLabel: "Coins", rightValue: coins }
-  ];
-  const leftColWidth = Math.max(20, ...statRows.map((row) => String(`${row.leftLabel}: ${row.leftValue}`).length));
-  const rightColWidth = Math.max(16, ...statRows.map((row) => String(`${row.rightLabel}: ${row.rightValue}`).length));
-  const divider = "  |  ";
-  const separator = `${"-".repeat(leftColWidth)}${divider}${"-".repeat(rightColWidth)}`;
-  const statLines = [];
-  for (let idx = 0; idx < statRows.length; idx += 1) {
-    const row = statRows[idx];
-    const leftCell = String(`${row.leftLabel}: ${row.leftValue}`).padEnd(leftColWidth, " ");
-    const rightCell = `${row.rightLabel}: ${row.rightValue}`;
-    statLines.push(`${leftCell}${divider}${rightCell}`);
-    if (idx < statRows.length - 1) statLines.push(separator);
-  }
-
-  components.push({
-    type: 10,
-    content: ["```", ...statLines, "```"].join("\n")
-  });
-
-  for (const field of fields) {
-    const name = String(field?.name ?? "").trim();
-    const value = String(field?.value ?? "").trim();
-    if (!name && !value) continue;
-
-    const normalized = normalizeEmbedFieldName(name);
-    if (normalized === "bowls served" || normalized === "level" || normalized === "rep" || normalized === "coins") {
-      continue;
-    }
-
-    const block = [name ? `**${name}**` : "", value || "-"].filter(Boolean).join("\n");
-    if (block) components.push({ type: 10, content: block });
-  }
-
-  if (imageUrl) {
-    components.push({
-      type: 12,
-      items: [{ media: { url: imageUrl } }]
-    });
-  }
-  if (thumbnailUrl) {
-    components.push({
-      type: 12,
-      items: [{ media: { url: thumbnailUrl } }]
-    });
-  }
-
-  if (footerText) {
-    const compactFooter = footerText
-      .split("\n")
-      .map((line) => String(line ?? "").trim())
-      .filter(Boolean)
-      .join(" • ");
-    if (compactFooter) components.push({ type: 10, content: `-# ${compactFooter}` });
-  }
-
-  return components;
-}
-
-function isProfileEmbedForV2(raw = {}) {
-  const fields = Array.isArray(raw?.fields) ? raw.fields : [];
-  if (fields.length < 4) return false;
-  const normalized = new Set(fields.map((field) => normalizeEmbedFieldName(field?.name)).filter(Boolean));
-  return normalized.has("bowls served")
-    && normalized.has("level")
-    && normalized.has("rep")
-    && normalized.has("coins");
-}
-
 function legacyEmbedsToV2TextComponentsForLegacy(embeds = []) {
   const out = [];
   for (const embed of embeds || []) {
     const raw = embed?.toJSON?.() ?? embed ?? {};
-    if (isProfileEmbedForV2(raw)) {
-      out.push(...buildProfileEmbedV2Components(raw));
-      continue;
-    }
-
     const title = String(raw?.title ?? "").trim();
     const description = String(raw?.description ?? "").trim();
     const fields = Array.isArray(raw?.fields) ? raw.fields : [];
@@ -9227,25 +9096,7 @@ if (sub === "profile") {
     : null;
   const partyHasActiveOrder = Boolean(activeSharedOrder);
   
-  const embed = renderProfileEmbed(p, u.displayName, party?.party_name, interaction.member ?? interaction.user);
-  const marketStockKnown = p.market_stock && Object.keys(p.market_stock).length > 0;
-  const hasMarketStock = marketStockKnown && Object.values(p.market_stock ?? {}).some((qty) => Number(qty) > 0);
-  const { availableCount, totalCount } = getOrdersMeta(p);
-  const ordersKnown = totalCount > 0;
-  const remainingOrders = ordersKnown ? availableCount : null;
-  if ((ordersKnown && remainingOrders === 0) || (marketStockKnown && !hasMarketStock)) {
-    const marketRestockDay = p.market_stock_day ?? s.market_day ?? dayKeyUTC();
-    const marketRestockMs = parseYYYYMMDD(marketRestockDay) + (24 * 60 * 60 * 1000);
-    const existingFooter = embed?.footer?.text ?? embed?.data?.footer?.text ?? "";
-    const footerText = buildMarketRefreshFooterText(existingFooter, marketRestockMs);
-    if (typeof embed?.setFooter === "function") {
-      embed.setFooter({ text: footerText });
-    } else if (embed?.data && typeof embed.data === "object") {
-      embed.data.footer = { ...(embed.data.footer ?? {}), text: footerText };
-    } else if (embed && typeof embed === "object") {
-      embed.footer = { ...(embed.footer ?? {}), text: footerText };
-    }
-  }
+  const card = renderProfileCard(p, party?.party_name);
   const profileComponents = viewingSelf
     ? [
       noodleMainMenuRowNoProfile(userId, { newsAvailable, showTakeout: showTakeoutProfileButton }),
@@ -9256,7 +9107,7 @@ if (sub === "profile") {
   if (isComponentsV2Enabled({ guildId: serverId, userId, player: selfPlayer })) {
     return commit(buildProfileHomeV2Message({
       userId,
-      embed,
+      card,
       viewingSelf,
       showTakeout: showTakeoutProfileButton,
       newsAvailable,
@@ -9268,8 +9119,17 @@ if (sub === "profile") {
     }));
   }
 
+  const marketStockKnown = p.market_stock && Object.keys(p.market_stock).length > 0;
+  const hasMarketStock = marketStockKnown && Object.values(p.market_stock ?? {}).some((qty) => Number(qty) > 0);
+  const { availableCount, totalCount } = getOrdersMeta(p);
+  if ((totalCount > 0 && availableCount === 0) || (marketStockKnown && !hasMarketStock)) {
+    const marketRestockDay = p.market_stock_day ?? s.market_day ?? dayKeyUTC();
+    const marketRestockMs = parseYYYYMMDD(marketRestockDay) + (24 * 60 * 60 * 1000);
+    card.push({ type: 10, content: `-# ${buildMarketRefreshFooterText("", marketRestockMs)}` });
+  }
   return commit({
-    mainComponents: legacyEmbedsToV2TextComponentsForLegacy([embed]), notices: [],
+    mainComponents: card,
+    notices: [],
     components: profileComponents
   });
 }
@@ -19414,7 +19274,7 @@ export {
   noodleMainMenuRow,
   noodleMainMenuRowNoProfile,
   displayItemName,
-  renderProfileEmbed,
+  renderProfileCard,
   buildMainAndNoticesFromEmbeds as buildMainAndNoticesFromEmbedsForTest,
   resolveComponentNavSub,
   applyPersistentNoticeCards as applyPersistentNoticeCardsForTest,
