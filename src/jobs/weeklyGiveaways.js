@@ -36,6 +36,7 @@ const REMINDER_WINDOW_MS = 6 * 60 * 60 * 1000;
 const THREAD_ARCHIVE_MINUTES = 4320;
 const THREAD_ALREADY_EXISTS = 160004;
 const UNKNOWN_MESSAGE = 10008;
+const ACCESS_REFUSED = new Set([50001, 50013]);
 let scheduler = null;
 
 export function resolveWeeklyGiveawaySettings(env = process.env) {
@@ -198,11 +199,16 @@ export function completeValorFulfillmentConfirmation(db, giveawayId, messageId) 
   `).run(String(messageId), String(giveawayId)).changes === 1;
 }
 
-export function markValorFulfillmentConfirmationUnknown(db, giveawayId) {
+// Discord refused the message for lack of access, so it was certainly not posted and may be sent again.
+export function isDeliveryRefused(error) {
+  return ACCESS_REFUSED.has(Number(error?.code));
+}
+
+export function markValorFulfillmentConfirmationFailed(db, giveawayId, error) {
   return db.prepare(`
-    UPDATE weekly_giveaways SET valor_confirmation_status = 'delivery_unknown'
+    UPDATE weekly_giveaways SET valor_confirmation_status = ?
     WHERE giveaway_id = ? AND valor_confirmation_status = 'sending'
-  `).run(String(giveawayId)).changes === 1;
+  `).run(isDeliveryRefused(error) ? "pending" : "delivery_unknown", String(giveawayId)).changes === 1;
 }
 
 // Returns the ID of the thread on the giveaway message. Discord allows one thread per message and gives
@@ -497,12 +503,15 @@ export async function settleExpiredGiveaways({ db, client, env, logger, now }) {
         .run(String(sent.id), giveaway.giveaway_id);
       logger.info(`Giveaway ${giveaway.giveaway_id} winner confirmed.`);
     } catch (error) {
-      db.prepare("UPDATE weekly_giveaways SET confirmation_status = 'delivery_unknown' WHERE giveaway_id = ? AND confirmation_status = 'sending'")
-        .run(giveaway.giveaway_id);
-      logger.error(`Giveaway ${giveaway.giveaway_id} winner-confirmation delivery is uncertain; automatic retry is suppressed to avoid duplicate posts.`, error);
+      const refused = isDeliveryRefused(error);
+      db.prepare("UPDATE weekly_giveaways SET confirmation_status = ? WHERE giveaway_id = ? AND confirmation_status = 'sending'")
+        .run(refused ? "pending" : "delivery_unknown", giveaway.giveaway_id);
+      logger.error(refused
+        ? `Giveaway ${giveaway.giveaway_id} winner confirmation was refused; the next run tries again. Check the bot's permissions, including Send Messages in Threads.`
+        : `Giveaway ${giveaway.giveaway_id} winner-confirmation delivery is uncertain; automatic retry is suppressed to avoid duplicate posts.`, error);
       emitTelemetry("hard_failure_scheduled_job", {
         job: "weekly_giveaways",
-        stage: "winner_confirmation_unknown",
+        stage: refused ? "winner_confirmation_refused" : "winner_confirmation_unknown",
         errorCode: error?.code ?? null,
         errorName: error?.name ?? null
       });

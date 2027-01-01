@@ -512,6 +512,10 @@ test("giveaway_valor_fulfilled answers privately in every outcome and confirms i
     assert.deepEqual(noThread.sends, []);
     assert.equal(status(), "pending");
 
+    const refused = await run(fulfiller, { onSend: fail("Missing Permissions", 50013) });
+    assert.match(refused.text, /nothing was posted/);
+    assert.equal(status(), "pending");
+
     const uncertain = await run(fulfiller, { onSend: fail("timeout") });
     assert.match(uncertain.text, /delivery is uncertain/);
     assert.equal(status(), "delivery_unknown");

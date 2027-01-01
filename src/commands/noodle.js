@@ -125,7 +125,8 @@ import {
   buildValorFulfillmentConfirmation,
   claimValorFulfillmentConfirmation,
   completeValorFulfillmentConfirmation,
-  markValorFulfillmentConfirmationUnknown,
+  isDeliveryRefused,
+  markValorFulfillmentConfirmationFailed,
   openGiveawayWinnerThread
 } from "../jobs/weeklyGiveaways.js";
 import {
@@ -8862,11 +8863,16 @@ if (inDevPath && sub === "admin_giveaway_valor_fulfilled") {
         ephemeral: true
       });
     } catch (error) {
-      markValorFulfillmentConfirmationUnknown(db, giveawayId);
+      markValorFulfillmentConfirmationFailed(db, giveawayId, error);
       console.error(`VALOR fulfillment confirmation failed for giveaway ${giveawayId}.`, error);
       return commit({
         content: " ",
-        ...buildDevMessageV2Payload({ message: "Confirmation delivery is uncertain. Check the giveaway channel before retrying.", isError: true }),
+        ...buildDevMessageV2Payload({
+          message: isDeliveryRefused(error)
+            ? "Discord refused the message, so nothing was posted. Check the bot's permissions, then run this command again."
+            : "Confirmation delivery is uncertain. Check the giveaway channel before retrying.",
+          isError: true
+        }),
         ephemeral: true
       });
     }

@@ -1576,6 +1576,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Fixed two findings from the #274 review and one unstable test
+  - Date: 2027-01-01
+  - File(s): `src/index.js`, `src/jobs/weeklyGiveaways.js`, `src/commands/noodle.js`, `test/public-stats.test.js`, `test/giveaways.test.js`, `test/noodle-dev-admin.test.js`, `test/specials-integration.test.js`, this plan
+  - Change: The official server is now really requested from Discord; discord.js v13 ignored the `force` option as it was passed before, so the counters used the cached server. A winner or fulfillment message that Discord refuses for missing access (`50001`, `50013`) stays due instead of becoming uncertain. The Specials test with two featured ingredients cooks four bowls, because two could both fail by chance.
+  - Behavior impact: The member counter and public counts are current. Missing permissions delay a giveaway message until they are granted.
+  - Risk and mitigation: Any other send error still counts as uncertain and is never repeated.
+  - Verification: The counts test now uses the real discord.js server manager and fails against the previous call. The full suite result is recorded in #274.
+
 - [x] Built social and profile cards as containers directly (2J)
   - Date: 2027-01-01
   - File(s): `src/commands/noodleSocial.js`, `src/commands/noodle.js`, `src/ui/profileFlowV2.js`, `test/shared-order-solo-leader.test.js`, `test/live-regressions-08-03.test.js`, `test/profile-badges.test.js`, `test/profile-flow-v2.test.js`, `test/profile-persistent-notice-v2-merge.test.js`, this plan

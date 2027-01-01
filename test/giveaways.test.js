@@ -21,7 +21,7 @@ import {
   buildValorFulfillmentConfirmation,
   claimValorFulfillmentConfirmation,
   completeValorFulfillmentConfirmation,
-  markValorFulfillmentConfirmationUnknown,
+  markValorFulfillmentConfirmationFailed,
   buildGiveawayCanaryPreview,
   grantInGamePrize,
   openGiveawayWinnerThread,
@@ -328,7 +328,7 @@ test("manual VALOR confirmation is claim-once and uncertain sends are not retrie
 
   assert.equal(claimValorFulfillmentConfirmation(db, "valor-unknown", 1), true);
   assert.equal(claimValorFulfillmentConfirmation(db, "valor-unknown", 2), false);
-  assert.equal(markValorFulfillmentConfirmationUnknown(db, "valor-unknown"), true);
+  assert.equal(markValorFulfillmentConfirmationFailed(db, "valor-unknown", new Error("timeout")), true);
   assert.equal(claimValorFulfillmentConfirmation(db, "valor-unknown", 3), false);
 
   assert.equal(claimValorFulfillmentConfirmation(db, "valor-confirmed", 4), true);
@@ -416,6 +416,12 @@ test("A VALOR winner is announced once, in the thread on the giveaway message", 
     assert.equal(blocked.calls.sends.length, 0);
     assert.equal(row().confirmation_status, "pending");
     assert.equal(row().winner_user_id, WINNER);
+
+    // The same when the thread opens but the bot may not write in it.
+    const readOnly = makeClient({ onSend: refuse(50013) });
+    await settle(readOnly);
+    assert.equal(readOnly.calls.sends.length, 1);
+    assert.equal(row().confirmation_status, "pending");
 
     // The earlier attempt may have created the thread after all: it is reused.
     const existing = makeClient({ onThread: refuse(160004) });
