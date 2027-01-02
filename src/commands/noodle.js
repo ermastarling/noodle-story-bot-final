@@ -379,11 +379,10 @@ import {
   buildSpecialsLeaderboardPage,
   buildSpecialsPage,
   buildSpecialsSchedulePage,
-  formatSpecialBrothPickerName,
   formatSpecialItemName,
-  formatSpecialItemPickerName,
   formatSpecialOrderName,
-  formatSpecialPantryName
+  formatSpecialPantryName,
+  formatSpecialPickerName
 } from "../ui/specialsView.js";
 import { buildAchievementsV2Message } from "../ui/achievementsV2.js";
 import { buildProfileBadgesV2Message, getProfileBadgePage } from "../ui/profileBadgesV2.js";
@@ -2249,10 +2248,17 @@ function buildGardenView({ player, combinedEffects, user, userId, kitchenUnlocke
     `*Recipe: ${COMPOST_PER_BAG} spoiled or fresh forageables = 1 bag*`
   ].join("\n");
 
+  const liveSpecial = getLiveSpecial(specialsSchedule, nowTs());
+  const getSeedPickerName = (seedId) => formatSpecialPickerName(
+    getSeedDisplayName(seedId, content),
+    Object.keys(getSeedYieldMap(seedId, { allowedIngredients })),
+    liveSpecial,
+    SCORE_SOURCES.GARDEN_HARVESTS
+  );
   const seedOptions = Object.entries(garden.seeds || {})
     .filter(([, qty]) => qty > 0)
     .map(([seedId, qty]) => ({
-      label: `${getSeedDisplayName(seedId, content)} (${qty} seeds)`?.slice(0, 100),
+      label: `${getSeedPickerName(seedId)} (${qty} seeds)`?.slice(0, 100),
       value: seedId,
       description: `Uses 1 compost bag — yields ${describeYieldMap(getSeedYieldMap(seedId, { allowedIngredients }), content)}`.slice(0, 100)
     }))
@@ -2276,7 +2282,7 @@ function buildGardenView({ player, combinedEffects, user, userId, kitchenUnlocke
   );
 
   const harvestOptions = readyPlots.map((plot) => ({
-    label: `${getSeedDisplayName(plot.seed_id, content)} — Plot ${plot.idx + 1}`.slice(0, 100),
+    label: `${getSeedPickerName(plot.seed_id)} — Plot ${plot.idx + 1}`.slice(0, 100),
     value: String(plot.idx),
     description: `Harvest up to ${Math.floor(plot.remainingTotal ?? 0)} items`.slice(0, 100)
   }))
@@ -3742,7 +3748,7 @@ function buildKitchenViewPayload({ player, user, userId, server = null, pendingM
       : `Max ${maxCraft}`;
     const description = descRaw.length > 100 ? `${descRaw.slice(0, 97)}…` : descRaw;
     const craftableFlag = maxCraft > 0;
-    const labelRaw = formatSpecialBrothPickerName(`${item?.name ?? item?.item_id ?? "Unknown"}`, item?.item_id, liveSpecial);
+    const labelRaw = formatSpecialPickerName(`${item?.name ?? item?.item_id ?? "Unknown"}`, item?.item_id, liveSpecial, SCORE_SOURCES.KITCHEN_BOWLS);
     const label = labelRaw.length > 100 ? `${labelRaw.slice(0, 97)}…` : labelRaw;
 
     const option = {
@@ -5507,7 +5513,7 @@ export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, 
       if (!unlimitedMarketStock && Number(stock) <= 0) return null;
 
       const ownedQty = p.inv_ingredients?.[id] ?? 0;
-      const labelRaw = `${formatSpecialItemPickerName(it.name, id, liveSpecial)} — ${price}c (stock ${stock}, you have ${ownedQty})`;
+      const labelRaw = `${formatSpecialPickerName(it.name, id, liveSpecial, SCORE_SOURCES.MARKET_BOWLS)} — ${price}c (stock ${stock}, you have ${ownedQty})`;
       const label = labelRaw.length > 100 ? labelRaw.slice(0, 97) + "…" : labelRaw;
 
       return { label, value: id };
@@ -6969,7 +6975,7 @@ function buildForagePickerRows({ userId, player, randomPrimary = true, page = 0 
   const liveSpecial = getLiveSpecial(specialsSchedule, nowTs());
   const forageOptions = pageIds
     .map((id) => ({
-      label: formatSpecialItemPickerName(displayItemName(id), id, liveSpecial).slice(0, 100),
+      label: formatSpecialPickerName(displayItemName(id), id, liveSpecial, SCORE_SOURCES.FORAGE_GATHERS).slice(0, 100),
       value: id
     }))
     .slice(0, 25);
@@ -7108,9 +7114,10 @@ function buildFishingPickerRows({ userId, player, randomPrimary = true, page = 0
   const safePage = Math.min(Math.max(Number(page) || 0, 0), totalPages - 1);
   const pageIds = fishingIds.slice(safePage * pageSize, (safePage + 1) * pageSize);
 
+  const liveSpecial = getLiveSpecial(specialsSchedule, nowTs());
   const fishingOptions = pageIds
     .map((id) => ({
-      label: displayItemName(id).slice(0, 100),
+      label: formatSpecialPickerName(displayItemName(id), id, liveSpecial, SCORE_SOURCES.FISHING_CATCHES).slice(0, 100),
       value: id
     }))
     .slice(0, 25);

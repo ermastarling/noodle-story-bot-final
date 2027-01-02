@@ -103,6 +103,8 @@ No slash command changes in #280, so the live bot needs no new registration.
 
 Write down the time, the account, what you pressed and what you saw.
 
+- [x] 2027-01-01, Dockside Derby: the fish list did not mark the eligible fish. Fixed on `fix/specials-tester-findings`, together with the Garden's seed and harvest lists.
+- [x] 2027-01-01, `game_update_preview`: the gift card looked like a part of the post. It is only in the preview, and its first line now says so.
 - [x] 2027-01-01, Shared Table Relay: three accounts reached the milestone. The maintainer has no changes.
 - [x] 2027-01-01 8:39 pm, live release restart: 761 profiles can claim the update gift. Four saved profiles had Seasonal Supper Rush. One was assigned this winter and is completed, with its reward ready to claim. The other three are labelled for another season, so the approved rule leaves them out.
 - [~] 2027-01-01, Brothmaker's Weekend: it was hard to see which broths can be made, and the marker on broths in the Market suggested that buying them scores. The Kitchen's **Recipes** button now opens the broth recipes, with a **Kitchen** button back. The Kitchen's broth list marks the broths that score, and the Pantry marks only simmered ones. The event itself is tested in the second slot.

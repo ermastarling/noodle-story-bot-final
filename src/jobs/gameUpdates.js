@@ -56,12 +56,14 @@ export function findUpdateGift(content, updateId, bundle = loadContentBundle()) 
   return content.gifts.find((gift) => gift.update_id === String(updateId ?? "").trim()) ?? null;
 }
 
+// For the private preview only. The scheduled post never includes it.
 export function formatUpdateGiftPreview(gift) {
-  if (!gift) return "No gift is configured for this update.";
+  const label = "Preview only: this card is not part of the post";
+  if (!gift) return `${label}\nNo gift is configured for this update.`;
   const { coins, sxp, rep, items, recipes } = gift.reward;
   const itemText = Object.entries(items).map(([id, quantity]) => `${id} × ${quantity}`).join(", ") || "none";
   const recipeText = recipes.join(", ") || "none";
-  return `Gift: ${coins}c · ${sxp} SXP · ${rep} REP\nItems: ${itemText}\nRecipes: ${recipeText}\nClaims remain disabled until snapshot and production delivery are verified.`;
+  return `${label}\nGift: ${coins}c · ${sxp} SXP · ${rep} REP\nItems: ${itemText}\nRecipes: ${recipeText}\nClaims remain disabled until snapshot and production delivery are verified.`;
 }
 
 export function parseScheduledAt(value, now = Date.now()) {

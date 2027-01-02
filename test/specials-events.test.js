@@ -234,12 +234,21 @@ test("Garden Bloom Festival: a level 5 player gets the garden for the weekend on
   const started = profile("gardener");
   assert.deepEqual([started.garden.seeds, started.garden.compost_bags], [{ scallions: 5 }, 5]);
 
+  // Only what scores here is marked: growing Scallions, not foraging them.
+  const seeds = await run("owner", "garden");
+  assert.match(seeds, /"label":"Scallions?[^"]* ★ Event \(1 seeds\)"/);
+  assert.doesNotMatch(seeds, /"label":"Wild Greens[^"]*★/);
+  assert.doesNotMatch(await run("owner", "forage"), /★ Event/);
+
   for (let plot = 0; plot < 5; plot += 1) await run("gardener", "plant", { strings: { seed: "scallions" } });
   for (const seed of ["scallions", "wild_greens"]) await run("owner", "plant", { strings: { seed } });
   assert.equal(score("gardener", live), 0, "planting alone earns nothing");
   await run("gardener", "harvest");
   assert.equal(score("gardener", live), 0);
   mock.timers.setTime(live.startsAt + 2 * HOUR);
+  const ready = await run("owner", "garden");
+  assert.match(ready, /"label":"Scallions?[^"]* ★ Event — Plot 1"/);
+  assert.doesNotMatch(ready, /"label":"Wild Greens[^"]*★/);
   assert.match(await run("gardener", "harvest"), /Garden Bloom Festival participation milestone reached!/);
   assert.equal(score("gardener", live), 5);
   await run("gardener", "harvest");
@@ -406,7 +415,10 @@ test("Dockside Derby: a trial player scores without learning fish recipes or rec
     mock.timers.setTime(Date.now() + 5 * MINUTE);
     return run(userId, "fishing", { strings: { item }, integers: { quantity: 2 } });
   };
-  assert.match(await run("angler", "fishing"), /temporarily unlocks Fishing for you/);
+  const fishing = await run("angler", "fishing");
+  assert.match(fishing, /temporarily unlocks Fishing for you/);
+  const marked = [...fishing.matchAll(/"label":"([^"]+) ★ Event"/g)].map((match) => match[1]);
+  assert.deepEqual(marked, ["Basa", "Catfish", "Clams", "Crab", "Eel"]);
   await fish("angler", "tilapia");
   assert.equal(score("angler", live), 0, "Tilapia is not featured");
   assert.match(await fish("angler", "crab"), /Crab <:event_dockside_derby:\d+> Event/);

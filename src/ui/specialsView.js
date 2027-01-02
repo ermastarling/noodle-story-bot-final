@@ -68,13 +68,10 @@ export function formatSpecialOrderName(name, order, live) {
   return isSpecialOrder(live, order) ? `${name} ${getIcon(live.special.icon)} Event` : name;
 }
 
-export function formatSpecialItemPickerName(name, itemId, live) {
-  return isMarkedItem(itemId, live) ? `${name} ★ Event` : name;
-}
-
-// The Kitchen's broth list. Simmering scores only in broth events.
-export function formatSpecialBrothPickerName(name, itemId, live) {
-  const scores = live?.special.score_source === SCORE_SOURCES.KITCHEN_BOWLS && live.eligibleItemIds.includes(itemId);
+// A drop-down list marks an item only while picking it there scores: `source` is what the list is for.
+// Pass several items for a seed, which can grow more than one.
+export function formatSpecialPickerName(name, itemIds, live, source) {
+  const scores = live?.special.score_source === source && [itemIds].flat().some((itemId) => live.eligibleItemIds.includes(itemId));
   return scores ? `${name} ★ Event` : name;
 }
 

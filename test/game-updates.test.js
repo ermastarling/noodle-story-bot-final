@@ -510,8 +510,8 @@ test("update gifts are validated and frozen with the scheduled update", () => {
   const configured = loadUpdateGiftsContent();
   assert.equal(validateUpdateGiftsContent(configured, bundle), true);
   const gift = structuredClone(findUpdateGift(configured, "v0-7-1", bundle));
-  assert.match(formatUpdateGiftPreview(gift), /5000c.*1500 SXP.*250 REP/);
-  assert.match(formatUpdateGiftPreview(null), /No gift/);
+  assert.match(formatUpdateGiftPreview(gift), /^Preview only: this card is not part of the post\nGift: 5000c.*1500 SXP.*250 REP/);
+  assert.match(formatUpdateGiftPreview(null), /^Preview only: .+\nNo gift/);
   assert.equal(findUpdateGift(configured, "no-gift", bundle), null);
   const invalidGift = (reward) => ({ version: 1, gifts: [{ update_id: "release", reward }] });
   const reward = { coins: 5, sxp: 3, rep: 1, items: { scallions: 2 }, recipes: ["butter_noodles"] };

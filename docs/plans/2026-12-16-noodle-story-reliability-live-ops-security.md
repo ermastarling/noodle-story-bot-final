@@ -904,6 +904,7 @@ Activation gate: calendar, cadence, fixed sequence, full-pool rotation policy, r
 ### Assets and indicators
 
 - Eligible items show `{item_name} {event_icon} Event`; pickers unable to render icons use `{item_name} ★ Event`.
+  - A drop-down list marks an item only while using that list scores: the Market in Moonlit Night Market, Forage in Forager's Moon, Garden seeds and ready plots in Garden Bloom Festival, the Kitchen in Brothmaker's Weekend, and Fishing in Dockside Derby.
   - Exception, decided by the maintainer 2027-01-02: in Brothmaker's Weekend the Market, its shopping list and bought broths have no marker, because only simmered broths score. The Kitchen's broth list marks eligible broths with `{item_name} ★ Event`, and the Pantry marks simmered broths with their number: `{item_name} {event_icon} Event ({count})`.
 - Art assets to create and register in `content/icons.json`:
   - [x] Counting banner — `scene_banner_counting`.
@@ -1662,6 +1663,13 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Put the event marker in every list that scores, and labelled the gift preview (maintainer's requests in the tester run)
+  - Date: 2027-01-02
+  - File(s): `src/commands/noodle.js`, `src/ui/specialsView.js`, `src/jobs/gameUpdates.js`, `test/specials-events.test.js`, `test/game-updates.test.js`, both plans
+  - Change: The fish list and the Garden's seed and harvest lists had no marker. All five lists now use one rule. The gift card in `/noodle-dev admin game_update_preview` starts with "Preview only: this card is not part of the post".
+  - Behavior impact: The forage list no longer marks items during Garden Bloom Festival, because foraging does not score then. Scoring is unchanged, and so is the scheduled post, which never had the gift card.
+  - Risk and mitigation: Display only.
+  - Verification: The new checks fail against the previous source. The full suite and the other checks run on the commit with this entry.
 - [x] Released #280 and ran the `v0-7-1` release restart (documentation only)
   - Date: 2027-01-02
   - File(s): both plans
