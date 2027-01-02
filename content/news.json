@@ -26,12 +26,47 @@
   },
   "pinned": {
     "label": "Latest Update",
-    "version": "0.6.0",
-    "date": "2026-10-30",
+    "version": "0.7.1",
+    "date": "2027-01-01",
     "classification": "player_update",
-    "summary": "Your noodle shop has more to chase and more to show off: Achievements with claimable rewards, profile Badges, a customizable Daily Menu, plus weekly giveaways, work pings, counting milestones, and seasonal announcements in the Official Server."
+    "summary": "More Ways to Cook, Grow, and Play"
   },
   "sections": [
+    {
+      "title": "January 2027",
+      "entries": [
+        {
+          "version": "0.7.1",
+          "date": "2027-01-01",
+          "classification": "player_update",
+          "changes": [
+            "**Noodle Story Specials** bring eight themed weekend events with goals and rewards: Moonlit Night Market, Forager’s Moon, Community Cook-Off, Golden Ladle Rush, Garden Bloom Festival, Brothmaker’s Weekend, Shared Table Relay, and Dockside Derby. Visit **Events** for more!",
+            "**Noodle Courier** is a rare staff member who serves cooked bowls matching available orders for your usual rewards. Level up your Courier to serve more orders per trip!",
+            "**Community Counting Channel** brings the Official Server together for milestones rewarding coins, REP, SXP, and recipe clues.",
+            "**Quest progress** is getting extra care! Missing seasonal quest credit will be compensated to eligible shops. Slash-command blessings count toward related quests and achievements, manual and automatic harvests count toward daily harvest quests.",
+            "**Upgrade and recovery flows** now explain when coins are short and offer clearer rescue and sell guidance.",
+            "**Cooking menus** show active-order ingredients in Forage and Fishing, a broths section has been added to Recipes, drop-downs are all alphabetized, and select all actionable orders on a page up to your order limit.",
+            "**Shared order menu** can now display who has contributed each ingredient for your party's success.",
+            "**Player Settings** let you manage reminders and optional buttons, party leaders can also allow members to start shared orders.",
+            "**Update gifts** - When Noodle Story receives a massive update like this one, expect a gift from the developer to claim in the **News** menu!"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "December 2026",
+      "entries": [
+        {
+          "version": "0.6.1",
+          "date": "2026-12-20",
+          "classification": "player_update",
+          "changes": [
+            "**Balance:** Several staff benefits now progress more smoothly, with clearer limits and effect descriptions.",
+            "**Refund:** Eligible shops will receive a 50% cost refund for affected staff levels and your levels stay the same."
+          ]
+        }
+      ]
+    },
     {
       "title": "October 2026",
       "entries": [
@@ -41,12 +76,10 @@
           "classification": "player_update",
           "changes": [
             "**Achievements** have arrived! Track 90 shop milestones across bowls served, gardening, fishing & foraging, blessings, quests, broth simmering, tipping, visitors, and more, then **claim your rewards** right from the Achievements menu (open it from your Stats menu or run `/noodle achievements`).",
-            "**Badge Customization** lets you show off your journey: open Customize menu → **Badges** to equip up to 7 badges each for Milestones, Achievements, and Collections on your profile.",
+            "**Badge Customization** lets you show off your journey. Open Customize menu → **Badges** to equip up to 7 badges each for Badge Milestones, Achievements, and Collections on your profile.",
             "**Daily Menu Customization** is here! Pick up to 10 learned recipes for your shop's order board menu from the new **Menu** button on the Orders Board. Select across multiple pages if you have a lot of recipes, then **Save Menu** (or cancel the draft). You can change your menu once per day after the daily reset.",
-            "**Weekly Giveaways** now run automatically in the Official Server every Wednesday: one to three contests, each open for a week, with prizes that include coins, coin packs, perks, and VALOR (official server xp). Tap **Enter Giveaway** for a chance to win, each player can win once per week.",
+            "**Weekly Giveaways** now run automatically in the Official Server every Wednesday. From one to three contests, each open for a week, with prizes that include coins, coin packs, perks, and VALOR (official server xp). Tap **Enter Giveaway** for a chance to win, each player can win once per week.",
             "A **Work Ping** now appears every two hours in the Official Server to remind you to use `/work` and earn VALOR (server xp).",
-            "The Official Server's **Counting Channel** is open: count with the community and reach special milestones to earn coins, REP, SXP, and recipe clues for your shop. A wrong number sends everyone back to 1, so count carefully!",
-            "Adjustments were made to shared orders: Shared orders limit how much one party member can contribute, so everyone gets a fair chance to help your party finish together.",
             "Recipe wording updated, it now says **Discovered** to better match how you find new recipes."
           ]
         }
@@ -120,8 +153,7 @@
       "title": "Upcoming Updates",
       "items": [
         "**Recipe Creation** - design your own recipes and share them with your party.",
-        "**More Events & Minigames** - participate in limited-time events with unique recipes, bonuses, and challenges.",
-        "**Player Settings** - set your preferences for notifications, button display, and other gameplay options.",
+        "**Weekday Events & Minigames** - participate in limited-time events with unique recipes, bonuses, and challenges.",
         "**Deeper Shop Customization** - more details to come!",
         "**Shop Pets** - more details to come!"
       ]

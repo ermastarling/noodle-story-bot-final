@@ -1,20 +1,11 @@
+import { MAX_COOK_MINIGAME_TURNS } from "./sceneStateV2.js";
 import { buildComponentsV2MenuPayload } from "./componentsV2.js";
+import { sceneButton as button } from "./sceneButton.js";
+import { applyStaffBonusesToMinigameOutcome } from "../game/cooking.js";
+import { getButtonEmoji, getIcon, normalizeComponentEmoji } from "./icons.js";
 
 function text(content) {
   return { type: 10, content: String(content ?? "").trim() || "-" };
-}
-
-function button({ sceneKey, actionKey, userId, token, arg, label, style = 2, disabled = false } = {}) {
-  const customId = arg
-    ? `noodle:v2:${sceneKey}:${actionKey}:${userId}:${token}:${arg}`
-    : `noodle:v2:${sceneKey}:${actionKey}:${userId}:${token}`;
-  return {
-    type: 2,
-    style,
-    label,
-    custom_id: customId,
-    disabled: Boolean(disabled)
-  };
 }
 
 function clampQuantity(quantity) {
@@ -26,7 +17,7 @@ function clampQuantity(quantity) {
 
 export function deriveCookMinigameTotalTurns(quantity = 1) {
   const safeQuantity = clampQuantity(quantity);
-  return Math.max(4, Math.min(20, 3 + safeQuantity));
+  return Math.max(4, Math.min(MAX_COOK_MINIGAME_TURNS, 3 + safeQuantity));
 }
 
 function clampScore(score, totalTurns) {
@@ -178,6 +169,7 @@ export function buildQualityCountsForBias({ success = 0, bias = "good" } = {}) {
 export function resolveCookOutcomeForFlow({
   v2MinigameCook = false,
   batchOutput = 0,
+  baseQuantity = null,
   minigameScore = 0,
   minigameTurns = 1,
   successBowlsOverride,
@@ -190,20 +182,25 @@ export function resolveCookOutcomeForFlow({
     return rollBatchOutcomeFn(rollBatchOutcomeArgs);
   }
 
+  // Performance only decides the bowls the player paid ingredients for; bonus bowls (e.g. Prep bonus) are never failures.
+  const paidBowls = baseQuantity == null
+    ? safeBatchOutput
+    : Math.max(0, Math.min(safeBatchOutput, Math.floor(Number(baseQuantity) || 0)));
+  const bonusBowls = safeBatchOutput - paidBowls;
   const perf = deriveCookMinigamePerformance({
     score: minigameScore,
     totalTurns: minigameTurns,
-    quantity: safeBatchOutput
+    quantity: paidBowls
   });
   const resolvedSuccess = Number.isFinite(successBowlsOverride)
-    ? Math.max(0, Math.min(safeBatchOutput, Math.floor(Number(successBowlsOverride))))
-    : perf.successBowls;
-  const success = Math.max(0, Math.min(safeBatchOutput, resolvedSuccess));
-  const failed = Math.max(0, safeBatchOutput - success);
+    ? Math.max(0, Math.min(paidBowls, Math.floor(Number(successBowlsOverride))))
+    : Math.min(paidBowls, perf.successBowls);
+  const failed = Math.max(0, paidBowls - resolvedSuccess);
+  const success = resolvedSuccess + bonusBowls;
   const bias = normalizeBias(qualityBias || perf.qualityBias);
   const qualityCounts = buildQualityCountsForBias({ success, bias });
 
-  return {
+  const baseOutcome = {
     success,
     failed,
     salvage: 0,
@@ -211,6 +208,14 @@ export function resolveCookOutcomeForFlow({
     qualityBias: bias,
     performance: perf
   };
+  const args = rollBatchOutcomeArgs ?? {};
+  if (typeof args.rng !== "function") return baseOutcome;
+  return applyStaffBonusesToMinigameOutcome(baseOutcome, {
+    tier: args.tier,
+    effects: args.effects,
+    rng: args.rng,
+    blessing: args.blessing
+  });
 }
 
 export function buildCookRecipePickerV2Message({
@@ -246,13 +251,15 @@ export function buildCookRecipePickerV2Message({
     const short = Math.max(0, Math.floor(Number(entry?.short) || 0));
     const descParts = [`${tier}`, `ready ${ready}`, `max ${cookable}`];
     if (short > 0) descParts.push(`cook ${short}`);
-    const description = descParts.join(" • ").slice(0, 100);
+    const description = String(entry?.optionDescription || descParts.join(" • ")).slice(0, 100);
+    const emoji = cookable > 0 ? normalizeComponentEmoji(getButtonEmoji("status_complete")) : null;
 
     return {
-      label: recipeName.slice(0, 100),
+      label: String(entry?.optionLabel || recipeName).slice(0, 100),
       value: recipeId,
       description,
-      default: recipeId === selectedId
+      default: recipeId === selectedId,
+      ...(emoji ? { emoji } : {})
     };
   }).filter((option) => Boolean(option.value));
 
@@ -292,10 +299,10 @@ export function buildCookRecipePickerV2Message({
     components.push({
       type: 1,
       components: [
-        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "m5", label: "-5" }),
-        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "m1", label: "-1" }),
-        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "p1", label: "+1" }),
-        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "p5", label: "+5" })
+        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "m5", label: "-5", icon: "minus5", iconOnly: true }),
+        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "m1", label: "-1", icon: "minus1", iconOnly: true }),
+        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "p1", label: "+1", icon: "plus1", iconOnly: true }),
+        button({ sceneKey, actionKey: "qty", userId: safeUserId, token: safeToken, arg: "p5", label: "+5", icon: "plus5", iconOnly: true })
       ]
     });
 
@@ -303,8 +310,8 @@ export function buildCookRecipePickerV2Message({
       components.push({
         type: 1,
         components: [
-          button({ sceneKey, actionKey: "pg", userId: safeUserId, token: safeToken, arg: "prev", label: "Prev", style: 2 }),
-          button({ sceneKey, actionKey: "pg", userId: safeUserId, token: safeToken, arg: "next", label: "Next", style: 2 })
+          button({ sceneKey, actionKey: "pg", userId: safeUserId, token: safeToken, arg: "prev", label: "Prev", icon: "back", style: 2 }),
+          button({ sceneKey, actionKey: "pg", userId: safeUserId, token: safeToken, arg: "next", label: "Next", icon: "next", style: 2 })
         ]
       });
     }
@@ -319,6 +326,7 @@ export function buildCookRecipePickerV2Message({
         userId: safeUserId,
         token: safeToken,
         label: selectedEntry ? "Cook" : "Select Recipe First",
+        icon: "cook",
         style: 3,
         disabled: !selectedEntry
       }),
@@ -328,10 +336,11 @@ export function buildCookRecipePickerV2Message({
         userId: safeUserId,
         token: safeToken,
         label: safeCookAllQuantity > 0 ? `Cook All (${safeCookAllQuantity})` : "Cook All",
+        icon: "cook",
         style: safeCanCookAll ? 3 : 2,
         disabled: !safeCanCookAll
       }),
-      button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", style: 2 })
+      button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", icon: "back", style: 2 })
     ]
   });
 
@@ -406,20 +415,69 @@ export function buildCookMinigameV2Message({
       {
         type: 1,
         components: [
-          button({ sceneKey, actionKey: "prep", userId: safeUserId, token: safeToken, label: "Prep", style: buttonStyle("prep") }),
-          button({ sceneKey, actionKey: "heat", userId: safeUserId, token: safeToken, label: "Heat", style: buttonStyle("heat") }),
-          button({ sceneKey, actionKey: "plate", userId: safeUserId, token: safeToken, label: "Plate", style: buttonStyle("plate") }),
-          button({ sceneKey, actionKey: "serve", userId: safeUserId, token: safeToken, label: "Serve", style: buttonStyle("serve") })
+          button({ sceneKey, actionKey: "prep", userId: safeUserId, token: safeToken, label: "Prep", icon: "minigame_prep", style: buttonStyle("prep") }),
+          button({ sceneKey, actionKey: "heat", userId: safeUserId, token: safeToken, label: "Heat", icon: "minigame_heat", style: buttonStyle("heat") }),
+          button({ sceneKey, actionKey: "plate", userId: safeUserId, token: safeToken, label: "Plate", icon: "minigame_plate", style: buttonStyle("plate") }),
+          button({ sceneKey, actionKey: "serve", userId: safeUserId, token: safeToken, label: "Serve", icon: "minigame_serve", style: buttonStyle("serve") })
         ]
       },
       {
         type: 1,
         components: [
-          button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", style: 2 })
+          button({ sceneKey, actionKey: "bk", userId: safeUserId, token: safeToken, label: "Back", icon: "back", style: 2 })
         ]
       }
     ]
   });
+}
+
+// Discord caps a V2 message at 40 components and 4000 text characters in total; Cook All bonus reports can exceed both.
+const COOK_RESULT_MAX_TEXT_LINES = 20;
+const COOK_RESULT_MAX_CHARS = 3500;
+export function fitCookResultLines(lines) {
+  let fitted = lines;
+  if (fitted.length > COOK_RESULT_MAX_TEXT_LINES) {
+    fitted = [...fitted.slice(0, COOK_RESULT_MAX_TEXT_LINES - 1), fitted.slice(COOK_RESULT_MAX_TEXT_LINES - 1).join("\n")];
+  }
+  let remaining = COOK_RESULT_MAX_CHARS;
+  const out = [];
+  for (const line of fitted) {
+    if (remaining <= 0) break;
+    if (line.length <= remaining) {
+      out.push(line);
+      remaining -= line.length;
+    } else {
+      out.push(`${line.slice(0, Math.max(0, remaining - 1))}…`);
+      remaining = 0;
+    }
+  }
+  return out;
+}
+
+export function buildCookBonusSummaryLines(outcomes = []) {
+  const totals = {
+    prepBonusBowls: 0,
+    doubleCraftBowls: 0,
+    doubleCraftOccurred: false,
+    failRescuedBowls: 0,
+    qualityBoostedBowls: 0
+  };
+  const safeOutcomes = Array.isArray(outcomes) ? outcomes : [];
+
+  for (const outcome of safeOutcomes) {
+    totals.prepBonusBowls += Math.max(0, Math.floor(Number(outcome?.prepBonusBowls) || 0));
+    totals.doubleCraftBowls += Math.max(0, Math.floor(Number(outcome?.doubleCraftBowls) || 0));
+    totals.doubleCraftOccurred ||= outcome?.doubleCraftOccurred === true;
+    totals.failRescuedBowls += Math.max(0, Math.floor(Number(outcome?.failRescuedBowls) || 0));
+    totals.qualityBoostedBowls += Math.max(0, Math.floor(Number(outcome?.qualityBoostedBowls) || 0));
+  }
+
+  return [
+    totals.prepBonusBowls > 0 ? `${getIcon("bowl")} Prep bonus: **+${totals.prepBonusBowls}** bowl(s).` : null,
+    totals.doubleCraftOccurred ? `${getIcon("sparkle")} Double craft! **+${totals.doubleCraftBowls}** extra bowl(s).` : null,
+    totals.failRescuedBowls > 0 ? `${getIcon("status_complete")} Fail rescue: **${totals.failRescuedBowls}** bowl(s) saved from failing.` : null,
+    totals.qualityBoostedBowls > 0 ? `${getIcon("sparkle")} Quality boost: **${totals.qualityBoostedBowls}** bowl(s) upgraded.` : null
+  ].filter(Boolean);
 }
 
 export function buildCookResultV2Message({
@@ -434,16 +492,16 @@ export function buildCookResultV2Message({
   const safeUserId = String(userId || "").trim();
   const safeToken = String(token || "").trim();
   const sceneKey = "cook.result";
-  const lines = (summaryLines || []).filter(Boolean).map((line) => String(line));
+  const lines = fitCookResultLines((summaryLines || []).filter(Boolean).map((line) => String(line)));
   const nextOnly = Boolean(tutorialNextOnly);
   const nextLabel = String(tutorialNextLabel || "").trim() || "Next Tutorial Step";
   const safePreferServe = Boolean(preferServe);
   const actionButtons = nextOnly
-    ? [button({ sceneKey, actionKey: "nxt", userId: safeUserId, token: safeToken, label: nextLabel, style: 3 })]
+    ? [button({ sceneKey, actionKey: "nxt", userId: safeUserId, token: safeToken, label: nextLabel, icon: "next", style: 3 })]
     : [
-      button({ sceneKey, actionKey: "ord", userId: safeUserId, token: safeToken, label: "Orders", style: 1 }),
-      button({ sceneKey, actionKey: "cook", userId: safeUserId, token: safeToken, label: "Cook Again", style: safePreferServe ? 2 : 3 }),
-      button({ sceneKey, actionKey: "serve", userId: safeUserId, token: safeToken, label: "Serve", style: safePreferServe ? 3 : 2 })
+      button({ sceneKey, actionKey: "ord", userId: safeUserId, token: safeToken, label: "Orders", icon: "orders", style: 1 }),
+      button({ sceneKey, actionKey: "cook", userId: safeUserId, token: safeToken, label: "Cook Again", icon: "cook", style: safePreferServe ? 2 : 3 }),
+      button({ sceneKey, actionKey: "serve", userId: safeUserId, token: safeToken, label: "Serve", icon: "serve", style: safePreferServe ? 3 : 2 })
     ];
 
   return buildComponentsV2MenuPayload({

@@ -1,0 +1,365 @@
+{
+  "version": 1,
+  "participation_minimum": 5,
+  "milestones": [5, 15, 30],
+  "rewards": {
+    "participation": { "coins": 750, "sxp": 1500, "rep": 0, "bundle": "small" },
+    "ranks": [
+      { "from": 1, "to": 1, "coins": 5000, "sxp": 7500, "rep": 500, "badge": true, "recipe_clue": { "fallback_coins": 500 }, "bundle": "standard" },
+      { "from": 2, "to": 2, "coins": 3000, "sxp": 5000, "rep": 300, "bundle": "standard" },
+      { "from": 3, "to": 3, "coins": 1500, "sxp": 2500, "rep": 100, "bundle": "standard" },
+      { "from": 4, "to": 4, "coins": 1500, "sxp": 1500, "rep": 75, "bundle": "standard" },
+      { "from": 5, "to": 5, "coins": 1250, "sxp": 1000, "rep": 50, "bundle": "standard" },
+      { "from": 6, "to": 10, "coins": 1000, "sxp": 750, "rep": 25, "bundle": "small" }
+    ]
+  },
+  "specials": [
+    {
+      "event_id": "moonlit_night_market",
+      "name": "Moonlit Night Market",
+      "tagline": "Lanterns glow over the midnight market.",
+      "description": "Pick up eligible ingredients from the market and use them in your bowls served before the weekend ends.",
+      "icon": "event_moonlit_night_market",
+      "badge_id": "event_moonlit_night_market",
+      "score_source": "market_bowls",
+      "scoring_rule": "One point for each bowl you serve that uses an eligible ingredient bought during the event.",
+      "score_name": "points",
+      "bundles": {
+        "small": {
+          "items": { "broth_glowing_miso": 10, "noodles_hand_pulled": 10 },
+          "recipes": ["moonlit_miso"]
+        },
+        "standard": {
+          "items": { "broth_black_garlic": 10, "broth_fire": 10, "broth_floral": 10, "topping_brisket": 10 },
+          "recipes": ["brisket_rich_ramen", "ember_spice_ramen", "mist_garden_udon", "spicy_black_garlic_ramen"]
+        }
+      }
+    },
+    {
+      "event_id": "foragers_moon",
+      "name": "Forager’s Moon",
+      "tagline": "The moon is high, and the fields are full of hidden flora.",
+      "description": "Forage eligible ingredients, each successful find counts, including repeat finds.",
+      "icon": "event_foragers_moon",
+      "badge_id": "event_foragers_moon",
+      "score_source": "forage_gathers",
+      "scoring_rule": "One point each time you forage and find an eligible ingredient.",
+      "score_name": "points",
+      "bundles": {
+        "small": {
+          "items": { "night_herbs": 10, "ember_peppers": 10 },
+          "recipes": ["herb_hill_udon", "hot_pepper_ramen"]
+        },
+        "standard": {
+          "items": { "star_anise": 10, "black_garlic": 10, "dew_greens": 10, "petal_garnish": 10 },
+          "recipes": ["mushroom_miso", "braised_tofu_miso", "herb_hill_udon"],
+          "recipes_with_item": { "star_anise": "starfall_grove_noodles" }
+        }
+      }
+    },
+    {
+      "event_id": "community_cook_off",
+      "name": "Community Cook-Off",
+      "tagline": "Every bowl brings your community closer to the table.",
+      "description": "Serve bowls from your shop to fill your community's shared goal. Shop owners with at least five qualifying actions are eligible for a community reward.",
+      "icon": "event_community_cook_off",
+      "badge_id": "event_community_cook_off",
+      "score_source": "bowls_served",
+      "scoring_rule": "One point for each bowl you serve from your shop.",
+      "score_name": "points",
+      "eligible_actions": "Bowls served to accepted orders, by Noodle Courier or at the Take Out Counter",
+      "community": {
+        "active_days": 14,
+        "floor": 25,
+        "per_player": 5,
+        "minimum": 5,
+        "reward": { "coins": 2000, "sxp": 3000, "rep": 200, "bundle": "large" }
+      },
+      "bundles": {
+        "small": {
+          "items": { "broth_chicken": 10, "spice_sesame_oil": 10 },
+          "recipes": ["grilled_chicken_ramen", "ginger_soft_noodles"]
+        },
+        "standard": {
+          "items": { "broth_herbal": 10, "noodles_wheat": 10, "topping_braised_tofu": 10, "topping_roasted_pork": 10 },
+          "recipes": ["herb_hill_udon", "charred_pork_noodles", "braised_tofu_miso"]
+        },
+        "large": {
+          "items": {
+            "broth_herbal": 10,
+            "broth_chicken": 10,
+            "noodles_wheat": 10,
+            "topping_braised_tofu": 10,
+            "topping_roasted_pork": 10,
+            "spice_sesame_oil": 10
+          },
+          "recipes": ["herb_hill_udon", "grilled_chicken_ramen", "charred_pork_noodles", "braised_tofu_miso", "ginger_soft_noodles"]
+        }
+      }
+    },
+    {
+      "event_id": "golden_ladle_rush",
+      "name": "Golden Ladle Rush",
+      "tagline": "Fast hands, fine bowls, happy regulars.",
+      "description": "Serve accepted orders under quality and speed rules. Successful serves count while failed attempts do not.",
+      "icon": "event_golden_ladle_rush",
+      "badge_id": "event_golden_ladle_rush",
+      "score_source": "orders_served",
+      "scoring_rule": "One point for each accepted order you serve before it expires.",
+      "score_name": "points",
+      "eligible_actions": "Orders from your order board, including those Noodle Courier serves",
+      "bundles": {
+        "small": {
+          "items": { "topping_grilled_chicken": 10, "spice_sesame_oil": 10 },
+          "recipes": ["grilled_chicken_ramen", "ginger_soft_noodles"]
+        },
+        "standard": {
+          "items": { "topping_brisket": 10, "noodles_hand_pulled": 10, "broth_beef": 10, "topping_roasted_pork": 10 },
+          "recipes": ["brisket_rich_ramen", "beef_broth_ramen", "moonlit_miso", "charred_pork_noodles"]
+        }
+      }
+    },
+    {
+      "event_id": "garden_bloom_festival",
+      "name": "Garden Bloom Festival",
+      "tagline": "Plant for tomorrow. Harvest for a brighter table.",
+      "description": "Harvest eligible garden plots during the event. Harvests count toward progress while planting alone does not.",
+      "icon": "event_garden_bloom_festival",
+      "badge_id": "event_garden_bloom_festival",
+      "score_source": "garden_harvests",
+      "scoring_rule": "One point for each plot you finish harvesting that grew an eligible ingredient.",
+      "score_name": "points",
+      "help": "Find seeds while you forage, then plant each one with a compost bag.",
+      "trial": {
+        "skill": "garden",
+        "units_per_batch": 5,
+        "conversion": { "common": 25, "uncommon": 50, "rare": 100, "epic": 200 },
+        "starter": {
+          "seeds": { "scallions": 5 },
+          "compost_bags": 5
+        }
+      },
+      "bundles": {
+        "small": {
+          "items": { "dew_greens": 10, "root_vegetables": 10 },
+          "recipes": ["braised_tofu_miso", "hearty_noodle_stew"]
+        },
+        "standard": {
+          "items": { "night_herbs": 10, "ember_peppers": 10, "black_garlic": 10, "petal_garnish": 10 },
+          "recipes": ["herb_hill_udon", "hot_pepper_ramen", "mushroom_miso"]
+        }
+      }
+    },
+    {
+      "event_id": "brothmakers_weekend",
+      "name": "Brothmaker’s Weekend",
+      "tagline": "Bring your broths to a simmer and let the bowls tell your story.",
+      "description": "Simmer special broth batches and use them in successfully served bowls to earn points.",
+      "icon": "event_brothmakers_weekend",
+      "badge_id": "event_brothmakers_weekend",
+      "score_source": "kitchen_bowls",
+      "scoring_rule": "One point for each bowl you serve with an eligible broth you simmered during the event.",
+      "score_name": "points",
+      "trial": {
+        "skill": "kitchen",
+        "units_per_batch": 1,
+        "conversion": { "common": 25, "uncommon": 50, "rare": 100, "epic": 200 }
+      },
+      "bundles": {
+        "small": {
+          "items": { "noodles_hand_pulled": 10, "topping_brisket": 10 },
+          "recipes": ["moonlit_miso", "brisket_rich_ramen"]
+        },
+        "standard": {
+          "items": { "broth_black_garlic": 10, "broth_glowing_miso": 10, "broth_seabass_butter": 10, "broth_oyster_shio": 10 },
+          "recipes": ["spicy_black_garlic_ramen", "moonlit_miso", "seabass_butter_bowl", "oyster_shio_ramen"]
+        }
+      }
+    },
+    {
+      "event_id": "shared_table_relay",
+      "name": "Shared Table Relay",
+      "tagline": "A party’s best recipe is teamwork.",
+      "description": "Complete shared orders with at least two distinct contributors. Existing leader completion rules still apply.",
+      "icon": "event_shared_table_relay",
+      "badge_id": "event_shared_table_relay",
+      "score_source": "shared_orders",
+      "scoring_rule": "One point for each shared order you add ingredients to that your party completes.",
+      "score_name": "points",
+      "eligible_actions": "Completed shared orders with at least two contributors",
+      "bundles": {
+        "small": {
+          "items": { "noodles_hand_pulled": 10, "topping_roasted_pork": 10 },
+          "recipes": ["moonlit_miso", "charred_pork_noodles"]
+        },
+        "standard": {
+          "items": { "topping_brisket": 10, "broth_seafood_hearty": 10, "clams": 10, "shrimp": 10 },
+          "recipes": ["brisket_rich_ramen", "harbor_crab_ramen", "shrimp_miso_udon"],
+          "without_fishing": {
+            "items": { "topping_brisket": 10, "broth_seafood_hearty": 10, "topping_grilled_chicken": 10, "spice_sesame_oil": 10 },
+            "recipes": ["brisket_rich_ramen", "harbor_crab_ramen", "grilled_chicken_ramen", "ginger_soft_noodles"]
+          }
+        }
+      }
+    },
+    {
+      "event_id": "dockside_derby",
+      "name": "Dockside Derby",
+      "tagline": "Cast off and discover the catch of the day.",
+      "description": "Catch eligible fish and seafood during the event weekend to add to your score.",
+      "icon": "event_dockside_derby",
+      "badge_id": "event_dockside_derby",
+      "score_source": "fishing_catches",
+      "scoring_rule": "One point each time you fish and catch something eligible.",
+      "score_name": "points",
+      "trial": {
+        "skill": "fishing",
+        "units_per_batch": 1,
+        "conversion": { "common": 25, "uncommon": 50, "rare": 100, "epic": 200 }
+      },
+      "bundles": {
+        "small": {
+          "items": { "salmon": 10, "crab": 10 },
+          "recipes": ["salmon_ocean_udon", "harbor_crab_ramen"],
+          "without_fishing": {
+            "items": { "topping_brisket": 10, "noodles_hand_pulled": 10 },
+            "recipes": ["brisket_rich_ramen", "moonlit_miso"]
+          }
+        },
+        "standard": {
+          "items": { "grouper": 10, "tuna": 10, "eel": 10, "seabass": 10 },
+          "recipes": ["grouper_miso_bowl", "tuna_eel_deluxe", "seabass_butter_bowl"],
+          "without_fishing": {
+            "items": { "night_herbs": 10, "ember_peppers": 10, "black_garlic": 10, "petal_garnish": 10 },
+            "recipes": ["herb_hill_udon", "hot_pepper_ramen", "mushroom_miso"]
+          }
+        }
+      }
+    }
+  ],
+  "instances": [
+    {
+      "instance_id": "moonlit_night_market:2027-01-02",
+      "event_id": "moonlit_night_market",
+      "starts_at": "2027-01-02T08:00:00.000Z",
+      "ends_at": "2027-01-04T08:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["noodles_wheat", "noodles_ramen", "broth_rich_stock", "topping_grilled_chicken", "spice_sesame_oil"]
+    },
+    {
+      "instance_id": "foragers_moon:2027-01-09",
+      "event_id": "foragers_moon",
+      "starts_at": "2027-01-09T08:00:00.000Z",
+      "ends_at": "2027-01-11T08:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["scallions", "carrots", "citrus_slices", "dew_greens", "black_garlic"]
+    },
+    {
+      "instance_id": "community_cook_off:2027-01-16",
+      "event_id": "community_cook_off",
+      "starts_at": "2027-01-16T08:00:00.000Z",
+      "ends_at": "2027-01-19T08:00:00.000Z",
+      "enabled": true
+    },
+    {
+      "instance_id": "golden_ladle_rush:2027-01-23",
+      "event_id": "golden_ladle_rush",
+      "starts_at": "2027-01-23T08:00:00.000Z",
+      "ends_at": "2027-01-25T08:00:00.000Z",
+      "enabled": true
+    },
+    {
+      "instance_id": "garden_bloom_festival:2027-01-30",
+      "event_id": "garden_bloom_festival",
+      "starts_at": "2027-01-30T08:00:00.000Z",
+      "ends_at": "2027-02-01T08:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["scallions", "carrots", "citrus_slices", "dew_greens", "black_garlic"]
+    },
+    {
+      "instance_id": "brothmakers_weekend:2027-02-06",
+      "event_id": "brothmakers_weekend",
+      "starts_at": "2027-02-06T08:00:00.000Z",
+      "ends_at": "2027-02-08T08:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["broth_soy", "broth_butter", "broth_chicken", "broth_beef", "broth_black_garlic"]
+    },
+    {
+      "instance_id": "shared_table_relay:2027-02-13",
+      "event_id": "shared_table_relay",
+      "starts_at": "2027-02-13T08:00:00.000Z",
+      "ends_at": "2027-02-15T08:00:00.000Z",
+      "enabled": true
+    },
+    {
+      "instance_id": "dockside_derby:2027-02-20",
+      "event_id": "dockside_derby",
+      "starts_at": "2027-02-20T08:00:00.000Z",
+      "ends_at": "2027-02-22T08:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["basa", "catfish", "clams", "crab", "eel"]
+    },
+    {
+      "instance_id": "moonlit_night_market:2027-02-27",
+      "event_id": "moonlit_night_market",
+      "starts_at": "2027-02-27T08:00:00.000Z",
+      "ends_at": "2027-03-01T08:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["broth_soy", "noodles_udon", "noodles_thin", "topping_braised_tofu", "spice_chili_oil"]
+    },
+    {
+      "instance_id": "foragers_moon:2027-03-06",
+      "event_id": "foragers_moon",
+      "starts_at": "2027-03-06T08:00:00.000Z",
+      "ends_at": "2027-03-08T08:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["scallions", "forest_mushrooms", "petal_garnish", "ember_peppers", "night_herbs"]
+    },
+    {
+      "instance_id": "community_cook_off:2027-03-13",
+      "event_id": "community_cook_off",
+      "starts_at": "2027-03-13T08:00:00.000Z",
+      "ends_at": "2027-03-16T08:00:00.000Z",
+      "enabled": true
+    },
+    {
+      "instance_id": "golden_ladle_rush:2027-03-20",
+      "event_id": "golden_ladle_rush",
+      "starts_at": "2027-03-20T08:00:00.000Z",
+      "ends_at": "2027-03-22T08:00:00.000Z",
+      "enabled": true
+    },
+    {
+      "instance_id": "garden_bloom_festival:2027-03-27",
+      "event_id": "garden_bloom_festival",
+      "starts_at": "2027-03-27T08:00:00.000Z",
+      "ends_at": "2027-03-29T08:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["scallions", "forest_mushrooms", "petal_garnish", "ember_peppers", "night_herbs"]
+    },
+    {
+      "instance_id": "brothmakers_weekend:2027-04-03",
+      "event_id": "brothmakers_weekend",
+      "starts_at": "2027-04-03T08:00:00.000Z",
+      "ends_at": "2027-04-05T08:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["broth_soy", "broth_chili", "broth_citrus_infused", "broth_floral", "broth_fire"]
+    },
+    {
+      "instance_id": "shared_table_relay:2027-04-10",
+      "event_id": "shared_table_relay",
+      "starts_at": "2027-04-10T08:00:00.000Z",
+      "ends_at": "2027-04-12T08:00:00.000Z",
+      "enabled": true
+    },
+    {
+      "instance_id": "dockside_derby:2027-04-17",
+      "event_id": "dockside_derby",
+      "starts_at": "2027-04-17T08:00:00.000Z",
+      "ends_at": "2027-04-19T08:00:00.000Z",
+      "enabled": true,
+      "eligible_item_ids": ["flounder", "mackerel", "oysters", "grouper", "salmon"]
+    }
+  ],
+  "announced": []
+}

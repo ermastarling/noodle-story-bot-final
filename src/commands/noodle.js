@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { REST } from "@discordjs/rest";
 import {
@@ -12,7 +12,11 @@ import {
   FORAGE_ITEM_IDS,
   RARE_FORAGE_ITEM_IDS
 } from "../game/forage.js";
-import { addIngredientsToInventory, removeIngredientsFromInventory, checkIngredientCapacity } from "../game/inventory.js";
+import {
+  addIngredientsToInventory, removeIngredientsFromInventory, checkIngredientCapacity,
+  normalizeIngredientType as resolveIngredientType, getIngredientCountsByType as countIngredientTypes,
+  getIngredientCapacitiesByType
+} from "../game/inventory.js";
 import {
   advanceTutorial,
   ensureTutorial as _ensureTutorial,
@@ -46,12 +50,14 @@ import {
   loadDecorSetsContent,
   loadEventsContent,
   loadNewsContent,
-  loadGameUpdatesContent
+  loadGameUpdatesContent,
+  loadUpdateGiftsContent,
 } from "../content/index.js";
 import { buildSettingsMap } from "../settings/resolve.js";
 import {
   openDb,
   getPlayer,
+  invalidatePlayerCache,
   upsertPlayer,
   deletePlayerProfiles,
   getServer,
@@ -62,36 +68,78 @@ import {
   repairGlobalPlayerProfileFromLegacy
 } from "../db/index.js";
 import { withLock } from "../infra/locks.js";
+import { sendPrivateInteractionPayload, sendSlashInteractionPayload } from "../infra/slashInteractionResponse.js";
+import { markPublicResponseResolved } from "../infra/interactionErrorResponse.js";
+import { formatUptime, getHealthSnapshot } from "../infra/healthSnapshot.js";
+import { mutatePlayerWithLock } from "../infra/playerMutation.js";
 import { emitTelemetry } from "../infra/telemetry.js";
 import { makeIdempotencyKey, getIdempotentResult, putIdempotentResult } from "../infra/idempotency.js";
 import { newPlayerProfile, trackLastKitchen } from "../game/player.js";
 import { newServerState } from "../game/server.js";
-import { computeActiveSeason } from "../game/seasons.js";
+import { isRecipeCookAvailableForCurrentSeasonEvent, resolveEffectiveSeason, resolveSeasonOccurrence } from "../game/seasons.js";
 import { rollMarket, rollPlayerMarketStock, sellPrice, MARKET_ITEM_IDS } from "../game/market.js";
+import { hasSkillAccess, prepareSpecialTrial, recordTrialItems } from "../game/specialTrial.js";
+import { creditSpecialPoints, takeSpecialNotices } from "../game/specialsNotices.js";
+import { specialsSchedule } from "../game/specialsSchedule.js";
+import {
+  allocateSpecialBowls,
+  getActionPoints,
+  getGatherPoints,
+  getHarvestPoints,
+  getLiveSpecial,
+  getSpecialRecipeIds,
+  getSpecialStock,
+  getNextMonthSpecials,
+  getUpcomingSpecials,
+  isEventRewardRecipe,
+  markSpecialBowls,
+  mergeSpecialBowls,
+  recordSpecialBroths,
+  recordSpecialPurchase,
+  SCORE_SOURCES,
+  takeSpecialBowl,
+  useSpecialIngredient
+} from "../game/specials.js";
+import {
+  claimSpecialRewards,
+  finalizeDueSpecials,
+  getCommunityProgress,
+  getLatestEndedSpecial,
+  getSpecialLeaderboard,
+  getSpecialStanding,
+  listClaimableSpecialRewards,
+  recordServeActivity
+} from "../game/specialsLedger.js";
 import {
   ensureDailyOrdersForPlayer,
   computeOrderCount,
   generateOrderPageForPlayer,
   findOrderByToken,
   getOrdersMeta,
+  isOrderBoardExhausted,
   markOrderConsumed,
   ensureUnlimitedOrdersBuffer
 } from "../game/orders.js";
 import {
   DAILY_ORDER_MENU_MAX_RECIPES,
+  clearDailyOrderMenu,
   setDailyOrderMenu,
   shouldCommitDailyOrderMenu
 } from "../game/dailyMenu.js";
-import { recordGiveawayEntry } from "../game/giveaways.js";
+import { getCurrentWeeklyGiveawayEntries, recordGiveawayEntry } from "../game/giveaways.js";
 import {
   buildValorFulfillmentConfirmation,
   claimValorFulfillmentConfirmation,
   completeValorFulfillmentConfirmation,
-  markValorFulfillmentConfirmationUnknown
+  isDeliveryRefused,
+  markValorFulfillmentConfirmationFailed,
+  openGiveawayWinnerThread
 } from "../jobs/weeklyGiveaways.js";
 import {
   buildGameUpdatePayload,
   findGameUpdate,
+  findUpdateGift,
+  formatUpdateGiftPreview,
   parseScheduledAt,
   resolveGameUpdateSettings,
   scheduleGameUpdate
@@ -100,6 +148,7 @@ import { reconcileScheduledDelivery } from "../jobs/scheduledDelivery.js";
 import { computeServeRewards, applySxpLevelUp } from "../game/serve.js";
 import {
   STARTER_PROFILE,
+  FALLBACK_RECIPE_ID,
   CLUES_TO_UNLOCK_RECIPE,
   INGREDIENT_CAPACITY_BASE,
   BOWL_STORAGE_CAPACITY_BASE,
@@ -107,8 +156,12 @@ import {
   PROFILE_BADGES_SHOWN as _PROFILE_BADGES_SHOWN,
   PROFILE_COLLECTIONS_SHOWN as _PROFILE_COLLECTIONS_SHOWN
 } from "../constants.js";
+import {
+  COURIER_COPY, getCourierLevel, getCourierOrderLimit, sortAcceptedForCourier, sortBoardForCourier
+} from "../game/courier.js";
+import { compareNames } from "../util/compareNames.js";
 import { nowTs, dayKeyUTC, parseYYYYMMDD } from "../util/time.js";
-import { normalizeRawContainerPayload } from "../util/rawPayload.js";
+import { normalizeRawContainerPayload, dedupeComponentCustomIds } from "../util/rawPayload.js";
 import { containsProfanity } from "../util/profanity.js";
 import {
   formatNewsVersion,
@@ -120,10 +173,12 @@ import {
 import { socialMainMenuRow as _socialMainMenuRow, socialMainMenuRowNoProfile } from "./noodleSocial.js";
 import {
   getUserActiveParty,
+  setPartyMembersCanStartOrders,
   getActiveBlessing,
   clearExpiredBlessings,
   BLESSING_EFFECTS,
   repairPartyRecord,
+  migratePartyToServer,
   getActiveSharedOrderByParty
 } from "../game/social.js";
 import {
@@ -147,16 +202,19 @@ import {
   claimTakeoutEarnings,
   openTakeoutShift,
   startTakeoutShiftWithCoverage,
-  processTakeoutCatchup
+  catchUpTakeoutBeforeQuestCredit,
+  processTakeoutCatchupAroundQuestRotation
 } from "../game/takeout.js";
 import {
   applyResilienceMechanics,
   getAvailableRecipes,
+  getLearnedRecipes,
   clearTemporaryRecipes,
   getPityDiscount,
   consumeFailStreakRelief,
   checkRepFloorBonus as _checkRepFloorBonus,
-  updateFailStreak
+  updateFailStreak,
+  RESCUE_DEFERRED_COPY
 } from "../game/resilience.js";
 import { applyTimeCatchup } from "../game/timeCatchup.js";
 import { applySeasonRolloverReward } from "../game/seasonRollover.js";
@@ -168,10 +226,12 @@ import {
   unlockRecipeForPlayer
 } from "../game/discovery.js";
 import { makeStreamRng } from "../util/rng.js";
-import { applyQuestProgress, ensureQuests, claimCompletedQuests, getQuestSummary } from "../game/quests.js";
+import { applyQuestProgress, buildQuestOptions, ensureQuests, claimCompletedQuests, getQuestSummary } from "../game/quests.js";
+import { getQuestClaimCandidates } from "../game/questCompensation.js";
 import { claimDailyReward, hasDailyRewardAvailable } from "../game/daily.js";
 import { triggerDailyRewardReminderTest } from "../jobs/dailyRewardReminders.js";
 import { getVoteRewardStatus, claimVoteRewards, getVotePlatformStatusLines, getDisplayVotePlatformPages } from "../game/voteRewards.js";
+import { checkUpdateGiftItemCapacity, claimUpdateGift, formatUpdateGiftRewardSummary, getClaimableUpdateGift } from "../game/updateGiftClaim.js";
 import { ensureBadgeState, getBadgeById, getOwnedBadges, unlockBadges, grantTemporaryBadge, grantEventBadgesForKnownRecipes } from "../game/badges.js";
 import {
   applyCollectionProgressOnServe,
@@ -187,6 +247,7 @@ import {
   claimAchievementReward,
   evaluatePlayerAchievements,
   getAchievementPage,
+  getAchievementProgress,
   getVisibleAchievements
 } from "../game/achievements.js";
 import {
@@ -219,7 +280,7 @@ import {
   getCookBatchOutput,
   rollCookBatchOutcome,
   getQualityMultiplier,
-  rollCookQuality
+  rollCookQualityDetailed
 } from "../game/cooking.js";
 import {
   calculateCombinedEffects,
@@ -233,7 +294,6 @@ import { getActiveEvent, getActiveEventEffects, getEventWindow, getActiveEventRe
 import { calculateStaffEffects } from "../game/staff.js";
 import {
   ensureGardenState,
-  isGardenUnlocked,
   getGardenUnlockState,
   acknowledgeGardenUnlock,
   addSeeds,
@@ -267,7 +327,7 @@ import {
   applyFishingDrops,
   FISHING_RECIPE_IDS,
   unlockFishingRecipesFromDrops,
-  FISHING_BASE_COOLDOWN_MS,
+  getFishingCooldownMs,
   FISHING_UNLOCK_LEVEL,
   RARE_FISHING_ITEM_IDS,
   FISHING_ITEM_IDS,
@@ -292,7 +352,7 @@ import {
   KITCHEN_UNLOCK_LEVEL
 } from "../game/kitchen.js";
 import { theme } from "../ui/theme.js";
-import { getIcon, getIconUrl, getButtonEmoji, resolveIcon, getSceneBannerUrl } from "../ui/icons.js";
+import { getIcon, getIconUrl, getButtonEmoji, normalizeComponentEmoji, resolveIcon, getSceneBannerUrl } from "../ui/icons.js";
 import {
   buildComponentsV2MenuPayload,
   buildComponentsV2PayloadWithNoticeCards,
@@ -306,9 +366,18 @@ import {
 } from "../ui/componentsV2.js";
 import { resolvePreferredGuildId } from "../util/guildConfig.js";
 import { isV2OwnerMismatch, parseV2CustomId } from "../ui/sceneRoutingV2.js";
-import { getSceneState, putSceneState } from "../ui/sceneStateV2.js";
+import { MAX_COOK_MINIGAME_TURNS, getSceneState, putSceneState } from "../ui/sceneStateV2.js";
 import { buildOrdersBoardV2Message } from "../ui/ordersBoardV2.js";
 import { buildDailyMenuV2Message } from "../ui/dailyMenuV2.js";
+import {
+  buildSpecialClaimCards,
+  buildSpecialClaimMessage,
+  buildSpecialsLeaderboardPage,
+  buildSpecialsPage,
+  buildSpecialsSchedulePage,
+  formatSpecialItemName,
+  formatSpecialItemPickerName
+} from "../ui/specialsView.js";
 import { buildAchievementsV2Message } from "../ui/achievementsV2.js";
 import { buildProfileBadgesV2Message, getProfileBadgePage } from "../ui/profileBadgesV2.js";
 import {
@@ -323,6 +392,7 @@ import {
   createCookRunToken,
   evaluateCookMinigameTurn,
   buildCookRecipePickerV2Message,
+  buildCookBonusSummaryLines,
   buildCookResultV2Message,
   deriveCookMinigameTotalTurns,
   deriveCookMinigamePerformance,
@@ -336,6 +406,7 @@ import {
   deriveCancelOutcome
 } from "../ui/cancelFlowV2.js";
 import {
+  buildProfileCardComponents,
   buildProfileHomeV2Message,
   buildProfileEditV2Message,
   buildSpecializationListV2Message,
@@ -344,6 +415,9 @@ import {
   buildSpecializationUpdatedV2Message,
   buildDecorSetsV2Message
 } from "../ui/profileFlowV2.js";
+import { buildPlayerSettingsV2Message } from "../ui/settingsV2.js";
+import { getPlayerSettings, setPlayerSetting } from "../game/playerSettings.js";
+import { applyMenuPreference } from "../infra/menuPreference.js";
 import discordPkg from "discord.js";
 import { SlashCommandBuilder } from "@discordjs/builders";
 const {
@@ -355,6 +429,7 @@ const {
   TextInputComponent,
   Constants
 } = discordPkg;
+const MESSAGE_FLAG_EPHEMERAL = MessageFlags?.Ephemeral ?? (1 << 6);
 
 // Temporary cache for multibuy selections to avoid custom ID length limits
 const multibuyCacheV2 = new Map();
@@ -366,14 +441,12 @@ const compostSelectionCache = new Map();
 // Temporary cache for takeout menu draft selections across paginated picker pages
 const takeoutMenuSelectionCache = new Map();
 // Temporary cache for accept-order draft selections across paginated picker pages
-const acceptOrderSelectionCache = new Map();
 // Temporary cache for cancel-order draft selections across paginated picker pages
 const cancelOrderSelectionCache = new Map();
 const v2LoopTracker = new Map();
 
 const SELECTION_CACHE_TTL_MS = 5 * 60 * 1000;
 const TAKEOUT_MENU_SELECTION_CACHE_TTL_MS = 30 * 60 * 1000;
-const ACCEPT_ORDER_SELECTION_CACHE_TTL_MS = 15 * 60 * 1000;
 const CANCEL_ORDER_SELECTION_CACHE_TTL_MS = 15 * 60 * 1000;
 
 function makeSelectionToken() {
@@ -421,78 +494,14 @@ function writeTakeoutMenuDraftSelection({ serverId, userId, selectedRecipeIds = 
   });
 }
 
+function hasTakeoutMenuDraftSelection({ serverId, userId, kind = "takeout" } = {}) {
+  purgeExpiredSelectionCache(takeoutMenuSelectionCache);
+  return takeoutMenuSelectionCache.has(getTakeoutMenuSelectionCacheKey(serverId, userId, kind));
+}
+
 function clearTakeoutMenuDraftSelection({ serverId, userId, kind = "takeout" } = {}) {
   const key = getTakeoutMenuSelectionCacheKey(serverId, userId, kind);
   takeoutMenuSelectionCache.delete(key);
-}
-
-function getAcceptOrderSelectionCacheKey(serverId, userId) {
-  return `${String(serverId || "")}:${String(userId || "")}`;
-}
-
-function normalizeAcceptOrderDraftSelection(ids = [], availableOrderIds = []) {
-  const availableSet = new Set((availableOrderIds || []).map((id) => String(id || "").trim()).filter(Boolean));
-  const out = [];
-  const seen = new Set();
-  for (const rawId of ids || []) {
-    const id = String(rawId || "").trim();
-    if (!id || seen.has(id) || !availableSet.has(id)) continue;
-    seen.add(id);
-    out.push(id);
-  }
-  return out;
-}
-
-function readAcceptOrderDraftSelection({ serverId, userId, availableOrderIds = [] } = {}) {
-  purgeExpiredSelectionCache(acceptOrderSelectionCache);
-  const key = getAcceptOrderSelectionCacheKey(serverId, userId);
-  const cached = acceptOrderSelectionCache.get(key);
-  const cachedIds = Array.isArray(cached?.selectedOrderIds) ? cached.selectedOrderIds : [];
-  if (!Array.isArray(availableOrderIds) || availableOrderIds.length === 0) {
-    return [...new Set(cachedIds.map((id) => String(id || "").trim()).filter(Boolean))];
-  }
-  return normalizeAcceptOrderDraftSelection(cachedIds, availableOrderIds);
-}
-
-function writeAcceptOrderDraftSelection({ serverId, userId, selectedOrderIds = [] } = {}) {
-  const key = getAcceptOrderSelectionCacheKey(serverId, userId);
-  acceptOrderSelectionCache.set(key, {
-    selectedOrderIds: [...selectedOrderIds],
-    expiresAt: Date.now() + ACCEPT_ORDER_SELECTION_CACHE_TTL_MS
-  });
-}
-
-function clearAcceptOrderDraftSelection({ serverId, userId } = {}) {
-  const key = getAcceptOrderSelectionCacheKey(serverId, userId);
-  acceptOrderSelectionCache.delete(key);
-}
-
-function mergeAcceptOrderPageSelection({ availableOrderIds = [], currentSelectedOrderIds = [], _pageOrderIds = [], pageSelectedOrderIds = [] } = {}) {
-  const availableSet = new Set((availableOrderIds || []).map((id) => String(id || "").trim()).filter(Boolean));
-  const pageSet = new Set((_pageOrderIds || []).map((id) => String(id || "").trim()).filter(Boolean));
-  const pageSelectedSet = new Set((pageSelectedOrderIds || []).map((id) => String(id || "").trim()).filter(Boolean));
-
-  const merged = [];
-  const seen = new Set();
-
-  for (const rawId of currentSelectedOrderIds || []) {
-    const id = String(rawId || "").trim();
-    if (!id || seen.has(id)) continue;
-    if (!availableSet.has(id)) continue;
-    if (pageSet.has(id)) continue;
-    seen.add(id);
-    merged.push(id);
-  }
-
-  for (const rawId of pageSelectedSet) {
-    const id = String(rawId || "").trim();
-    if (!id || seen.has(id)) continue;
-    if (!availableSet.has(id)) continue;
-    seen.add(id);
-    merged.push(id);
-  }
-
-  return merged;
 }
 
 function getCancelOrderSelectionCacheKey(serverId, userId) {
@@ -594,13 +603,30 @@ function normalizeSeasonTag(value) {
   return normalized || null;
 }
 
+// What the player can use now: a permanent unlock, or temporary access during a Special. Upgrades, staff
+// and fish recipes check the permanent unlock instead.
+function canUseSkill(player, skill) {
+  return hasSkillAccess(player, skill, { schedule: specialsSchedule, now: nowTs() });
+}
+
+function getKitchenAccess(player) {
+  return { ...getKitchenUnlockState(player), unlocked: canUseSkill(player, "kitchen") };
+}
+
+function getFishingAccess(player) {
+  return { ...getFishingUnlockState(player), unlocked: canUseSkill(player, "fishing") };
+}
+
 function syncServerSeasonFromSettings(serverState, settings) {
-  const computedSeason = normalizeSeasonTag(computeActiveSeason(settings));
   const activeEvent = getActiveEvent(eventsContent, serverState);
-  const eventSeason = normalizeSeasonTag(activeEvent?.season);
-  const effectiveSeason = eventSeason || computedSeason;
+  const effectiveSeason = resolveEffectiveSeason(settings, activeEvent);
   serverState.season = effectiveSeason;
   return effectiveSeason;
+}
+
+function seasonOccurrenceResolver(serverState, settings) {
+  const activeEvent = getActiveEvent(eventsContent, serverState);
+  return (ts) => resolveSeasonOccurrence(settings, activeEvent, ts);
 }
 
 function applyUnlockNoticeEmbeds(payload = {}, player, user, { consumeSeatingNotice = false, consumeSubscriptionNotice = false } = {}) {
@@ -859,6 +885,11 @@ function enqueuePersistentV2NoticeCards(player, notices = []) {
   return true;
 }
 
+// Saves event points and queues milestone cards. Runs inside the transaction of the action that earned them.
+function awardSpecial(player, options) {
+  enqueuePersistentV2NoticeCards(player, creditSpecialPoints(db, player, { ...options, bundle: content }));
+}
+
 function resolvePersistentV2NoticeCards(player, menuKey) {
   const notifications = ensurePersistentV2NoticeState(player);
   if (!notifications) return { notices: [], changed: false };
@@ -934,7 +965,7 @@ function applyPersistentNoticeCards(payload = {}, notices = []) {
     }
 
     const { components, flags, ...rest } = updated;
-    const ephemeralFromFlags = (Number(flags) & MessageFlags.Ephemeral) !== 0;
+    const ephemeralFromFlags = (Number(flags) & MESSAGE_FLAG_EPHEMERAL) !== 0;
     updated = {
       ...rest,
       mainComponents: extractedMain,
@@ -968,12 +999,6 @@ const TextInputStyle = {
   Paragraph: Constants?.TextInputStyles?.PARAGRAPH ?? 2
 };
 
-const PROTEIN_ITEM_IDS = new Set([
-  "topping_roasted_pork",
-  "topping_grilled_chicken",
-  "topping_braised_tofu",
-  "topping_brisket"
-]);
 const SELLABLE_ITEM_IDS = new Set([...MARKET_ITEM_IDS, ...FISHING_ITEM_IDS]);
 
 const LEGACY_RECIPE_ID_ALIASES = {
@@ -1549,6 +1574,7 @@ function buildHelpPage({ page, userId, user }) {
             "• `/noodle-staff` — Hire, level, and manage your staff.",
             "• `/noodle specialize` — Choose a shop specialization.",
             "• Shop Name & Tagline buttons — Edit shop name/tagline.",
+            "• Settings button — Choose your reminders and menu buttons.",
             "• Store button — Open the premium store."
           ].join("\n"),
           inline: true
@@ -1621,17 +1647,15 @@ function buildHelpPage({ page, userId, user }) {
       .setCustomId(`noodle:help:page:${userId}:${prevPage}`)
       .setLabel("Prev")
       .setEmoji(getButtonEmoji("back"))
-      .setStyle(ButtonStyle.Secondary)
-      .setDisabled(!hasMultiplePages),
+      .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle:help:page:${userId}:${nextPage}`)
       .setLabel("Next")
       .setEmoji(getButtonEmoji("next"))
       .setStyle(ButtonStyle.Secondary)
-      .setDisabled(!hasMultiplePages)
   );
 
-  const rows = [row];
+  const rows = hasMultiplePages ? [row] : [];
   if (current.supportUrl) {
     const supportRow = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
@@ -1659,6 +1683,7 @@ function buildDmReminderComponents({ userId, serverId, channelUrl, optOut }) {
     new ButtonBuilder()
       .setCustomId(`noodle:dm:reminders_toggle:${userId}:${serverId}`)
       .setLabel(optOut ? "Enable reminders" : "Disable reminders")
+      .setEmoji(getButtonEmoji(optOut ? "status_complete" : "cancel"))
       .setStyle(optOut ? ButtonStyle.Success : ButtonStyle.Secondary)
   );
   return [row];
@@ -1953,10 +1978,12 @@ function gardenPageRow(userId, page = 0) {
     new ButtonBuilder()
       .setCustomId(`noodle:nav:garden:${userId}:0`)
       .setLabel("Plots")
+      .setEmoji(getButtonEmoji("planted"))
       .setStyle(page === 0 ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle:nav:garden:${userId}:1`)
       .setLabel("Seeds / Compost")
+      .setEmoji(getButtonEmoji("seeds"))
       .setStyle(page === 1 ? ButtonStyle.Primary : ButtonStyle.Secondary)
   );
 }
@@ -1976,6 +2003,35 @@ function formatAutoHarvestNote(autoHarvestResult, content) {
     ? `${getIcon("seeds")} Seeds tucked away while tending:\n${seeded.map(([seedId, qty]) => `• **${qty}×** ${getSeedDisplayName(seedId, content)}`).join("\n")}`
     : null;
   return [harvestLine, seedLine].filter(Boolean).join("\n");
+}
+
+function catchUpTakeout(player, { userId, serverId, server, now = nowTs() }) {
+  catchUpTakeoutBeforeQuestCredit(player, {
+    userId, serverId, server, now, content, questsContent, eventsContent,
+    settings: buildSettingsMap(settingsCatalog, server.settings)
+  });
+}
+
+// Points for emptied plots, and the trial record of what was picked.
+function creditHarvest(player, harvest, { serverId, userId, now }) {
+  const live = getLiveSpecial(specialsSchedule, now);
+  recordTrialItems(player, live, "garden", harvest.added);
+  awardSpecial(player, { live, serverId, userId, points: getHarvestPoints(live, harvest.completedYields), now });
+}
+
+function autoHarvestWithQuestProgress(player, { serverId, userId }, effects, now, questOptions) {
+  const result = autoHarvestReadyPlots(player, content, effects, {
+    now,
+    capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, player, effects)
+  });
+  if (result.completedPlots > 0) {
+    applyQuestProgress(player, questsContent, userId, {
+      type: "garden_harvest",
+      amount: result.completedPlots
+    }, now, questOptions);
+  }
+  creditHarvest(player, result, { serverId, userId, now });
+  return result;
 }
 
 function chunkTextByLength(text, maxLen = 900) {
@@ -2408,8 +2464,8 @@ function noodleProfileEditRow(userId, { specializationsAvailable = false } = {})
     new ButtonBuilder().setCustomId(`noodle:profile:edit_shop_name:${userId}`).setLabel("Shop Name").setEmoji(getButtonEmoji("note")).setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId(`noodle:profile:edit_tagline:${userId}`).setLabel("Tagline").setEmoji(getButtonEmoji("tag")).setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId(`noodle:nav:specialize:${userId}`).setLabel("Specializations").setEmoji(getButtonEmoji("sparkle")).setStyle(specializationsAvailable ? ButtonStyle.Success : ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId(`noodle:action:store:${userId}`).setLabel("Store").setEmoji(getButtonEmoji("cart")).setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId(`noodle:nav:badges:${userId}`).setLabel("Badges").setEmoji(getButtonEmoji("badges")).setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId(`noodle:nav:badges:${userId}`).setLabel("Badges").setEmoji(getButtonEmoji("badges")).setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(`noodle:action:store:${userId}`).setLabel("Store").setEmoji(getButtonEmoji("cart")).setStyle(ButtonStyle.Success)
   );
 }
 
@@ -2424,6 +2480,7 @@ function noodleSpecializeSelectRow(userId) {
     new ButtonBuilder()
       .setCustomId(`noodle:profile:specialize_select:${userId}`)
       .setLabel("Select Specialization")
+      .setEmoji(getButtonEmoji("sparkle"))
       .setStyle(ButtonStyle.Primary)
   );
 }
@@ -2447,7 +2504,7 @@ new ButtonBuilder().setCustomId(`noodle:action:quests_claim:${userId}`).setLabel
 }
 
 function hasClaimableQuests(player) {
-return Object.values(player?.quests?.active ?? {}).some((quest) => quest?.completed_at && !quest?.claimed_at);
+return getQuestClaimCandidates(player).some((quest) => quest?.completed_at && !quest?.claimed_at);
 }
 
 function noodleQuestsMenuRow(userId, { showClaim, showDaily, showQuests } = {}) {
@@ -2508,6 +2565,77 @@ function noodleAboutNewsNavRow(userId, { active = "news" } = {}) {
   );
 }
 
+// Details of the running seasonal event, shown on `/noodle season`. Specials have their own page.
+function buildSeasonalEventSection(server, player) {
+  if (!server.active_event_id) return "";
+  const knownRecipeIds = new Set(getAvailableRecipes(player));
+  const activeEvent = getActiveEvent(eventsContent, server);
+  const activeEventName = activeEvent?.name ?? server.active_event_id;
+  const activeEventTagline = activeEvent?.tagline ? `_${activeEvent.tagline}_` : null;
+  const activeEventDetails = activeEvent?.description ?? null;
+  const eventWindow = activeEvent ? getEventWindow(activeEvent) : { start: null, end: null };
+  const startStamp = Number.isFinite(eventWindow.start) ? `<t:${Math.floor(eventWindow.start / 1000)}:f>` : null;
+  const endStamp = Number.isFinite(eventWindow.end) ? `<t:${Math.floor(eventWindow.end / 1000)}:f>` : null;
+  const activeEventWindow = startStamp && endStamp
+    ? `${startStamp} - ${endStamp}`
+    : startStamp
+      ? `${startStamp} - ?`
+      : endStamp
+        ? `? - ${endStamp}`
+        : null;
+  const activeEventLines = [
+    `Event active: **${activeEventName}**`,
+    activeEventTagline,
+    activeEventWindow,
+    activeEventDetails,
+    "Rewards apply to any order served during the event & unlocking an event scroll grants a badge!"
+  ].filter(Boolean);
+
+  const rewardEffects = activeEvent?.effects?.rewards ?? {};
+  const rewardEntries = [];
+  const rewardMultiplierLabels = [
+    { key: "coins_mult", label: "Coins" },
+    { key: "sxp_mult", label: "SXP" },
+    { key: "rep_mult", label: "REP" }
+  ];
+  for (const { key, label } of rewardMultiplierLabels) {
+    const mult = Number(rewardEffects[key]);
+    if (!Number.isFinite(mult) || mult === 1) continue;
+    const pct = Math.round((mult - 1) * 100);
+    const sign = pct >= 0 ? "+" : "";
+    rewardEntries.push(`${label}: ${sign}${pct}%`);
+  }
+  const rewardBonusLabels = [
+    { key: "coins_bonus", label: "Coins" },
+    { key: "sxp_bonus", label: "SXP" },
+    { key: "rep_bonus", label: "REP" }
+  ];
+  for (const { key, label } of rewardBonusLabels) {
+    const bonus = Number(rewardEffects[key]);
+    if (!Number.isFinite(bonus) || bonus === 0) continue;
+    const sign = bonus >= 0 ? "+" : "";
+    rewardEntries.push(`${label}: ${sign}${bonus}`);
+  }
+  const rewardsSection = rewardEntries.length
+    ? `**Rewards**\n${rewardEntries.map((entry) => `• ${entry}`).join("\n")}`
+    : "**Rewards**\n_No event rewards listed._";
+
+  const eventRecipes = activeEvent?.event_recipes ?? [];
+  const recipesSection = eventRecipes.length
+    ? `**Special Event Recipes**\n${eventRecipes
+        .map((recipe) => {
+          const tier = recipe?.tier ? ` (${recipe.tier})` : "";
+          const recipeId = recipe?.recipe_id ?? recipe?.id ?? null;
+          const collected = recipeId && knownRecipeIds.has(recipeId);
+          const collectedIcon = collected ? `${getIcon("status_complete")} ` : "";
+          return `• ${collectedIcon}**${recipe?.name ?? recipeId ?? "Unknown"}**${tier}`;
+        })
+        .join("\n")}`
+    : "**Special Event Recipes**\n_No special event recipes listed._";
+
+  return `${activeEventLines.join("\n")}\n\n${rewardsSection}\n\n${recipesSection}`;
+}
+
 function noodleAboutNewsBackRow(userId) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -2528,14 +2656,24 @@ function noodleNewsPageRow(userId, page = 0, totalPages = 1) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`noodle:nav:news:${userId}:${prevPage}`)
-      .setLabel("Prev Update")
+      .setLabel("Prev")
       .setEmoji(getButtonEmoji("back"))
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle:nav:news:${userId}:${nextPage}`)
-      .setLabel("Next Update")
+      .setLabel("Next")
       .setEmoji(getButtonEmoji("next"))
       .setStyle(ButtonStyle.Secondary)
+  );
+}
+
+function noodleUpdateGiftClaimRow(userId, updateId) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`noodle:action:update_gift_claim:${userId}:${updateId}`)
+      .setLabel("Claim Gift")
+      .setEmoji(getButtonEmoji("daily_reward"))
+      .setStyle(ButtonStyle.Success)
   );
 }
 
@@ -2564,7 +2702,38 @@ new ButtonBuilder().setCustomId(`noodle:nav:orders:${userId}`).setLabel("Back").
 );
 }
 
-function noodleOrdersActionRow(userId, { highlightAccept = true, disableAccept = false, disableServe = false } = {}) {
+// Keeps the board's action rows on an all-failed serve so the player is never left without buttons.
+function buildServeFailurePayload({ userId, embed, hasAcceptedOrders = false, serveReady = false, useV2 = true } = {}) {
+  const payload = {
+    content: " ",
+    components: [
+      noodleOrdersActionRow(userId, { highlightAccept: false, disableServe: !hasAcceptedOrders, serveReady }),
+      noodleMainMenuRow(userId)
+    ],
+    mainComponents: legacyEmbedsToV2TextComponentsForLegacy([embed]),
+    notices: []
+  };
+  return useV2 ? convertLegacyEmbedPayloadToComponentsV2(payload) : payload;
+}
+
+function getServeButtonStyle({ disableServe, serveReady }) {
+  if (disableServe) return ButtonStyle.Secondary;
+  return serveReady ? ButtonStyle.Success : ButtonStyle.Primary;
+}
+
+const getCourierButtonStyle = ({ ready, disabled }) => (ready && !disabled ? ButtonStyle.Success : ButtonStyle.Secondary);
+
+function courierButton(userId, { ready = false, disabled = false } = {}) {
+  return new ButtonBuilder()
+    .setCustomId(`noodle:nav:courier:${userId}`)
+    .setLabel("Courier")
+    .setEmoji(getButtonEmoji("staff_noodle_courier"))
+    .setStyle(getCourierButtonStyle({ ready, disabled }))
+    .setDisabled(disabled);
+}
+
+// `courier` is null until the Courier is hired.
+function noodleOrdersActionRow(userId, { highlightAccept = true, disableAccept = false, disableServe = false, serveReady = false, courier = null } = {}) {
   const acceptStyle = disableAccept ? ButtonStyle.Secondary : (highlightAccept ? ButtonStyle.Success : ButtonStyle.Secondary);
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -2574,11 +2743,12 @@ function noodleOrdersActionRow(userId, { highlightAccept = true, disableAccept =
       .setStyle(acceptStyle)
       .setDisabled(disableAccept),
     new ButtonBuilder().setCustomId(`noodle:pick:cook:${userId}`).setLabel("Cook").setEmoji(getButtonEmoji("cook")).setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(disableServe ? ButtonStyle.Secondary : ButtonStyle.Primary).setDisabled(disableServe)
+    new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(getServeButtonStyle({ disableServe, serveReady })).setDisabled(disableServe),
+    ...(courier ? [courierButton(userId, courier)] : [])
   );
 }
 
-function noodleOrdersActionRowWithBack(userId, { highlightAccept = true, disableAccept = false, disableServe = false, showServeAll = false, disableServeAll = false } = {}) {
+function noodleOrdersActionRowWithBack(userId, { highlightAccept = true, disableAccept = false, disableServe = false, serveReady = false, showServeAll = false, disableServeAll = false } = {}) {
   const acceptStyle = disableAccept ? ButtonStyle.Secondary : (highlightAccept ? ButtonStyle.Success : ButtonStyle.Secondary);
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -2588,7 +2758,7 @@ function noodleOrdersActionRowWithBack(userId, { highlightAccept = true, disable
       .setStyle(acceptStyle)
       .setDisabled(disableAccept),
     new ButtonBuilder().setCustomId(`noodle:pick:cook:${userId}`).setLabel("Cook").setEmoji(getButtonEmoji("cook")).setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(disableServe ? ButtonStyle.Secondary : ButtonStyle.Primary).setDisabled(disableServe),
+    new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(getServeButtonStyle({ disableServe, serveReady })).setDisabled(disableServe),
     ...(showServeAll
       ? [
           new ButtonBuilder()
@@ -2609,13 +2779,14 @@ function noodleOrdersMenuActionRow(userId, {
   disableAccept = false,
   disableCook = false,
   disableServe = false,
+  serveReady = false,
   showTakeout = false
 } = {}) {
 const acceptStyle = disableAccept ? ButtonStyle.Secondary : (highlightAccept ? ButtonStyle.Success : ButtonStyle.Secondary);
 const row = new ActionRowBuilder().addComponents(
 new ButtonBuilder().setCustomId(`noodle:pick:accept:${userId}`).setLabel("Accept").setEmoji(getButtonEmoji("status_complete")).setStyle(acceptStyle).setDisabled(disableAccept),
 new ButtonBuilder().setCustomId(`noodle:pick:cook:${userId}`).setLabel("Cook").setEmoji(getButtonEmoji("cook")).setStyle(disableCook ? ButtonStyle.Secondary : ButtonStyle.Primary).setDisabled(disableCook),
-new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(disableServe ? ButtonStyle.Secondary : ButtonStyle.Primary).setDisabled(disableServe)
+new ButtonBuilder().setCustomId(`noodle:pick:serve:${userId}`).setLabel("Serve").setEmoji(getButtonEmoji("serve")).setStyle(getServeButtonStyle({ disableServe, serveReady })).setDisabled(disableServe)
 );
 
 if (showCancel) {
@@ -2633,13 +2804,14 @@ if (showTakeout) {
 return row;
 }
 
-function noodleOrdersDailyMenuRow(userId) {
+function noodleOrdersDailyMenuRow(userId, { courier = null } = {}) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`noodle:nav:daily_menu:${userId}`)
       .setLabel("Menu")
       .setEmoji(getButtonEmoji("recipes"))
-      .setStyle(ButtonStyle.Secondary)
+      .setStyle(ButtonStyle.Secondary),
+    ...(courier ? [courierButton(userId, courier)] : [])
   );
 }
 
@@ -2712,7 +2884,7 @@ function buildTakeoutMenuPickerRows(userId, {
 } = {}) {
   const pageSize = 25;
   const sortedRecipeIds = [...availableRecipeIds]
-    .sort((a, b) => displayRecipeName(a).localeCompare(displayRecipeName(b), undefined, { sensitivity: "base" }))
+    .sort((a, b) => compareNames(displayRecipeName(a), displayRecipeName(b)))
     .filter(Boolean);
 
   if (!sortedRecipeIds.length) return null;
@@ -2850,50 +3022,23 @@ function formatPrepChefPurchasedItems(purchasedItems) {
 }
 
 function normalizeIngredientType(itemId) {
-  const raw = String(content.items?.[itemId]?.category ?? "").toLowerCase();
-  const tags = Array.isArray(content.items?.[itemId]?.tags) ? content.items[itemId].tags.map((t) => String(t).toLowerCase()) : [];
-  if (raw === "broth") return "broth";
-  if (raw === "noodles" || raw === "noodle") return "noodles";
-  if (raw === "spice" || raw === "aromatic") return "spice";
-  if (tags.includes("fish") || tags.includes("seafood") || tags.includes("protein") || tags.includes("meat") || PROTEIN_ITEM_IDS.has(itemId)) return "protein";
-  if (raw === "topping") return "topping";
-  return "topping";
+  return resolveIngredientType(itemId, content.items);
 }
 
 function getIngredientCountsByType(player) {
-  const counts = { broth: 0, noodles: 0, spice: 0, topping: 0, protein: 0 };
-  for (const [id, qtyRaw] of Object.entries(player?.inv_ingredients ?? {})) {
-    const qty = Math.max(0, Number(qtyRaw) || 0);
-    if (!qty) continue;
-    const type = normalizeIngredientType(id);
-    counts[type] = (counts[type] ?? 0) + qty;
-  }
-  return counts;
+  return countIngredientTypes(player, content.items);
 }
 
 function getIngredientCountForType(player, type) {
   return getIngredientCountsByType(player)[type] ?? 0;
 }
 
-function getIngredientCapacityPerType(_player, effects, type = null) {
-  const bonus = Math.floor(effects?.ingredient_capacity || 0);
-  const proteinBonus = (type === "protein") ? Math.floor(effects?.protein_capacity_bonus || 0) : 0;
-  return Math.max(0, INGREDIENT_CAPACITY_BASE + bonus + proteinBonus);
-}
-
-function getIngredientCapacitiesByType(player, effects) {
-  return {
-    broth: getIngredientCapacityPerType(player, effects, "broth"),
-    noodles: getIngredientCapacityPerType(player, effects, "noodles"),
-    spice: getIngredientCapacityPerType(player, effects, "spice"),
-    topping: getIngredientCapacityPerType(player, effects, "topping"),
-    protein: getIngredientCapacityPerType(player, effects, "protein")
-  };
-}
-
 function runPrepChefAutoBuy({
   p,
   s,
+  userId,
+  now,
+  questOptions,
   acceptedOrdersNow = [],
   acceptedNow = 0,
   triggerOnOrdersBoard = false,
@@ -3019,8 +3164,8 @@ function runPrepChefAutoBuy({
           break;
         }
 
-        const basePrice = s.market_prices?.[itemId] ?? item.base_price ?? 0;
-        const price = applyMarketDiscount(basePrice, combinedEffects);
+        const basePrice = s.market_prices?.[itemId] ?? item.base_price;
+        const price = applyMarketDiscount(basePrice, combinedEffects, getPityDiscount(p, itemId));
         orderCost += price * missing;
         neededItems.push({ itemId, qty: missing, name: item.name, price, type });
       }
@@ -3057,7 +3202,7 @@ function runPrepChefAutoBuy({
 
   const purchasedItems = formatPrepChefPurchasedItems(purchasedByItem);
 
-  if (totalAutoCost > 0) {
+  if (Object.keys(purchasedByItem).length > 0) {
     if (!p.inv_ingredients) p.inv_ingredients = {};
     if (!p.market_stock) p.market_stock = {};
     for (const [id, qty] of Object.entries(purchasedByItem)) {
@@ -3066,7 +3211,10 @@ function runPrepChefAutoBuy({
         p.market_stock[id] = (p.market_stock[id] ?? 0) - qty;
       }
     }
+    recordSpecialPurchase(p, getLiveSpecial(specialsSchedule, now), purchasedByItem);
     p.coins = coinsRemaining;
+    const purchasedQuantity = Object.values(purchasedByItem).reduce((sum, qty) => sum + qty, 0);
+    applyQuestProgress(p, questsContent, userId, { type: "buy", amount: purchasedQuantity }, now, questOptions);
     messages.push(`${getIcon("chef")} Prep Chef auto-bought: ${purchasedItems} (Total **${totalAutoCost}c**).`);
     return { messages, purchased: true };
   }
@@ -3137,6 +3285,19 @@ function getTotalBowlsForRecipe(player, recipeId) {
     .reduce((sum, { bowl }) => sum + (bowl?.qty ?? 0), 0);
 }
 
+// Serve is green whenever a cooked bowl is waiting for an accepted order that can still be served.
+// Menus can open before the next action removes expired orders, so they skip them here.
+function getActiveAcceptedOrders(player) {
+  const now = nowTs();
+  return Object.values(player?.orders?.accepted ?? {})
+    .filter((entry) => player?.tutorial?.active === true || !entry?.expires_at || now <= entry.expires_at);
+}
+
+function hasServeReadyOrder(player) {
+  return getActiveAcceptedOrders(player)
+    .some((entry) => Boolean(entry?.order?.recipe_id) && getTotalBowlsForRecipe(player, entry.order.recipe_id) > 0);
+}
+
 function canServeAllOrders(player) {
   const acceptedEntries = Object.values(player?.orders?.accepted ?? {});
   if (!acceptedEntries.length) return false;
@@ -3200,6 +3361,7 @@ function addBowlsWithQuality(player, recipeId, tier, quality, qty) {
     existing.qty += qty;
     existing.quality = q;
   }
+  return player.inv_bowls[bowlKey];
 }
 
 function applyGuaranteedExcellent(qualityCounts, guaranteed, successTotal) {
@@ -3321,21 +3483,14 @@ function applyIngredientCapacityToDrops(drops, player, effects, options = {}) {
 }
 
 function getKitchenBrothItems(_player) {
-  const tierOrder = { common: 0, uncommon: 1, rare: 2, epic: 3, legendary: 4 };
-  const byTierThenName = (a, b) => {
-    const aTier = tierOrder[String(a?.tier ?? "common").toLowerCase()] ?? 99;
-    const bTier = tierOrder[String(b?.tier ?? "common").toLowerCase()] ?? 99;
-    if (aTier !== bTier) return aTier - bTier;
-    return String(a?.name ?? a?.item_id ?? "").localeCompare(String(b?.name ?? b?.item_id ?? ""));
-  };
-
   const brothItems = Object.values(content.items ?? {}).filter((item) => String(item?.category ?? "").toLowerCase() === "broth");
   const marketBroths = brothItems.filter((item) => String(item?.acquisition ?? "").toLowerCase() === "market");
   const kitchenBroths = brothItems.filter((item) => String(item?.acquisition ?? "").toLowerCase() === "kitchen");
 
   // Show all kitchen broths the player can potentially simmer, even if they don't yet have ingredients on hand.
   // The craftability check later will indicate if they can actually start it.
-  return [...marketBroths, ...kitchenBroths].sort(byTierThenName);
+  return [...marketBroths, ...kitchenBroths]
+    .sort((a, b) => compareNames(a?.name ?? a?.item_id, b?.name ?? b?.item_id));
 }
 
 function formatDurationShort(ms) {
@@ -3349,6 +3504,27 @@ function formatDurationShort(ms) {
   }
   if (minutes > 0) return `${minutes}m ${seconds}s`;
   return `${seconds}s`;
+}
+
+function getBrothIdsInRecipes(recipeIds) {
+  return new Set(recipeIds
+    .flatMap((recipeId) => content.recipes?.[recipeId]?.ingredients ?? [])
+    .map((ing) => ing.item_id)
+    .filter((id) => normalizeIngredientType(id) === "broth"));
+}
+
+// What each broth in the player's recipes needs in the Kitchen, for the Recipes menu.
+function buildBrothRequirementLines(player) {
+  return [...getBrothIdsInRecipes(getValidAvailableRecipeIds(player))]
+    .filter((brothId) => getBrothRecipe(brothId))
+    .sort((a, b) => compareNames(displayItemName(a), displayItemName(b)))
+    .map((brothId) => {
+      const tier = content.items?.[brothId]?.tier;
+      const ingredients = getBrothRecipe(brothId)
+        .map((ing) => `${displayItemName(ing.item_id)} ×${ing.qty}`)
+        .join(", ");
+      return `• **${displayItemName(brothId)}**${tier ? ` (${tier})` : ""}\n  ${ingredients}`;
+    });
 }
 
 function buildKitchenViewPayload({ player, user, userId, server = null, pendingMessages = [], banner = null, now = nowTs(), kitchenUnlocked = false, kitchenJustUnlocked = false, effects = {}, page = 0 }) {
@@ -3373,15 +3549,7 @@ function buildKitchenViewPayload({ player, user, userId, server = null, pendingM
     return !!activeSeason && r.season === activeSeason;
   });
 
-  const unlockedBrothIds = new Set();
-  seasonFilteredRecipes.forEach((rid) => {
-    const r = content.recipes?.[rid];
-    (r?.ingredients ?? []).forEach((ing) => {
-      if (normalizeIngredientType(ing.item_id) === "broth") {
-        unlockedBrothIds.add(ing.item_id);
-      }
-    });
-  });
+  const unlockedBrothIds = getBrothIdsInRecipes(seasonFilteredRecipes);
 
   const unlockedBrothKey = [...unlockedBrothIds].sort().join(",");
   const lastNoticeKey = player?.kitchen?.broth_notice_key ?? "";
@@ -3627,6 +3795,39 @@ function buildKitchenViewPayload({ player, user, userId, server = null, pendingM
   return { content: " ", mainComponents: legacyEmbedsToV2TextComponentsForLegacy([embed]), notices: [], components };
 }
 
+function ensureAcceptedOrders(player) {
+  if (!player.orders || typeof player.orders !== "object" || Array.isArray(player.orders)) {
+    player.orders = { accepted: {}, seasonal_served_today: 0, epic_served_today: 0 };
+  }
+  if (!player.orders.accepted) player.orders.accepted = {};
+}
+
+// Puts an order from the board into the player's accepted orders. The caller checks the free slots.
+function acceptBoardOrder(player, order) {
+  const acceptedAt = nowTs();
+  const baseSpeedWindowSeconds = order.speed_window_seconds ?? 180;
+  const isLimitedTimeOrder = player?.tutorial?.active === true ? false : Boolean(order.is_limited_time);
+  const speedWindowSeconds = isLimitedTimeOrder
+    ? getLimitedTimeWindowSeconds(player, baseSpeedWindowSeconds)
+    : baseSpeedWindowSeconds;
+  const entry = {
+    accepted_at: acceptedAt,
+    expires_at: isLimitedTimeOrder ? acceptedAt + (speedWindowSeconds * 1000) : null,
+    order: {
+      order_index: order.order_index,
+      order_id: order.order_id,
+      recipe_id: order.recipe_id,
+      tier: order.tier,
+      npc_archetype: order.npc_archetype,
+      is_limited_time: isLimitedTimeOrder,
+      speed_window_seconds: speedWindowSeconds,
+      base_speed_window_seconds: baseSpeedWindowSeconds
+    }
+  };
+  player.orders.accepted[order.order_id] = entry;
+  return entry;
+}
+
 function getLimitedTimeWindowSeconds(player, baseSeconds) {
 const blessing = getActiveBlessing(player);
 if (blessing?.type !== "limited_time_window_add") return baseSeconds;
@@ -3727,26 +3928,6 @@ function filterRecipeIdsByActiveSeasonEvent(recipeIds, server) {
   });
 }
 
-function isRecipeCookAvailableForCurrentSeasonEvent(recipe, server) {
-  if (!recipe || typeof recipe !== "object") return false;
-  const activeSeason = normalizeSeasonTag(server?.season ?? null);
-  const activeEventId = String(server?.active_event_id ?? "").trim() || null;
-  const recipeSeason = normalizeSeasonTag(recipe?.season ?? null);
-
-  if (recipe.is_event_recipe) {
-    const recipeEventId = String(recipe?.event_id ?? "").trim() || null;
-    const eventMatches = Boolean(activeEventId && recipeEventId && recipeEventId === activeEventId);
-    const seasonMatches = Boolean(activeSeason && recipeSeason && recipeSeason === activeSeason);
-    return eventMatches || seasonMatches;
-  }
-
-  if (recipe.tier === "seasonal") {
-    return Boolean(activeSeason && recipeSeason && recipeSeason === activeSeason);
-  }
-
-  return true;
-}
-
 function migrateLegacyRecipeIds(player) {
   if (!player || typeof player !== "object") return false;
   let changed = false;
@@ -3804,6 +3985,7 @@ function migrateLegacyRecipeIds(player) {
       };
     } else {
       existing.qty = Math.max(0, Number(existing.qty || 0)) + qty;
+      mergeSpecialBowls(existing, bowl);
       const existingCookedAt = Number(existing.cooked_at || 0);
       const nextCookedAt = Number(bowl.cooked_at || 0);
       if (nextCookedAt > existingCookedAt) {
@@ -3842,9 +4024,21 @@ function ensurePlayer(serverId, userId) {
     upsertPlayer(db, serverId, userId, p, null, p.schema_version);
     p = getPlayer(db, serverId, userId);
   }
+  return normalizePlayer(p);
+}
+
+async function claimAchievementWithLock(serverId, userId, achievementId) {
+  return mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
+    const result = claimAchievementReward(normalizePlayer(player), achievementId, achievementsContent);
+    return { result, save: result.ok || isNew };
+  });
+}
+
+function normalizePlayer(p) {
   // Backfill missing starter recipes for legacy/partial profiles
-  if (!Array.isArray(p.known_recipes) || p.known_recipes.length === 0) {
-    p.known_recipes = [...(STARTER_PROFILE.known_recipes || [])];
+  // (some have only the rescue recipe, which does not count as learned).
+  if (getLearnedRecipes(p).length === 0) {
+    p.known_recipes = [...(Array.isArray(p.known_recipes) ? p.known_recipes : []), ...(STARTER_PROFILE.known_recipes || [])];
   }
   migrateLegacyRecipeIds(p);
   if (!p.profile) {
@@ -3867,6 +4061,7 @@ function ensurePlayer(serverId, userId) {
     p.seasons = { last_seen: null, last_rewarded_from: null, last_rewarded_at: null };
   }
   ensureTakeoutState(p);
+  prepareSpecialTrial(p, getLiveSpecial(specialsSchedule, nowTs()), { now: nowTs(), bundle: content });
   return p;
 }
 
@@ -3941,7 +4136,7 @@ function buildProfileBadgesPayload(player, userId, category = "badges", requeste
   });
 }
 
-function renderProfileEmbed(player, displayName, partyName, ownerUser) {
+function renderProfileCard(player, partyName) {
   if (!player.profile) {
     player.profile = {
       shop_name: "My Noodle Shop",
@@ -4011,44 +4206,23 @@ function renderProfileEmbed(player, displayName, partyName, ownerUser) {
   }
   const titlePrefix = activePerkTitleIcons.length ? `${activePerkTitleIcons.join(" ")} ` : "";
 
-  const embed = {
+  return buildProfileCardComponents({
     title: `${titlePrefix}${getIcon("profile")} ${player.profile.shop_name}`,
     description,
-    color: theme.colors.primary,
-    fields: [
-      {
-        name: `${getIcon("serve")} Bowls Served`,
-        value: String(player.lifetime.bowls_served_total || 0),
-        inline: true
-      },
-      {
-        name: `${getIcon("sxp")} Level`,
-        value: String(player.shop_level || 1),
-        inline: true
-      },
-      {
-        name: `${getIcon("rep")} REP`,
-        value: String(player.rep || 0),
-        inline: true
-      },
-      {
-        name: `${getIcon("coins")} Coins`,
-        value: `${player.coins || 0}c`,
-        inline: true
-      },
-      { name: `${getIcon("badges")} Badges`, value: badgesText, inline: false },
-      { name: `${getIcon("sparkle")} Achievements`, value: achievementsText, inline: false },
-      { name: `${getIcon("collections")} Collections`, value: collectionsText, inline: false },
-      { name: `${getIcon("decor")} Decor Set`, value: decorSetValue, inline: false }
-    ]
-  };
-
-  if (decorSetImageUrl) {
-    embed.image = { url: decorSetImageUrl };
-  }
-
-  applyOwnerFooter(embed, ownerUser);
-  return embed;
+    stats: {
+      bowlsServed: player.lifetime.bowls_served_total || 0,
+      level: player.shop_level || 1,
+      rep: player.rep || 0,
+      coins: `${player.coins || 0}c`
+    },
+    sections: [
+      { name: `${getIcon("badges")} Badges`, value: badgesText },
+      { name: `${getIcon("sparkle")} Achievements`, value: achievementsText },
+      { name: `${getIcon("collections")} Collections`, value: collectionsText },
+      { name: `${getIcon("decor")} Decor Set`, value: decorSetValue }
+    ],
+    imageUrl: decorSetImageUrl
+  });
 }
 
 function isSpecializationVisible(player, spec) {
@@ -4124,7 +4298,7 @@ function buildSpecializationListData(player, now = nowTs(), page = 0, pageSize =
     label: spec.name?.slice(0, 100) ?? spec.spec_id,
     description: (spec.description ?? "").slice(0, 100) || "No description yet.",
     value: spec.spec_id
-  }));
+  })).sort((a, b) => compareNames(a.label, b.label));
 
   return {
     entries,
@@ -4168,10 +4342,13 @@ function getProfileV2ButtonEmoji() {
     stats: getButtonEmoji("stats"),
     quests: getButtonEmoji("quests"),
     customize: getButtonEmoji("customize"),
+    settings: getButtonEmoji("customize"),
     badges: getButtonEmoji("badges"),
     note: getButtonEmoji("note"),
     tag: getButtonEmoji("tag"),
     sparkle: getButtonEmoji("sparkle"),
+    confirm: getButtonEmoji("status_complete"),
+    cancel: getButtonEmoji("cancel"),
     back: getButtonEmoji("back"),
     next: getButtonEmoji("next")
   };
@@ -4218,7 +4395,7 @@ function getUnlockedIngredientIds(player, contentBundle) {
   }
 
   // If the kitchen is unlocked, also expose forageables needed for unlocked broths
-  const { unlocked: kitchenUnlocked } = getKitchenUnlockState(player);
+  const { unlocked: kitchenUnlocked } = getKitchenAccess(player);
   if (kitchenUnlocked) {
     const brothIds = Object.keys(KITCHEN_BROTH_RECIPES ?? {});
     for (const brothId of brothIds) {
@@ -4319,6 +4496,10 @@ warning: `${lines.join("\n")}${more}`
 /* ------------------------------------------------------------------ */
 
 function normalizeComponents(rows, flags = 0) {
+  return dedupeComponentCustomIds(normalizeComponentsRows(rows, flags));
+}
+
+function normalizeComponentsRows(rows, flags = 0) {
   if (!Array.isArray(rows)) return rows;
   const isComponentsV2Payload = (Number(flags) & MESSAGE_FLAG_IS_COMPONENTS_V2) !== 0;
 
@@ -4345,16 +4526,10 @@ function normalizeComponents(rows, flags = 0) {
     if (!row) continue;
     const baseRow = row.toJSON?.() ?? row;
     const rawComponents = baseRow.components ?? row.components ?? [];
-    const seenIds = new Set();
+    // Duplicate custom_ids are made unique by dedupeComponentCustomIds; dropping them here would lose Next on 2-page menus.
     const mapped = (rawComponents || [])
       .map((comp) => comp?.toJSON?.() ?? comp)
-      .filter((comp) => {
-        if (!comp) return false;
-        const cid = comp.custom_id ?? comp.customId ?? null;
-        if (cid && seenIds.has(cid)) return false;
-        if (cid) seenIds.add(cid);
-        return true;
-      });
+      .filter(Boolean);
     if (!mapped.length) continue;
     normalized.push({ type: 1, components: mapped });
   }
@@ -4404,121 +4579,10 @@ function normalizeComponentsV2Payload(payload = {}) {
   return payload;
 }
 
-function normalizeEmbedFieldName(name = "") {
-  return String(name ?? "")
-    .replace(/<a?:[^:>]+:\d+>/g, " ")
-    .toLowerCase()
-    .replace(/:[a-z0-9_+-]+:/gi, " ")
-    .replace(/\b\d{5,}\b/g, " ")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-function buildProfileEmbedV2Components(raw = {}) {
-  const title = String(raw?.title ?? "").trim();
-  const description = String(raw?.description ?? "").trim();
-  const fields = Array.isArray(raw?.fields) ? raw.fields : [];
-  const footerText = sanitizeLegacyFooterForV2(raw?.footer?.text ?? "");
-  const imageUrl = String(raw?.image?.url ?? "").trim();
-  const thumbnailUrl = String(raw?.thumbnail?.url ?? "").trim();
-
-  const components = [];
-  if (title) components.push({ type: 10, content: `## ${title}` });
-  if (description) components.push({ type: 10, content: description });
-
-  const fieldMap = new Map();
-  for (const field of fields) {
-    const normalized = normalizeEmbedFieldName(field?.name);
-    const value = String(field?.value ?? "").trim();
-    if (!normalized || !value) continue;
-    fieldMap.set(normalized, value);
-  }
-
-  const bowlsServed = fieldMap.get("bowls served") ?? "-";
-  const level = fieldMap.get("level") ?? "-";
-  const rep = fieldMap.get("rep") ?? "-";
-  const coins = fieldMap.get("coins") ?? "-";
-
-  const statRows = [
-    { leftLabel: "Bowls Served", leftValue: bowlsServed, rightLabel: "Level", rightValue: level },
-    { leftLabel: "REP", leftValue: rep, rightLabel: "Coins", rightValue: coins }
-  ];
-  const leftColWidth = Math.max(20, ...statRows.map((row) => String(`${row.leftLabel}: ${row.leftValue}`).length));
-  const rightColWidth = Math.max(16, ...statRows.map((row) => String(`${row.rightLabel}: ${row.rightValue}`).length));
-  const divider = "  |  ";
-  const separator = `${"-".repeat(leftColWidth)}${divider}${"-".repeat(rightColWidth)}`;
-  const statLines = [];
-  for (let idx = 0; idx < statRows.length; idx += 1) {
-    const row = statRows[idx];
-    const leftCell = String(`${row.leftLabel}: ${row.leftValue}`).padEnd(leftColWidth, " ");
-    const rightCell = `${row.rightLabel}: ${row.rightValue}`;
-    statLines.push(`${leftCell}${divider}${rightCell}`);
-    if (idx < statRows.length - 1) statLines.push(separator);
-  }
-
-  components.push({
-    type: 10,
-    content: ["```", ...statLines, "```"].join("\n")
-  });
-
-  for (const field of fields) {
-    const name = String(field?.name ?? "").trim();
-    const value = String(field?.value ?? "").trim();
-    if (!name && !value) continue;
-
-    const normalized = normalizeEmbedFieldName(name);
-    if (normalized === "bowls served" || normalized === "level" || normalized === "rep" || normalized === "coins") {
-      continue;
-    }
-
-    const block = [name ? `**${name}**` : "", value || "-"].filter(Boolean).join("\n");
-    if (block) components.push({ type: 10, content: block });
-  }
-
-  if (imageUrl) {
-    components.push({
-      type: 12,
-      items: [{ media: { url: imageUrl } }]
-    });
-  }
-  if (thumbnailUrl) {
-    components.push({
-      type: 12,
-      items: [{ media: { url: thumbnailUrl } }]
-    });
-  }
-
-  if (footerText) {
-    const compactFooter = footerText
-      .split("\n")
-      .map((line) => String(line ?? "").trim())
-      .filter(Boolean)
-      .join(" • ");
-    if (compactFooter) components.push({ type: 10, content: `-# ${compactFooter}` });
-  }
-
-  return components;
-}
-
-function isProfileEmbedForV2(raw = {}) {
-  const fields = Array.isArray(raw?.fields) ? raw.fields : [];
-  if (fields.length < 4) return false;
-  const normalized = new Set(fields.map((field) => normalizeEmbedFieldName(field?.name)).filter(Boolean));
-  return normalized.has("bowls served")
-    && normalized.has("level")
-    && normalized.has("rep")
-    && normalized.has("coins");
-}
-
 function legacyEmbedsToV2TextComponentsForLegacy(embeds = []) {
   const out = [];
   for (const embed of embeds || []) {
     const raw = embed?.toJSON?.() ?? embed ?? {};
-    if (isProfileEmbedForV2(raw)) {
-      out.push(...buildProfileEmbedV2Components(raw));
-      continue;
-    }
-
     const title = String(raw?.title ?? "").trim();
     const description = String(raw?.description ?? "").trim();
     const fields = Array.isArray(raw?.fields) ? raw.fields : [];
@@ -4618,10 +4682,17 @@ function convertLegacyEmbedPayloadToComponentsV2(payload = {}) {
       }
     }
     const explicitMainComponents = Array.isArray(payload.mainComponents) ? payload.mainComponents : [];
-    const effectiveMainComponents = explicitMainComponents.length > 0
+    const nativeMainComponents = explicitMainComponents.length > 0
       ? explicitMainComponents
       : extractedMainComponents;
-    const isEphemeral = payload.ephemeral === true || ((Number(payload.flags) & MessageFlags.Ephemeral) !== 0);
+    // A plain text reply that got a notice card: its text is the message, and V2 messages have no `content`.
+    const plainText = String(payload.content ?? "").trim();
+    const usePlainText = Boolean(plainText) && !nativeMainComponents.some((entry) => Number(entry?.type) !== 1);
+    // Rows found in `components` are added below through `normalizedRows`.
+    const effectiveMainComponents = usePlainText
+      ? [{ type: 10, content: plainText }, ...explicitMainComponents]
+      : nativeMainComponents;
+    const isEphemeral = payload.ephemeral === true || ((Number(payload.flags) & MESSAGE_FLAG_EPHEMERAL) !== 0);
     const ownerId = payload.ownerId || detectOwnerIdFromComponents(effectiveMainComponents) || detectOwnerIdFromComponents(normalizedRows);
 
     const v2Payload = buildComponentsV2PayloadWithNoticeCards({
@@ -4645,6 +4716,7 @@ function convertLegacyEmbedPayloadToComponentsV2(payload = {}) {
       disableGreenButtonTip,
       ...rest
     } = payload;
+    if (usePlainText) delete rest.content;
 
     return {
       ...rest,
@@ -4689,11 +4761,14 @@ const LEGACY_TO_V2_SUBS = new Set([
   "regulars",
   "season",
   "event",
+  "event_schedule",
+  "event_leaderboard",
   "status",
   "dashboard",
   "giveaway_winner",
   "profile",
   "profile_edit",
+  "settings",
   "badges",
   "specialize",
   "decor",
@@ -4720,7 +4795,8 @@ const LEGACY_TO_V2_SUBS = new Set([
   "harvest",
   "kitchen",
   "kitchen_start",
-  "kitchen_collect"
+  "kitchen_collect",
+  "courier"
 ]);
 
 function shouldConvertLegacyPayloadToV2ForSub({ sub = "", navSource = "", _rolloutEnabled = false, sourceMessageIsV2 = false } = {}) {
@@ -4738,7 +4814,7 @@ function shouldAutoConvertCommerceComponentPayload(interaction, payload = {}) {
   const customId = String(interaction?.customId ?? "").trim();
   const isConvertibleComponent =
     /^noodle:(multibuy|sell):/.test(customId)
-    || /^noodle:nav:(orders|buy|sell|pantry|cook|serve|cancel|help|recipes|regulars|season|event|profile|profile_edit|specialize|decor|about|news|takeout|takeout_menu|daily_menu|takeout_open|takeout_claim|takeout_needs|forage|fishing|garden|compost|kitchen):/.test(customId)
+    || /^noodle:nav:(orders|buy|sell|pantry|cook|serve|courier|cancel|help|recipes|regulars|season|event|event_schedule|event_leaderboard|profile|profile_edit|specialize|decor|about|news|takeout|takeout_menu|daily_menu|takeout_open|takeout_claim|takeout_needs|forage|fishing|garden|compost|kitchen):/.test(customId)
     || /^noodle:action:(store):/.test(customId)
     || /^noodle:profile:(edit_shop_name|edit_tagline|specialize_select|specialize_confirm|specialize_cancel):/.test(customId)
     || /^noodle:profile:specialize_pick:/.test(customId)
@@ -4839,8 +4915,14 @@ async function tryRecoverUnavailableInteractionResponse(interaction, payload, er
     }
   }
 
+  const sourceFlags = interaction?.message?.flags?.bitfield ?? interaction?.message?.flags;
+  const sourceIsKnownPublic = sourceFlags != null
+    && Number.isFinite(Number(sourceFlags))
+    && (Number(sourceFlags) & MESSAGE_FLAG_EPHEMERAL) === 0;
+  const payloadIsPrivate = payload?.ephemeral === true
+    || (Number(payload?.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0;
   const fallbackChannelId = interaction?.channelId ?? interaction?.channel?.id ?? null;
-  if (fallbackChannelId) {
+  if (fallbackChannelId && sourceIsKnownPublic && interaction.ephemeral !== true && !payloadIsPrivate) {
     try {
       const result = await rawChannelSendMessage(interaction?.client, fallbackChannelId, payload, {
         botToken: process.env.DISCORD_TOKEN || ""
@@ -4860,7 +4942,7 @@ async function tryRecoverUnavailableInteractionResponse(interaction, payload, er
     errorCode: error?.code ?? null,
     errorMessage: error?.message ?? String(error)
   });
-  return { handled: true, result: null };
+  throw error;
 }
 
 function isV2EmbedConflictError(error) {
@@ -4876,19 +4958,22 @@ async function rawWebhookEditOriginal(interaction, payload) {
     throw new Error("Raw webhook edit unavailable: missing client api/applicationId/token");
   }
   ensureInteractionClientToken(interaction, "rawWebhookEditOriginal");
+  let result;
   try {
-    return await interaction.client.api
+    result = await interaction.client.api
       .webhooks(applicationId, token)
       .messages("@original")
-      .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral }) });
+      .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
   } catch (error) {
     if (!isWebhookTokenUnavailableError(error)) throw error;
     if (!ensureInteractionClientToken(interaction, "rawWebhookEditOriginal:retry")) throw error;
-    return interaction.client.api
+    result = await interaction.client.api
       .webhooks(applicationId, token)
       .messages("@original")
-      .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral }) });
+      .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
   }
+  markPublicResponseResolved(interaction);
+  return result;
 }
 
 async function rawWebhookFollowUp(interaction, payload) {
@@ -4901,13 +4986,13 @@ async function rawWebhookFollowUp(interaction, payload) {
   try {
     return await interaction.client.api
       .webhooks(applicationId, token)
-      .post({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral }) });
+      .post({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
   } catch (error) {
     if (!isWebhookTokenUnavailableError(error)) throw error;
     if (!ensureInteractionClientToken(interaction, "rawWebhookFollowUp:retry")) throw error;
     return interaction.client.api
       .webhooks(applicationId, token)
-      .post({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral }) });
+      .post({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
   }
 }
 
@@ -4915,7 +5000,7 @@ async function rawChannelEditMessage(interaction, channelId, messageId, payload)
   if (!interaction?.client?.api || !channelId || !messageId) {
     throw new Error("Raw channel message edit unavailable: missing client api/channelId/messageId");
   }
-  const data = normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral });
+  const data = normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL });
   ensureInteractionClientToken(interaction, "rawChannelEditMessage");
 
   try {
@@ -4931,6 +5016,14 @@ async function rawChannelEditMessage(interaction, channelId, messageId, payload)
     const rest = new REST({ version: "10" }).setToken(token);
     return rest.patch(`/channels/${channelId}/messages/${messageId}`, { body: data });
   }
+}
+
+function hasMessageControls(components) {
+  return (components ?? []).some((component) => {
+    const node = component?.toJSON?.() ?? component;
+    if (!node) return false;
+    return node.type === 1 || node.type === "ACTION_ROW" || node.accessory?.type === 2 || hasMessageControls(node.components);
+  });
 }
 
 async function componentCommit(interaction, payload) {
@@ -4951,6 +5044,7 @@ if (shouldAutoConvertCommerceComponentPayload(interaction, sourcePayload)) {
   sourcePayload = convertLegacyEmbedPayloadToComponentsV2(sourcePayload);
 }
 
+sourcePayload = applyMenuPreference(db, interaction, sourcePayload);
 const { ephemeral, targetMessageId, targetChannelId, ...rawRest } = sourcePayload;
 let rest = normalizePayloadContent(rawRest);
 rest = normalizeComponentsV2Payload(rest);
@@ -4960,31 +5054,25 @@ if (rest.embeds) {
 }
 rest = normalizePayloadContent(rest);
 rest = normalizeComponentsV2Payload(rest);
+const isMarkedPrivate = ephemeral === true || (Number(rest.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0;
+// A click never opens a private copy of a menu: a view with its own controls replaces the clicked
+// message, and only notices without controls are sent privately.
+const shouldBeEphemeral = isMarkedPrivate && (interaction.isModalSubmit?.() || !hasMessageControls(rest.components));
+if (isMarkedPrivate && !shouldBeEphemeral && rest.flags) {
+  rest.flags = Number(rest.flags) & ~MESSAGE_FLAG_EPHEMERAL;
+}
 if (isComponentsV2Payload(rest) && Array.isArray(rest.embeds) && rest.embeds.length > 0) {
   const { embeds, ...restWithoutEmbeds } = rest;
   rest = restWithoutEmbeds;
 }
 
 // Force ephemeral responses for modal submits when requested
-if (interaction.isModalSubmit?.() && ephemeral === true) {
-  if (interaction.deferred || interaction.replied) {
-    try {
-      return await interaction.followUp({ ...rest, ephemeral: true });
-    } catch (e) {
-      console.log(`⚠️ Modal followUp failed:`, e?.message);
-      return;
-    }
-  }
-  try {
-    return await interaction.reply({ ...rest, ephemeral: true });
-  } catch (e) {
-    console.log(`⚠️ Modal reply failed:`, e?.message);
-    return;
-  }
+if (interaction.isModalSubmit?.() && shouldBeEphemeral) {
+  return sendPrivateInteractionPayload(interaction, rest);
 }
 
 // If targetMessageId is provided and not ephemeral, edit that message instead
-if (targetMessageId && !ephemeral) {
+if (targetMessageId && !isMarkedPrivate) {
   try {
     let target = null;
 
@@ -5027,23 +5115,26 @@ if (targetMessageId && !ephemeral) {
         const { embeds, ...restWithoutEmbeds } = editPayload;
         editPayload = restWithoutEmbeds;
       }
-      // Dismiss the modal response only for modal submits
-      if (interaction.isModalSubmit?.() && (interaction.deferred || interaction.replied)) {
-        try {
-          await interaction.deleteReply();
-        } catch (_e) {
-          // Ignore if already deleted
-        }
-      }
-      if (isComponentsV2Payload(editPayload)) {
-        return await rawChannelEditMessage(
+      const result = isComponentsV2Payload(editPayload)
+        ? await rawChannelEditMessage(
           interaction,
           target.channelId ?? targetChannelId ?? interaction.channelId,
           target.id,
           editPayload
-        );
+        )
+        : await target.edit(editPayload);
+      if (interaction.isModalSubmit?.() && interaction.ephemeral === true && (interaction.deferred || interaction.replied)) {
+        try {
+          await interaction.deleteReply();
+        } catch (error) {
+          console.error("Failed to dismiss modal response", {
+            ...buildInteractionFailureContext(interaction, targetMessageId),
+            errorCode: error?.code ?? null,
+            errorMessage: error?.message ?? String(error)
+          });
+        }
       }
-      return await target.edit(editPayload);
+      return result;
     }
   } catch (e) {
     console.error("Failed to edit target message", {
@@ -5055,11 +5146,8 @@ if (targetMessageId && !ephemeral) {
   }
 }
 
-// Default: non-ephemeral UNLESS explicitly marked as ephemeral
-// If payload has components (select menus, etc), don't make it ephemeral unless explicitly requested
-const hasComponents = Array.isArray(rest.components) ? rest.components.length > 0 : Boolean(rest.components);
-const shouldBeEphemeral = ephemeral === true && !hasComponents;
-let options = shouldBeEphemeral ? { ...rest, flags: MessageFlags.Ephemeral, ephemeral: true } : { ...rest };
+// An explicit private response remains private even when it contains V2 components.
+let options = shouldBeEphemeral ? { ...rest, flags: Number(rest.flags || 0) | MESSAGE_FLAG_EPHEMERAL, ephemeral: true } : { ...rest };
 if (options.embeds) {
   options.embeds = sanitizeEmbedsForDiscord(options.embeds);
 }
@@ -5072,16 +5160,21 @@ options = normalizeComponentsV2Payload(options);
 if (shouldBeEphemeral) {
   try {
     if (interaction.deferred || interaction.replied) {
-      return interaction.followUp(normalizePayloadContent({ ...rest, ephemeral: true }));
+      return await interaction.followUp(normalizePayloadContent({ ...options, ephemeral: true }));
     }
-    return interaction.reply(normalizePayloadContent({ ...rest, ephemeral: true }));
+    return await interaction.reply(normalizePayloadContent({ ...options, ephemeral: true }));
   } catch (e) {
-    if (e?.code === 10062 || e?.message?.includes("Unknown interaction") || e?.message?.includes("already been acknowledged")) {
-      console.log(`⏭️  Skipping ephemeral reply - interaction invalid or already handled`);
-      return;
+    if (isComponentsV2Payload(options) && isInvalidComponentTypeError(e)) {
+      if (interaction.deferred || interaction.replied) return rawWebhookFollowUp(interaction, options);
+      await interaction.deferReply({ ephemeral: true });
+      return rawWebhookEditOriginal(interaction, options);
     }
-    console.log(`⚠️ Ephemeral reply failed:`, e?.message);
-    return;
+    console.error("Component ephemeral reply failed", {
+      ...buildInteractionFailureContext(interaction),
+      errorCode: e?.code ?? null,
+      errorMessage: e?.message ?? String(e)
+    });
+    throw e;
   }
 }
 
@@ -5111,7 +5204,7 @@ if (interaction.isModalSubmit?.()) {
           errorCode: e?.code ?? null,
           errorMessage: e?.message ?? String(e)
         });
-        return;
+        return interaction.editReply(modalPayload);
       }
 
       // If edit fails, try followUp as last resort
@@ -5124,10 +5217,11 @@ if (interaction.isModalSubmit?.()) {
             return await rawWebhookFollowUp(interaction, followUpPayload);
           } catch (rawFollowUpError) {
             console.log(`⚠️ Modal raw webhook followUp fallback failed:`, rawFollowUpError?.message);
+            throw rawFollowUpError;
           }
         }
         console.log(`⚠️ Modal followUp also failed:`, e2?.message);
-        return;
+        throw e2;
       }
     }
   }
@@ -5136,7 +5230,7 @@ if (interaction.isModalSubmit?.()) {
     return await interaction.reply(options);
   } catch (e) {
     console.log(`⚠️ Modal reply failed:`, e?.message);
-    return;
+    throw e;
   }
 }
 
@@ -5205,7 +5299,7 @@ if (interaction.deferred || interaction.replied) {
         errorCode: rawEditError?.code ?? null,
         errorMessage: rawEditError?.message ?? String(rawEditError)
       });
-      return;
+      return interaction.editReply(finalOptions);
     }
   }
 
@@ -5238,7 +5332,7 @@ if (interaction.deferred || interaction.replied) {
         errorCode: e2?.code ?? null,
         errorMessage: e2?.message ?? String(e2)
       });
-      return;
+      throw e2;
     }
   }
 }
@@ -5252,7 +5346,7 @@ try {
     errorCode: e?.code ?? null,
     errorMessage: e?.message ?? String(e)
   });
-  return;
+  throw e;
 }
 }
 
@@ -5288,12 +5382,12 @@ return null;
 }
 
 function computeMarketShoppingShortages(player, _serverState) {
-  const acceptedEntries = Object.entries(player.orders?.accepted ?? {});
+  const acceptedEntries = getActiveAcceptedOrders(player);
   const allNeeded = {};
   let hasTakeoutOrders = false;
 
   const neededCountsByRecipe = {};
-  acceptedEntries.forEach(([, entry]) => {
+  acceptedEntries.forEach((entry) => {
     const recipeId = entry?.order?.recipe_id;
     if (!recipeId) return;
     neededCountsByRecipe[recipeId] = (neededCountsByRecipe[recipeId] ?? 0) + 1;
@@ -5351,12 +5445,37 @@ function computeMarketShoppingShortages(player, _serverState) {
   };
 }
 
+const MAX_SHOPPING_LINES = 8;
+
+function buildShoppingListText(shortages, emptyText) {
+  const liveSpecial = getLiveSpecial(specialsSchedule, nowTs());
+  const lines = shortages
+    .slice(0, MAX_SHOPPING_LINES)
+    .map((s) => `• ${formatSpecialItemName(displayItemName(s.id), s.id, liveSpecial)} — need **${s.short}**`);
+  if (shortages.length > MAX_SHOPPING_LINES) {
+    lines.push(`…and **${shortages.length - MAX_SHOPPING_LINES}** more`);
+  }
+  return `${getIcon("basket")} **Shopping List**\n${lines.join("\n") || emptyText}`;
+}
+
+// What active orders still need from foraging or fishing. Empty when another source covers the rest.
+function buildGatherShoppingList(player, gatherableIds) {
+  if (player?.tutorial?.active === true) return "";
+  const { shortages, hasActiveOrders } = computeMarketShoppingShortages(player);
+  if (!hasActiveOrders) return "";
+  const gatherable = shortages.filter((s) => gatherableIds.includes(s.id));
+  if (!gatherable.length && shortages.length) return "";
+  return `\n\n${buildShoppingListText(gatherable, "_All ingredients ready for accepted orders._")}`;
+}
+
 export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, showSellButton = true }) {
   if (!s.market_prices) s.market_prices = {};
   if (!p.market_stock) p.market_stock = {};
   const unlimitedMarketStock = hasUnlimitedMarketStock(p, nowTs());
+  const combinedEffects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
 
   const allowed = getUnlockedIngredientIds(p, content);
+  const liveSpecial = getLiveSpecial(specialsSchedule, nowTs());
 
   const allOpts = (MARKET_ITEM_IDS ?? [])
     .map((id) => {
@@ -5365,18 +5484,19 @@ export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, 
       const it = content.items?.[id];
       if (!it) return null;
 
-      const price = s.market_prices?.[id] ?? it.base_price ?? 0;
+      const basePrice = s.market_prices?.[id] ?? it.base_price;
+      const price = applyMarketDiscount(basePrice, combinedEffects, getPityDiscount(p, id));
       const stock = unlimitedMarketStock ? "unlimited" : (p.market_stock?.[id] ?? 0);
       if (!unlimitedMarketStock && Number(stock) <= 0) return null;
 
       const ownedQty = p.inv_ingredients?.[id] ?? 0;
-      const labelRaw = `${it.name} — ${price}c (stock ${stock}, you have ${ownedQty})`;
+      const labelRaw = `${formatSpecialItemPickerName(it.name, id, liveSpecial)} — ${price}c (stock ${stock}, you have ${ownedQty})`;
       const label = labelRaw.length > 100 ? labelRaw.slice(0, 97) + "…" : labelRaw;
 
       return { label, value: id };
     })
     .filter(Boolean)
-    .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+    .sort((a, b) => compareNames(displayItemName(a.value), displayItemName(b.value)));
 
   const pageSize = 25;
   const totalPages = Math.max(1, Math.ceil(allOpts.length / pageSize));
@@ -5440,20 +5560,10 @@ export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, 
 
   const { acceptedEntries, shortages, shoppingShortages, takeoutActive } = computeMarketShoppingShortages(p, s);
 
-  const showShoppingList = acceptedEntries.length > 0 || takeoutActive;
-  const maxShoppingLines = 8;
-  const shoppingLines = shoppingShortages
-    .slice(0, maxShoppingLines)
-    .map((s) => `• ${displayItemName(s.id, content)} — need **${s.short}**`);
-  const shoppingSummary = shoppingShortages.length > maxShoppingLines
-    ? `\n…and **${shoppingShortages.length - maxShoppingLines}** more`
-    : "";
-  const shoppingList = showShoppingList
-    ? (shoppingShortages.length
-      ? `\n${getIcon("basket")} **Shopping List**\n${shoppingLines.join("\n")}${shoppingSummary}`
-      : shortages.length
-        ? `\n${getIcon("basket")} **Shopping List**\n_Forage-only ingredients aren't shown here. Forage to gather what's left._`
-        : `\n${getIcon("basket")} **Shopping List**\n_All ingredients ready for accepted orders._`)
+  const shoppingList = acceptedEntries.length > 0 || takeoutActive
+    ? `\n${buildShoppingListText(shoppingShortages, shortages.length
+      ? "_Forage-only ingredients aren't shown here. Forage to gather what's left._"
+      : "_All ingredients ready for accepted orders._")}`
     : null;
 
   const descriptionLines = [
@@ -5494,6 +5604,7 @@ export function buildMultiBuyPickerPayload({ userId, p, s, ownerUser, page = 0, 
     new ButtonBuilder()
       .setCustomId(`noodle:nav:profile:${userId}`)
       .setLabel("Cancel")
+      .setEmoji(getButtonEmoji("cancel"))
       .setStyle(ButtonStyle.Secondary)
   );
   rows.push(new ActionRowBuilder().addComponents(...footerButtons));
@@ -5544,19 +5655,28 @@ function buildSellQuantityRow(userId, selectedIds, page, selectionToken = null) 
     new ButtonBuilder()
       .setCustomId(sell1Id)
       .setLabel("Sell 1 each")
+      .setEmoji(getButtonEmoji("x1"))
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
       .setCustomId(sell5Id)
       .setLabel("Sell 5 each")
+      .setEmoji(getButtonEmoji("x5"))
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(sell10Id)
       .setLabel("Sell 10 each")
+      .setEmoji(getButtonEmoji("x10"))
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`noodle:nav:sell:${userId}:${safePage}`)
       .setLabel("Clear")
-      .setStyle(ButtonStyle.Danger)
+      .setEmoji(getButtonEmoji("cancel"))
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setCustomId(`noodle:nav:profile:${userId}`)
+      .setLabel("Cancel")
+      .setEmoji(getButtonEmoji("cancel"))
+      .setStyle(ButtonStyle.Secondary)
   );
 }
 
@@ -5591,13 +5711,14 @@ function buildSellMenuPayload({
 }
 
 function buildSellPickerPayload({ userId, p, s, ownerUser: _ownerUser, page = 0 }) {
+  const effects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
   const ownedItems = Object.entries(p.inv_ingredients ?? {})
     .filter(([id, q]) => q > 0 && SELLABLE_ITEM_IDS.has(id))
     .map(([id, ownedQty]) => {
       const it = content.items?.[id];
       if (!it) return null;
 
-      const price = sellPrice(s, id);
+      const price = sellPrice(s, id, effects, getPityDiscount(p, id));
       if (price <= 0) return null;
 
       return { id, ownedQty, name: it.name || id, price };
@@ -5608,7 +5729,7 @@ function buildSellPickerPayload({ userId, p, s, ownerUser: _ownerUser, page = 0 
   if (!ownedItems.length) {
     return buildSellMenuPayload({
       title: `${getIcon("coins")} Sell Items`,
-      description: `${getIcon("coins")} You don't have any sellable items right now.`,
+      description: "You don't have any items to sell right now.",
       userId,
       ephemeral: true
     });
@@ -5629,7 +5750,7 @@ function buildSellPickerPayload({ userId, p, s, ownerUser: _ownerUser, page = 0 
   if (!opts.length) {
     return buildSellMenuPayload({
       title: `${getIcon("coins")} Sell Items`,
-      description: `${getIcon("coins")} You don't have any sellable items right now.`,
+      description: "You don't have any items to sell right now.",
       userId,
       ephemeral: true
     });
@@ -5645,6 +5766,7 @@ function buildSellPickerPayload({ userId, p, s, ownerUser: _ownerUser, page = 0 
   const cancelButton = new ButtonBuilder()
     .setCustomId(`noodle:nav:profile:${userId}`)
     .setLabel("Cancel")
+    .setEmoji(getButtonEmoji("cancel"))
     .setStyle(ButtonStyle.Secondary);
 
   const navRow = totalPages > 1
@@ -5684,196 +5806,10 @@ function buildSellPickerPayload({ userId, p, s, ownerUser: _ownerUser, page = 0 
   });
 }
 
-function buildAcceptPickerPayload({ userId, serverId, p, s, ownerUser, page = 0 }) {
-  const set = buildSettingsMap(settingsCatalog, s.settings);
-  syncServerSeasonFromSettings(s, set);
-  const activeEventEffects = getActiveEventEffects(eventsContent, s);
-  const activeEventId = s.active_event_id ?? null;
-  rollMarket({ serverId, content, serverState: s, eventEffects: activeEventEffects });
-  ensureDailyOrdersForPlayer(p, set, content, s.season, serverId, userId, activeEventId);
-  applyHouse247OrderBoardOverride(p);
-
-  const pageSize = 25;
-  const { totalCount, consumedSet, availableCount } = getOrdersMeta(p);
-  const totalPages = Math.max(1, Math.ceil(Math.max(0, totalCount) / pageSize));
-  const rawPage = Number.isFinite(page) ? page : 0;
-  const requestedPage = rawPage < 0 ? totalPages - 1 : Math.max(0, rawPage);
-  const boundedPage = Math.min(requestedPage, totalPages - 1);
-  const availablePageSet = new Set();
-  if (availableCount > 0) {
-    for (let idx = 0; idx < totalCount; idx++) {
-      if (consumedSet.has(idx)) continue;
-      availablePageSet.add(Math.floor(idx / pageSize));
-      if (availablePageSet.size >= totalPages) break;
-    }
-  }
-  const availablePages = Array.from(availablePageSet).sort((a, b) => a - b);
-  let safePage = boundedPage;
-  if (availablePages.length > 0) {
-    safePage = availablePageSet.has(boundedPage) ? boundedPage : availablePages[0];
-  }
-
-  const loadPage = (pageNumber) => generateOrderPageForPlayer({
-    playerState: p,
-    settings: set,
-    content,
-    activeSeason: s.season,
-    serverId,
-    userId,
-    activeEventId,
-    page: pageNumber,
-    pageSize
-  });
-
-  let pageData = loadPage(safePage);
-
-  // If the requested page is empty but there are still available orders, jump to a page with orders
-  if (!pageData.orders.length && availableCount > 0) {
-    let fallbackPage = null;
-    if (availablePages.length > 0) {
-      fallbackPage = availablePages[0];
-    } else {
-      for (let i = 0; i < totalCount; i++) {
-        if (!consumedSet.has(i)) {
-          fallbackPage = Math.floor(i / pageSize);
-          break;
-        }
-      }
-    }
-    if (fallbackPage !== null && fallbackPage !== safePage) {
-      safePage = fallbackPage;
-      pageData = loadPage(safePage);
-    }
-  }
-
-  if (!pageData.orders.length) {
-    clearAcceptOrderDraftSelection({ serverId, userId });
-    return { content: "No orders available to accept.", ephemeral: true };
-  }
-
-  const availableOrderIds = [];
-  const pageOrderIdsByPage = new Map();
-  const pagesToScan = availablePages.length > 0 ? availablePages : [safePage];
-  for (const pg of pagesToScan) {
-    const data = Number(pg) === safePage ? pageData : loadPage(pg);
-    const _pageOrderIds = (data?.orders ?? []).map((o) => String(o.order_id));
-    pageOrderIdsByPage.set(Number(pg), _pageOrderIds);
-    availableOrderIds.push(..._pageOrderIds);
-  }
-
-  const selectedOrderIds = readAcceptOrderDraftSelection({
-    serverId,
-    userId,
-    availableOrderIds
-  });
-  const selectedSet = new Set(selectedOrderIds);
-
-  const opts = pageData.orders.map((o) => {
-    const rName = content.recipes[o.recipe_id]?.name ?? "a dish";
-    const npcName = content.npcs[o.npc_archetype]?.name ?? "a customer";
-    const readyBowls = getTotalBowlsForRecipe(p, o.recipe_id);
-    const labelRaw = `${shortOrderId(o.order_id)} — ${readyBowls} ready — ${rName}`;
-    const label = labelRaw.length > 100 ? labelRaw.slice(0, 97) + "…" : labelRaw;
-    const descRaw = `${npcName}`;
-    const description = descRaw.length > 100 ? descRaw.slice(0, 97) + "…" : descRaw;
-    const option = { label, value: String(o.order_id), description, default: selectedSet.has(String(o.order_id)) };
-    if (readyBowls > 0) {
-      const emoji = getButtonEmoji("status_complete");
-      if (emoji) option.emoji = emoji;
-    }
-    return option;
-  });
-
-  const menu = new StringSelectMenuBuilder()
-    .setCustomId(`noodle:pick:accept_select:${userId}:${safePage}`)
-    .setPlaceholder("Select orders to accept (up to 5)")
-    .setMinValues(1)
-    .setMaxValues(Math.min(5, opts.length))
-    .addOptions(opts);
-
-  const navigablePages = availablePages.length > 1 ? availablePages : null;
-  let navRow = null;
-  if (navigablePages) {
-    const currentIndex = Math.max(0, navigablePages.indexOf(safePage));
-    const prevIndex = (currentIndex - 1 + navigablePages.length) % navigablePages.length;
-    const nextIndex = (currentIndex + 1) % navigablePages.length;
-    const prevTarget = navigablePages[prevIndex];
-    const nextTarget = navigablePages[nextIndex];
-    navRow = new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`noodle:pick:accept:${userId}:${prevTarget}`)
-        .setLabel("Prev")
-        .setEmoji(getButtonEmoji("back"))
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId(`noodle:pick:accept:${userId}:${nextTarget}`)
-        .setLabel("Next")
-        .setEmoji(getButtonEmoji("next"))
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(false)
-    );
-  }
-
-  const rows = [new ActionRowBuilder().addComponents(menu)];
-  rows.push(
-    new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`noodle:pick:accept_commit:${userId}`)
-        .setLabel(`Accept Selected (${selectedOrderIds.length})`)
-        .setStyle(selectedOrderIds.length > 0 ? ButtonStyle.Success : ButtonStyle.Secondary)
-        .setDisabled(selectedOrderIds.length === 0),
-      new ButtonBuilder()
-        .setCustomId(`noodle:pick:accept_clear:${userId}:${safePage}`)
-        .setLabel("Clear Selection")
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(selectedOrderIds.length === 0)
-    )
-  );
-  if (navRow) rows.push(navRow);
-  const showBackButton = resolveTutorialGateValue({
-    player: p,
-    gate: "acceptPickerShowBackButton",
-    fallbackValue: true
-  });
-  if (showBackButton) {
-    rows.push(
-      new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId(`noodle:nav:orders:${userId}`)
-          .setLabel("Back")
-          .setEmoji(getButtonEmoji("back"))
-          .setStyle(ButtonStyle.Secondary)
-      )
-    );
-  }
-
-  const acceptEmbed = buildMenuEmbed({
-    title: `${getIcon("status_complete")} Accept Orders`,
-    description: `Select orders across pages, then use **Accept Selected**.\nSelected now: **${selectedOrderIds.length}**.\nWhen you're done selecting, if on Desktop, press **Esc** to continue.`,
-    user: ownerUser
-  });
-
-  const pageLabel = `Page ${safePage + 1}/${totalPages}`;
-  const existingFooter = acceptEmbed?.data?.footer?.text ?? acceptEmbed?.footer?.text ?? "";
-  const footerText = existingFooter ? `${pageLabel} • ${existingFooter}` : pageLabel;
-  acceptEmbed.setFooter({ text: footerText });
-
-  return {
-    content: " ",
-    ...buildComponentsV2PayloadWithNoticeCards({
-      mainComponents: [
-        ...legacyEmbedsToV2TextComponentsForLegacy([acceptEmbed]),
-        ...normalizeComponents(rows, 0)
-      ],
-      notices: [],
-      ownerId: userId,
-      includeGreenButtonTip: false
-    })
-  };
-}
-
 function buildCancelServePickerPayload({ action, userId, serverId, p, ownerUser, page = 0 }) {
-  const accepted = Object.entries(p.orders?.accepted ?? {});
+  const orderName = (entry) => (entry?.order ? displayRecipeName(entry.order.recipe_id) : "Unknown Recipe");
+  const accepted = Object.entries(p.orders?.accepted ?? {})
+    .sort(([aId, a], [bId, b]) => compareNames(orderName(a), orderName(b)) || shortOrderId(aId).localeCompare(shortOrderId(bId)));
   const hasAcceptedOrders = accepted.length > 0;
   const canServeAll = action === "serve" ? canServeAllOrders(p) : false;
   const availableOrderIds = accepted.map(([oid]) => String(oid));
@@ -5910,7 +5846,7 @@ function buildCancelServePickerPayload({ action, userId, serverId, p, ownerUser,
 
   const opts = pagedAccepted.map(([oid, entry]) => {
     const snap = entry?.order ?? null;
-    const rName = snap ? displayRecipeName(snap.recipe_id) : "Unknown Recipe";
+    const rName = orderName(entry);
     const npcName = snap ? (content.npcs[snap.npc_archetype]?.name ?? snap.npc_archetype) : "Unknown NPC";
     const labelRaw = `${shortOrderId(oid)} — ${rName}`;
     const label = labelRaw.length > 100 ? labelRaw.slice(0, 97) + "…" : labelRaw;
@@ -5979,11 +5915,13 @@ function buildCancelServePickerPayload({ action, userId, serverId, p, ownerUser,
         new ButtonBuilder()
           .setCustomId(`noodle:pick:cancel_commit:${userId}`)
           .setLabel(`Cancel Selected (${cancelSelectedOrderIds.length})`)
+          .setEmoji(getButtonEmoji("cancel"))
           .setStyle(cancelSelectedOrderIds.length > 0 ? ButtonStyle.Danger : ButtonStyle.Secondary)
           .setDisabled(cancelSelectedOrderIds.length === 0),
         new ButtonBuilder()
           .setCustomId(`noodle:pick:cancel_clear:${userId}:${safePage}`)
           .setLabel("Clear Selection")
+          .setEmoji(getButtonEmoji("cancel"))
           .setStyle(ButtonStyle.Secondary)
           .setDisabled(cancelSelectedOrderIds.length === 0)
       )
@@ -5996,10 +5934,11 @@ function buildCancelServePickerPayload({ action, userId, serverId, p, ownerUser,
         ? noodleOrdersActionRowWithBack(userId, {
             highlightAccept: !hasAcceptedOrders,
             disableServe: !hasAcceptedOrders,
+            serveReady: hasServeReadyOrder(p),
             showServeAll: true,
             disableServeAll: !canServeAll
           })
-        : noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders })
+        : noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders, serveReady: hasServeReadyOrder(p) })
     );
   }
 
@@ -6015,6 +5954,10 @@ function buildCancelServePickerPayload({ action, userId, serverId, p, ownerUser,
       includeGreenButtonTip: false
     })
   };
+}
+
+function compareOrderEntries(a, b) {
+  return compareNames(a.recipeName, b.recipeName) || String(a.shortId).localeCompare(String(b.shortId));
 }
 
 function buildAcceptPickerSceneEntries({ serverId, userId, p, s, page = 0, pageSize = 7 }) {
@@ -6061,13 +6004,14 @@ function buildAcceptPickerSceneEntries({ serverId, userId, p, s, page = 0, pageS
       const ready = getTotalBowlsForRecipe(p, o.recipe_id);
       allEntries.push({
         shortId,
+        recipeName,
         recipeId: String(o.recipe_id || "").trim(),
         line: `\`${shortId}\` • **${recipeName}** — *${npcName}* (${o.tier}) • ready bowls: **${ready}**`
       });
     }
   }
 
-  allEntries.sort((a, b) => String(a.shortId).localeCompare(String(b.shortId)));
+  allEntries.sort(compareOrderEntries);
   const safePageSize = Math.max(1, Math.floor(Number(pageSize) || 10));
   const totalPages = Math.max(1, Math.ceil(allEntries.length / safePageSize));
   const safePage = Math.max(0, Math.min(Math.floor(Number(page) || 0), totalPages - 1));
@@ -6143,6 +6087,12 @@ function buildAcceptPickerScenePayload({ serverId, userId, p, s, selectedShortId
   });
 }
 
+// Recipes a player may put on their order board or Takeout menu. The rescue recipe is never one of them.
+function getMenuRecipeIds(player, server) {
+  return filterRecipeIdsByActiveSeasonEvent(getValidAvailableRecipeIds(player), server)
+    .filter((recipeId) => recipeId !== FALLBACK_RECIPE_ID);
+}
+
 function resolveTutorialCookRecipeId(player) {
   const acceptedRecipeIds = Object.values(player?.orders?.accepted ?? {})
     .map((entry) => String(entry?.order?.recipe_id || "").trim())
@@ -6156,6 +6106,18 @@ function resolveTutorialCookRecipeId(player) {
     .filter(Boolean);
   if (knownRecipeIds.includes("classic_soy_ramen")) return "classic_soy_ramen";
   return knownRecipeIds[0] ?? "";
+}
+
+function buildCookIngredientOptionDescription(p, relevantIngredients, cookable) {
+  const ingTokens = relevantIngredients.map((ing) => {
+    const have = Math.max(0, p.inv_ingredients?.[ing.item_id] ?? 0);
+    const base = `${displayItemName(ing.item_id)}:${have}`;
+    return isIngredientOptionalForPlayer(p, ing) ? `${base} (opt)` : base;
+  });
+  const descRaw = ingTokens.length
+    ? `${ingTokens.join(" · ")} | Max ${cookable}`
+    : `Max ${cookable}`;
+  return descRaw.length > 100 ? descRaw.slice(0, 97) + "…" : descRaw;
 }
 
 function buildCookRecipePickerSceneEntries({ p, s }) {
@@ -6193,10 +6155,13 @@ function buildCookRecipePickerSceneEntries({ p, s }) {
     const ready = getTotalBowlsForRecipe(p, recipeId);
     const short = Math.max(0, need - ready);
     const needLine = short > 0 ? ` • needs **${short}**` : "";
+    const optionLabelRaw = recipe ? `${recipe.name} (${recipe.tier})` : recipeName;
 
     return {
       recipeId,
       recipeName,
+      optionLabel: optionLabelRaw.length > 100 ? optionLabelRaw.slice(0, 97) + "…" : optionLabelRaw,
+      optionDescription: buildCookIngredientOptionDescription(p, relevantIngredients, cookable),
       tier: String(recipe?.tier ?? "standard"),
       need,
       ready,
@@ -6403,6 +6368,7 @@ function buildServePickerSceneEntries({ p, readyOnly = false }) {
     return {
       shortId,
       fullOrderId: String(fullOrderId),
+      recipeName,
       recipeId,
       ready,
       expired,
@@ -6417,7 +6383,7 @@ function buildServePickerSceneEntries({ p, readyOnly = false }) {
   entries.sort((a, b) => {
     if (a.ready !== b.ready) return a.ready ? -1 : 1;
     if (a.expired !== b.expired) return a.expired ? 1 : -1;
-    return String(a.shortId).localeCompare(String(b.shortId));
+    return compareOrderEntries(a, b);
   });
 
   return { entries, orderTokenByShortId };
@@ -6471,11 +6437,12 @@ function buildCancelPickerSceneEntries({ p }) {
     return {
       shortId,
       fullOrderId: String(fullOrderId),
+      recipeName,
       line: `\`${shortId}\` • **${recipeName}** — *${npcName}*`
     };
   });
 
-  entries.sort((a, b) => String(a.shortId).localeCompare(String(b.shortId)));
+  entries.sort(compareOrderEntries);
 
   return { entries, orderTokenByShortId };
 }
@@ -6517,6 +6484,7 @@ function buildCookMinigameScenePayload({
   misses = 0,
   targetActions = [],
   runToken = null,
+  runId = null,
   turnMs = 10000,
   graceMs = 0,
   turnStartedAt = null,
@@ -6530,7 +6498,7 @@ function buildCookMinigameScenePayload({
 } = {}) {
   const safeRecipeId = String(recipeId || "").trim();
   const safeQuantity = Math.max(1, Math.min(99, Math.floor(Number(quantity) || 1)));
-  const safeTotalTurns = Math.max(1, Math.min(20, Math.floor(Number(totalTurns) || 8)));
+  const safeTotalTurns = Math.max(1, Math.min(MAX_COOK_MINIGAME_TURNS, Math.floor(Number(totalTurns) || 8)));
   const safeRunToken = String(runToken || "").trim() || createCookRunToken({
     userId,
     recipeId: safeRecipeId,
@@ -6577,6 +6545,7 @@ function buildCookMinigameScenePayload({
       misses: safeMisses,
       targetActions: targets,
       runToken: safeRunToken,
+      runId: String(runId || "").trim() || randomUUID(),
       turnMs: safeTurnMs,
       graceMs: safeGraceMs,
       turnStartedAt: safeTurnStartedAt,
@@ -6606,169 +6575,6 @@ function buildCookMinigameScenePayload({
     tutorialMode: safeTutorialMode,
     coachingLine: safeCoachingLine
   });
-}
-
-function buildCookPickerPayload({ userId, p, s, ownerUser, page = 0 }) {
-  const hasAcceptedOrders = Object.keys(p.orders?.accepted ?? {}).length > 0;
-  const { availableCount } = getOrdersMeta(p);
-  const remainingOrders = availableCount;
-  const disableAccept = remainingOrders === 0;
-  const highlightAccept = !hasAcceptedOrders && !disableAccept;
-  const available = getValidAvailableRecipeIds(p);
-  const seasonFiltered = available.filter((rid) => {
-    const recipe = content.recipes?.[rid] ?? null;
-    return isRecipeCookAvailableForCurrentSeasonEvent(recipe, s);
-  });
-
-  const sortKey = (rid) => {
-    const r = content.recipes?.[rid];
-    return (r?.name ?? displayItemName(rid, content) ?? "").toLowerCase();
-  };
-
-  const sorted = [...seasonFiltered].sort((a, b) => sortKey(a).localeCompare(sortKey(b), "en", { sensitivity: "base" }));
-  const totalPages = Math.max(1, Math.ceil(sorted.length / 25));
-  const safePage = Math.min(Math.max(Number(page) || 0, 0), totalPages - 1);
-
-  const opts = sorted
-    .slice(safePage * 25, (safePage + 1) * 25)
-    .map((rid) => {
-    const r = content.recipes?.[rid];
-    const relevantIngredients = getRelevantRecipeIngredients(p, r);
-    const labelRaw = r ? `${r.name} (${r.tier})` : displayItemName(rid, content);
-    const label = labelRaw.length > 100 ? labelRaw.slice(0, 97) + "…" : labelRaw;
-
-    // Show ingredient availability and max cookable for quick glance
-    const ingTokens = relevantIngredients.map((ing) => {
-      const have = Math.max(0, p.inv_ingredients?.[ing.item_id] ?? 0);
-      const name = displayItemName(ing.item_id);
-      const base = `${name}:${have}`;
-      return isIngredientOptionalForPlayer(p, ing) ? `${base} (opt)` : base;
-    });
-
-    const maxCookable = relevantIngredients
-      .filter((ing) => !isIngredientOptionalForPlayer(p, ing) && (ing?.qty ?? 0) > 0)
-      .map((ing) => Math.floor((p.inv_ingredients?.[ing.item_id] ?? 0) / (ing.qty ?? 1)))
-      .reduce((min, cur) => Math.min(min, cur), Infinity);
-    const cookable = Number.isFinite(maxCookable) ? Math.max(0, maxCookable) : 0;
-
-    const descRaw = ingTokens.length
-      ? `${ingTokens.join(" · ")} | Max ${cookable}`
-      : `Max ${cookable}`;
-    const description = descRaw.length > 100 ? descRaw.slice(0, 97) + "…" : descRaw;
-
-    const option = { label, value: rid, description };
-    if (cookable > 0) {
-      const emoji = getButtonEmoji("status_complete");
-      if (emoji) option.emoji = emoji;
-    }
-
-    return option;
-  });
-
-  if (!opts.length) {
-    const msg = available.length > 0
-      ? "You don’t have any recipes available to cook this season."
-      : "You don’t know any recipes yet.";
-    return { content: msg, ephemeral: true };
-  }
-
-  // Show what needs to be cooked for accepted orders
-  const neededByRecipe = {};
-  Object.values(p.orders?.accepted ?? {}).forEach((entry) => {
-    const recipeId = entry?.order?.recipe_id;
-    if (!recipeId) return;
-    neededByRecipe[recipeId] = (neededByRecipe[recipeId] ?? 0) + 1;
-  });
-
-  const cookNeedLines = Object.entries(neededByRecipe)
-    .map(([recipeId, need]) => {
-      const ready = getTotalBowlsForRecipe(p, recipeId);
-      const short = Math.max(0, need - ready);
-      if (short <= 0) return null; // hide recipes already ready
-      const recipeName = displayRecipeName(recipeId);
-      const line = `• ${recipeName} — need **${need}**, ready **${ready}** (cook **${short}** more)`;
-      return { short, line, recipeName };
-    })
-    .filter(Boolean);
-
-  cookNeedLines.sort((a, b) => {
-    if (b.short !== a.short) return b.short - a.short;
-    return a.recipeName.localeCompare(b.recipeName);
-  });
-
-  const cookNeedsText = cookNeedLines.length
-    ? `${getIcon("cook")} Accepted orders to cook:\n${cookNeedLines
-        .slice(0, 6)
-        .map((x) => x.line)
-        .join("\n")}${cookNeedLines.length > 6 ? "\n…" : ""}`
-    : "";
-
-  const menu = new StringSelectMenuBuilder()
-    .setCustomId(`noodle:pick:cook_select:${userId}:${safePage}:${Date.now().toString(36)}`)
-    .setPlaceholder("Select a recipe to cook")
-    .setMinValues(1)
-    .setMaxValues(1)
-    .addOptions(opts);
-
-  const cookEmbed = buildMenuEmbed({
-    title: `${getIcon("cook")} Cook`,
-    description: totalPages > 1
-      ? `Select a recipe to cook:\n(page ${safePage + 1}/${totalPages})`
-      : "Select a recipe to cook:",
-    user: ownerUser
-  });
-
-  if (cookNeedsText) {
-    const baseDesc = cookEmbed?.data?.description ?? cookEmbed?.description ?? "";
-    const combined = baseDesc ? `${baseDesc}\n\n${cookNeedsText}` : cookNeedsText;
-    cookEmbed.setDescription(combined);
-  }
-
-  const showOrdersActions = resolveTutorialGateValue({
-    player: p,
-    gate: "cookPickerShowOrdersActions",
-    fallbackValue: true
-  });
-  const navRow = totalPages > 1
-    ? new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId(`noodle:pick:cook:${userId}:${safePage <= 0 ? totalPages - 1 : safePage - 1}`)
-          .setLabel("Prev")
-          .setEmoji(getButtonEmoji("back"))
-          .setStyle(ButtonStyle.Secondary)
-          .setDisabled(false),
-        new ButtonBuilder()
-          .setCustomId(`noodle:pick:cook:${userId}:${safePage >= totalPages - 1 ? 0 : safePage + 1}`)
-          .setLabel("Next")
-          .setEmoji(getButtonEmoji("next"))
-          .setStyle(ButtonStyle.Secondary)
-          .setDisabled(false)
-      )
-    : null;
-
-  const components = [];
-  components.push(new ActionRowBuilder().addComponents(menu));
-  if (navRow) components.push(navRow);
-  if (showOrdersActions) {
-    components.push(noodleOrdersActionRowWithBack(userId, {
-      highlightAccept,
-      disableAccept,
-      disableServe: !hasAcceptedOrders
-    }));
-  }
-
-  return {
-    content: " ",
-    ...buildComponentsV2PayloadWithNoticeCards({
-      mainComponents: [
-        ...legacyEmbedsToV2TextComponentsForLegacy([cookEmbed]),
-        ...normalizeComponents(components, 0)
-      ],
-      notices: [],
-      ownerId: userId,
-      includeGreenButtonTip: false
-    })
-  };
 }
 
 function getTakeoutRecipeNeedRows(player, takeoutState) {
@@ -7109,6 +6915,29 @@ function getAllowedForageIdsForPlayer(player) {
   return (FORAGE_ITEM_IDS ?? []).filter((id) => allowed.has(id));
 }
 
+// Shows only the icon. The label stays as a fallback when the icon is missing.
+function iconOnlyButton(label, icon) {
+  const emoji = getButtonEmoji(icon);
+  const button = new ButtonBuilder();
+  return emoji ? button.setEmoji(emoji) : button.setLabel(label);
+}
+
+function buildGatherQuantityRow(kind, userId, itemId, page) {
+  return new ActionRowBuilder().addComponents([1, 2, 3, 4, 5].map((quantity) => (
+    iconOnlyButton(`x${quantity}`, `x${quantity}`)
+      .setCustomId(`noodle:pick:${kind}_qty:${userId}:${itemId}:${quantity}:${page}`)
+      .setStyle(quantity === 5 ? ButtonStyle.Primary : ButtonStyle.Secondary)
+  )));
+}
+
+function buildCompostQuantityRow(userId) {
+  return new ActionRowBuilder().addComponents([5, 10].map((quantity) => (
+    iconOnlyButton(`Add ${quantity}`, `plus${quantity}`)
+      .setCustomId(`noodle:garden:compost_add:${userId}:${quantity}`)
+      .setStyle(ButtonStyle.Primary)
+  )));
+}
+
 function buildForagePickerRows({ userId, player, randomPrimary = true, page = 0 }) {
   const forageIds = getAllowedForageIdsForPlayer(player)
     .slice()
@@ -7119,9 +6948,10 @@ function buildForagePickerRows({ userId, player, randomPrimary = true, page = 0 
   const safePage = Math.min(Math.max(Number(page) || 0, 0), totalPages - 1);
   const pageIds = forageIds.slice(safePage * pageSize, (safePage + 1) * pageSize);
 
+  const liveSpecial = getLiveSpecial(specialsSchedule, nowTs());
   const forageOptions = pageIds
     .map((id) => ({
-      label: displayItemName(id).slice(0, 100),
+      label: formatSpecialItemPickerName(displayItemName(id), id, liveSpecial).slice(0, 100),
       value: id
     }))
     .slice(0, 25);
@@ -7172,6 +7002,7 @@ function buildForagePickerRows({ userId, player, randomPrimary = true, page = 0 
 }
 
 function buildForageMenuPayload({
+  serverId,
   userId,
   player,
   ownerUser,
@@ -7179,10 +7010,11 @@ function buildForageMenuPayload({
   kitchenJustUnlocked,
   fishingUnlocked,
   fishingJustUnlocked,
+  questOptions,
   page = 0,
   selectedItemId = null
 }) {
-  const gardenUnlocked = isGardenUnlocked(player);
+  const gardenUnlocked = canUseSkill(player, "garden");
   const now = nowTs();
   const combinedEffects = calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects);
   const forageBaseCooldownMs = 2 * 60 * 1000;
@@ -7193,9 +7025,7 @@ function buildForageMenuPayload({
     ? `${getIcon("forage")} You're ready to forage. Choose how you'd like to forage below.`
     : `${getIcon("cooldown")} You can forage again <t:${forageNextTs}:R>.`;
   if (combinedEffects.garden_autoharvest) {
-    autoHarvestReadyPlots(player, content, combinedEffects, {
-      capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, player, combinedEffects)
-    });
+    autoHarvestWithQuestProgress(player, { serverId, userId }, combinedEffects, now, questOptions);
   }
 
   const { actionRow, pickerRow, pageRow, forageCount, safePage, totalPages } = buildForagePickerRows({
@@ -7208,13 +7038,7 @@ function buildForageMenuPayload({
   const allowedForageIds = new Set(getAllowedForageIdsForPlayer(player));
   const selectedForageItemId = allowedForageIds.has(normalizedSelectedItemId) ? normalizedSelectedItemId : null;
   const forageQtyRow = selectedForageItemId
-    ? new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:1:${safePage}`).setLabel("x1").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:2:${safePage}`).setLabel("x2").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:3:${safePage}`).setLabel("x3").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:4:${safePage}`).setLabel("x4").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:5:${safePage}`).setLabel("x5").setStyle(ButtonStyle.Primary)
-      )
+    ? buildGatherQuantityRow("forage", userId, selectedForageItemId, safePage)
     : null;
   const forageBaseDescription = forageCount > 0
     ? [
@@ -7226,7 +7050,7 @@ function buildForageMenuPayload({
 
   const embed = buildMenuEmbed({
     title: `${getIcon("forage")} Forage`,
-    description: `${forageBaseDescription}\n\n${forageReadyLine}`,
+    description: `${forageBaseDescription}\n\n${forageReadyLine}${buildGatherShoppingList(player, FORAGE_ITEM_IDS)}`,
     user: ownerUser,
     color: theme.colors.success
   });
@@ -7329,13 +7153,10 @@ function buildFishingMenuPayload({
   page = 0,
   selectedItemId = null
 }) {
-  const gardenUnlocked = isGardenUnlocked(player);
+  const gardenUnlocked = canUseSkill(player, "garden");
   const now = nowTs();
   const combinedEffects = calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects);
-  const fishingBaseCooldownMs = applyCooldownReduction(FISHING_BASE_COOLDOWN_MS, combinedEffects);
-  const fishingCooldownMs = Math.floor(
-    fishingBaseCooldownMs * (1 - Math.min(0.8, Math.max(0, combinedEffects.fishing_cooldown_reduction || 0)))
-  );
+  const fishingCooldownMs = getFishingCooldownMs(combinedEffects);
   const fishingCooldown = canFish(player, now, fishingCooldownMs);
   const fishingNextTs = Math.floor((fishingCooldown.ok ? (now + fishingCooldownMs) : fishingCooldown.nextAt) / 1000);
   const fishingReadyLine = fishingCooldown.ok
@@ -7351,13 +7172,7 @@ function buildFishingMenuPayload({
   const allowedFishingIds = new Set(getAllowedFishingIdsForPlayer(player));
   const selectedFishingItemId = allowedFishingIds.has(normalizedSelectedItemId) ? normalizedSelectedItemId : null;
   const fishingQtyRow = selectedFishingItemId
-    ? new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:1:${safePage}`).setLabel("x1").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:2:${safePage}`).setLabel("x2").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:3:${safePage}`).setLabel("x3").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:4:${safePage}`).setLabel("x4").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:5:${safePage}`).setLabel("x5").setStyle(ButtonStyle.Primary)
-      )
+    ? buildGatherQuantityRow("fishing", userId, selectedFishingItemId, safePage)
     : null;
 
   const fishingBaseDescription = fishingCount > 0
@@ -7370,7 +7185,7 @@ function buildFishingMenuPayload({
 
   const embed = buildMenuEmbed({
     title: `${getIcon("fishing")} Fishing`,
-    description: `${fishingBaseDescription}\n\n${fishingReadyLine}`,
+    description: `${fishingBaseDescription}\n\n${fishingReadyLine}${buildGatherShoppingList(player, FISHING_ITEM_IDS)}`,
     user: ownerUser,
     color: theme.colors.success
   });
@@ -7454,6 +7269,7 @@ const msgId = sourceMessageId || "none";
 const buyOneButton = new ButtonBuilder()
   .setCustomId(`noodle:multibuy:buy1:${userId}:${msgId}`)
   .setLabel("Buy 1 each")
+  .setEmoji(getButtonEmoji("x1"))
   .setStyle(ButtonStyle.Success);
 
 let btnRow = new ActionRowBuilder().addComponents(buyOneButton);
@@ -7473,14 +7289,17 @@ if (!limitToBuy1) {
     new ButtonBuilder()
       .setCustomId(`noodle:multibuy:buy5:${userId}:${msgId}`)
       .setLabel("Buy 5 each")
+      .setEmoji(getButtonEmoji("x5"))
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`noodle:multibuy:buy10:${userId}:${msgId}`)
       .setLabel("Buy 10 each")
+      .setEmoji(getButtonEmoji("x10"))
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`noodle:multibuy:clear:${userId}:${msgId}`)
       .setLabel("Clear")
+      .setEmoji(getButtonEmoji("cancel"))
       .setStyle(ButtonStyle.Danger)
   );
   btnRow = new ActionRowBuilder().addComponents(...components);
@@ -7498,7 +7317,7 @@ const serverId = interaction.guildId;
 if (!serverId) {
 return interaction.reply({
 content: "This game runs inside a server (not DMs).",
-flags: MessageFlags.Ephemeral,
+flags: MESSAGE_FLAG_EPHEMERAL,
 ephemeral: true
 });
 }
@@ -7510,7 +7329,7 @@ let unlockNoticePlayer = null;
 
 let seasonRolloverNotice = null;
 
-const shouldDeferEphemeral = group === "dev" && !isDevAdmin(userId);
+const shouldDeferEphemeral = group === "dev" && (["admin_giveaway_entries", "admin_giveaway_valor_fulfilled"].includes(sub) || !isDevAdmin(userId));
 
 // Defer immediately for slash commands (chat input) to prevent timeout
 // DON'T defer for components - they're already deferred in index.js
@@ -7599,34 +7418,44 @@ const withSeasonNotice = (payload = {}) => {
   return updated;
 };
 
-const commit = async (payload) => {
+const commit = async (payload, { skipProfilePreparation = false } = {}) => {
   const isDevResponse = String(group || "").trim() === "dev";
   const unlockApplied = payload?.__unlockNoticeApplied;
-  if (!isDevResponse && !unlockApplied) {
+  if (!isDevResponse && !unlockApplied && !skipProfilePreparation) {
     payload = applyUnlockNoticeEmbeds(payload, unlockNoticePlayer, interaction.member ?? interaction.user, {
       consumeSeatingNotice: false,
       consumeSubscriptionNotice: false
     });
   }
-  if (!isDevResponse) {
+  if (!isDevResponse && !skipProfilePreparation) {
     payload = withSeasonNotice(payload);
   }
 
-  if (!isDevResponse) {
-    const persistentNoticePlayer = ensurePlayer(serverId, userId);
-    const persistentNoticeState = resolvePersistentV2NoticeCards(persistentNoticePlayer, `noodle:${sub}`);
-    if (persistentNoticeState.notices.length > 0) {
-      payload = applyPersistentNoticeCards(payload, persistentNoticeState.notices);
+  if (!isDevResponse && !skipProfilePreparation) {
+    let persistentNoticeState;
+    try {
+      persistentNoticeState = db
+        ? await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
+          normalizePlayer(player);
+          const specials = takeSpecialNotices(db, player, { serverId, userId, now: nowTs(), bundle: content });
+          enqueuePersistentV2NoticeCards(player, specials.cards);
+          const result = resolvePersistentV2NoticeCards(player, `noodle:${sub}`);
+          return { result, save: result.changed || specials.changed || isNew };
+        })
+        : resolvePersistentV2NoticeCards(ensurePlayer(serverId, userId), `noodle:${sub}`);
+    } catch (error) {
+      if (error?.code !== "ERR_LOCK_BUSY") throw error;
+      console.warn("Persistent notice delivery deferred: player profile is busy.", { serverId, userId });
     }
-    if (persistentNoticeState.changed && db) {
-      upsertPlayer(db, serverId, userId, persistentNoticePlayer, null, persistentNoticePlayer.schema_version);
+    if (persistentNoticeState?.notices.length > 0) {
+      payload = applyPersistentNoticeCards(payload, persistentNoticeState.notices);
     }
   }
 
   const rolloutEnabledForUser = isComponentsV2Enabled({
     guildId: serverId,
     userId,
-    player: ensurePlayer(serverId, userId)
+    player: skipProfilePreparation ? null : ensurePlayer(serverId, userId)
   });
   const sourceMessageFlags = Number(interaction?.message?.flags?.bitfield ?? interaction?.message?.flags ?? 0);
   const sourceMessageIsV2 = (sourceMessageFlags & MESSAGE_FLAG_IS_COMPONENTS_V2) !== 0;
@@ -7645,49 +7474,29 @@ const commit = async (payload) => {
 if (overrides?.silentResponse === true) {
   return payload;
 }
+payload = applyMenuPreference(db, interaction, payload);
 // Slash: use editReply since we deferred at the start
 if (interaction.isChatInputCommand?.()) {
-const { ephemeral, ...rest } = payload ?? {};
-const base = { ...rest };
+const base = { ...(payload ?? {}) };
 if (base.embeds) {
   base.embeds = sanitizeEmbedsForDiscord(base.embeds);
 }
 if (base.embeds) {
   base.embeds = applyGreenButtonFooter(base.embeds, base.components);
 }
-// Ephemeral replies: if already deferred ephemerally, keep the normal editReply flow.
-// Fallback to delete+followUp only when initial defer/reply was non-ephemeral.
-if (ephemeral && (interaction.deferred || interaction.replied)) {
-  if (interaction.ephemeral === true) {
-    return interaction.editReply(base);
-  }
-  try {
-    await interaction.deleteReply();
-  } catch (_e) {
-    // Ignore errors if already deleted
-  }
-  return interaction.followUp({ ...base, flags: MessageFlags.Ephemeral, ephemeral: true });
+if (base.components) {
+  base.components = normalizeComponents(base.components, base.flags);
 }
-const options = ephemeral ? { ...base, flags: MessageFlags.Ephemeral, ephemeral: true } : { ...base };
-if (options.components) {
-  options.components = normalizeComponents(options.components, options.flags);
+if (!interaction.deferred && !interaction.replied) {
+  const isPrivate = base.ephemeral === true || (Number(base.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0;
+  return interaction.reply(isPrivate ? { ...base, ephemeral: true } : base);
 }
-// If deferred, use editReply. Otherwise use reply (shouldn't happen but safety)
-if (interaction.deferred || interaction.replied) {
-  if (isComponentsV2Payload(options)) {
-    try {
-      return await rawWebhookEditOriginal(interaction, options);
-    } catch {
-      // Fall through to discord.js editReply fallback.
-    }
-  }
-  return interaction.editReply(options);
-}
-return interaction.reply(options);
+return sendSlashInteractionPayload(interaction, base);
 }
 
 // If a modal submit supplied a target message id, edit that message directly
-if (overrides?.messageId && !payload?.ephemeral) {
+if (overrides?.messageId && payload?.ephemeral !== true
+  && (Number(payload?.flags || 0) & MESSAGE_FLAG_EPHEMERAL) === 0) {
   try {
     let target = null;
     if (interaction.channel?.messages?.fetch) {
@@ -7732,11 +7541,15 @@ if (overrides?.messageId && !payload?.ephemeral) {
       const result = isComponentsV2Payload(editPayload)
         ? await rawChannelEditMessage(interaction, target.channelId ?? interaction.channelId, target.id, editPayload)
         : await target.edit(editPayload);
-      if (interaction.isModalSubmit?.() && (interaction.deferred || interaction.replied)) {
+      if (interaction.isModalSubmit?.() && interaction.ephemeral === true && (interaction.deferred || interaction.replied)) {
         try {
           await interaction.deleteReply();
-        } catch (_e) {
-          // ignore
+        } catch (error) {
+          console.error("Failed to dismiss modal response", {
+            ...buildInteractionFailureContext(interaction, overrides.messageId),
+            errorCode: error?.code ?? null,
+            errorMessage: error?.message ?? String(error)
+          });
         }
       }
       return result;
@@ -7795,9 +7608,7 @@ const buildDevStatusEmbed = () => {
   const shardThresholdText = Number.isFinite(shardThreshold) && shardThreshold > 0
     ? shardThreshold.toLocaleString()
     : "2,500";
-  const mem = process.memoryUsage();
-  const rssMb = (mem.rss / (1024 * 1024)).toFixed(1);
-  const heapMb = (mem.heapUsed / (1024 * 1024)).toFixed(1);
+  const health = getHealthSnapshot({ db, client: interaction.client });
   let activeUsers = "unknown";
   if (db) {
     try {
@@ -7835,7 +7646,10 @@ const buildDevStatusEmbed = () => {
     `${getIcon("cart")} Market last rolled: ${marketStr}`,
     `${getIcon("group")} Guilds: ${guildCount}`,
     `${getIcon("profile")} Global active users (${activeWindowHours}h): ${activeUsers}`,
-    `${getIcon("stats")} Memory: ${rssMb} MB RSS / ${heapMb} MB heap`,
+    `${getIcon("stats")} Memory: ${health.rssMb} MB RSS / ${health.heapMb} MB heap`,
+    `${getIcon("stats")} Uptime: ${formatUptime(health.uptimeSeconds)}`,
+    `${getIcon("stats")} Database: ${health.databaseMs == null ? "not responding" : `answered in ${health.databaseMs} ms`}`,
+    `${getIcon("stats")} Gateway: ${health.gatewayReady ? "ready" : "not ready"}${health.gatewayPingMs == null ? "" : `, ${health.gatewayPingMs} ms ping`}`,
     `${getIcon("leaderboard")} Shard: ${shardText}`,
     `${getIcon("leaderboard")} Recommended shards: ${recommendedShardText} (threshold ${shardThresholdText}/shard)`,
     `${getIcon("refresh")} Last backup: ${lastBackup}`
@@ -7916,8 +7730,7 @@ if (inDevPath && sub === "reset_tutorial") {
       ephemeral: true
     });
   }
-  return await withLock(db, `lock:user:${target.id}`, owner, 8000, async () => {
-    const storageServerId = getPlayerStorageServerId(serverId);
+  const resetPayload = await mutatePlayerWithLock(db, { serverId, userId: target.id, createIfMissing: true }, (current) => {
     const rows = db.prepare("SELECT server_id, data_json, schema_version FROM players WHERE user_id=?").all(target.id);
 
     let resetCount = 0;
@@ -7936,22 +7749,22 @@ if (inDevPath && sub === "reset_tutorial") {
     }
 
     // Ensure a canonical/global profile exists and is reset as well.
-    const p = ensurePlayer(serverId, target.id);
+    const p = normalizePlayer(current);
     resetTutorialState(p);
-    upsertPlayer(db, storageServerId, target.id, p, null, p.schema_version);
 
     const step = getCurrentTutorialStep(p);
     const tut = formatTutorialMessage(step);
     const mention = `<@${target.id}>`;
 
-    return commit({
+    return { result: {
       content: " ",
       ...buildDevMessageV2Payload({
           message: `${getIcon("status_complete")} Complete reset for ${mention} (${target.id}) (${Math.max(resetCount, 1)} profile row${Math.max(resetCount, 1) === 1 ? "" : "s"}).${tut ? `\n\n${tut}` : ""}`
         }),
       ephemeral: true
-    });
+    } };
   });
+  return commit(resetPayload);
 }
 
 if (inDevPath && sub === "admin_stat") {
@@ -7973,8 +7786,8 @@ if (inDevPath && sub === "admin_stat") {
     });
   }
 
-  return await withLock(db, `lock:user:${targetUserId}`, owner, 8000, async () => {
-    const p = ensurePlayer(_targetServerId, targetUserId);
+  const adminPayload = await mutatePlayerWithLock(db, { serverId: _targetServerId, userId: targetUserId, createIfMissing: true }, (current) => {
+    const p = normalizePlayer(current);
     let message;
 
     if (field === "bowls_served") {
@@ -7988,16 +7801,16 @@ if (inDevPath && sub === "admin_stat") {
       p.rep = value;
       message = `${getIcon("status_complete")} Set REP for <@${targetUserId}> to **${value}**.`;
     } else {
-      return commit({
+      return { save: false, result: {
         ...buildDevAdminNoticePayload({ message: `Unknown stat field: ${field}.`, isError: true })
-      });
+      } };
     }
 
-    upsertPlayer(db, _targetServerId, targetUserId, p, null, p.schema_version);
-    return commit({
+    return { result: {
       ...buildDevAdminNoticePayload({ message })
-    });
+    } };
   });
+  return commit(adminPayload);
 }
 
 if (inDevPath && sub === "admin_spec") {
@@ -8018,23 +7831,23 @@ if (inDevPath && sub === "admin_spec") {
     });
   }
 
-  return await withLock(db, `lock:user:${targetUserId}`, owner, 8000, async () => {
-    const p = ensurePlayer(_targetServerId, targetUserId);
+  const adminPayload = await mutatePlayerWithLock(db, { serverId: _targetServerId, userId: targetUserId, createIfMissing: true }, (current) => {
+    const p = normalizePlayer(current);
     const spec = getSpecializationById(specializationsContent, specId) ?? { spec_id: specId, name: specId };
     const result = unlockSpecialization(p, specId);
     if (result.added) {
       enqueuePersistentV2NoticeCards(p, [buildSpecializationUnlockNoticeCard(spec, { hidden: Boolean(spec?.hidden_until_unlocked) })]);
     }
-    upsertPlayer(db, _targetServerId, targetUserId, p, null, p.schema_version);
 
     const message = result.added
       ? `${getIcon("status_complete")} Unlocked specialization **${specId}** for <@${targetUserId}>.`
       : `${getIcon("status_complete")} Specialization **${specId}** was already unlocked for <@${targetUserId}>.`;
 
-    return commit({
+    return { result: {
       ...buildDevAdminNoticePayload({ message })
-    });
+    } };
   });
+  return commit(adminPayload);
 }
 
 if (inDevPath && sub === "admin_recipe") {
@@ -8056,28 +7869,28 @@ if (inDevPath && sub === "admin_recipe") {
     });
   }
 
-  return await withLock(db, `lock:user:${targetUserId}`, owner, 8000, async () => {
-    const p = ensurePlayer(_targetServerId, targetUserId);
+  const adminPayload = await mutatePlayerWithLock(db, { serverId: _targetServerId, userId: targetUserId, createIfMissing: true }, (current) => {
+    const p = normalizePlayer(current);
     const result = unlockRecipeForPlayer(p, content, recipeId);
     if (!result.ok) {
-      return commit({
+      return { save: false, result: {
         ...buildDevAdminNoticePayload({
           message: `Could not unlock recipe **${recipeId}**: ${result.reason ?? "Unknown error."}`,
           isError: true
         })
-      });
+      } };
     }
 
-    upsertPlayer(db, _targetServerId, targetUserId, p, null, p.schema_version);
     const recipeName = result.recipe?.name || displayRecipeName(result.recipeId);
     const message = result.added
       ? `${getIcon("status_complete")} Unlocked recipe **${recipeName}** (${result.recipeId}) for <@${targetUserId}>.`
       : `${getIcon("status_complete")} Recipe **${recipeName}** (${result.recipeId}) was already unlocked for <@${targetUserId}>.`;
 
-    return commit({
+    return { result: {
       ...buildDevAdminNoticePayload({ message })
-    });
+    } };
   });
+  return commit(adminPayload);
 }
 
 if (inDevPath && sub === "admin_season_event") {
@@ -8097,13 +7910,14 @@ if (inDevPath && sub === "admin_season_event") {
     });
   }
 
-  return await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
+  const eventPayload = await mutatePlayerWithLock(db, { serverId: _targetServerId, userId, createIfMissing: true }, (current) => {
+    let save = false;
     const normalizeSeasonTag = (value) => {
       const normalized = String(value ?? "").trim().toLowerCase();
       return normalized || null;
     };
 
-    const serverState = ensureServer(_targetServerId);
+    const serverState = getServer(db, _targetServerId, { fresh: true }) ?? newServerState(_targetServerId);
     const previousEventId = serverState.active_event_id ?? null;
     const previousSeason = serverState.season ?? null;
     serverState.active_event_id = event.event_id;
@@ -8123,7 +7937,7 @@ if (inDevPath && sub === "admin_season_event") {
     );
 
     if (event.season && seasonActuallyChanged) {
-      const adminPlayer = ensurePlayer(_targetServerId, userId);
+      const adminPlayer = normalizePlayer(current);
       rolloverNotice = applySeasonRolloverReward(adminPlayer, serverState.season, {
         eventRecipeSeasonIndex,
         recipes: content?.recipes
@@ -8140,7 +7954,7 @@ if (inDevPath && sub === "admin_season_event") {
         }]);
       }
 
-      upsertPlayer(db, _targetServerId, userId, adminPlayer, null, adminPlayer.schema_version);
+      save = true;
     }
 
     serverState.audit_log.push({
@@ -8158,10 +7972,11 @@ if (inDevPath && sub === "admin_season_event") {
 
     const message = `${getIcon("status_complete")} Activated event **${event.event_id}** on ${_targetServerId}. Current season: **${seasonLabel}**.`;
 
-    return commit({
+    return { save, result: {
       ...buildDevAdminNoticePayload({ message })
-    });
+    } };
   });
+  return commit(eventPayload);
 }
 
 if (inDevPath && (sub === "admin_game_update_preview" || sub === "admin_game_update_schedule")) {
@@ -8178,10 +7993,28 @@ if (inDevPath && (sub === "admin_game_update_preview" || sub === "admin_game_upd
     });
   }
 
+  let gift;
+  try {
+    gift = findUpdateGift(loadUpdateGiftsContent(), update.id, content);
+  } catch (error) {
+    return commit({
+      content: " ",
+      ...buildDevMessageV2Payload({ message: `Invalid update gift configuration: ${error.message}`, isError: true }),
+      ephemeral: true
+    });
+  }
+
   if (sub === "admin_game_update_preview") {
     const previewPayload = buildGameUpdatePayload(update);
+    const { components: announcementComponents, ...previewOptions } = previewPayload;
+    const giftPayload = buildComponentsV2PayloadWithNoticeCards({
+      mainComponents: [{ type: 10, content: formatUpdateGiftPreview(gift) }],
+      ownerId: userId,
+      ephemeral: true
+    });
     return commit({
-      ...previewPayload,
+      ...previewOptions,
+      components: [...announcementComponents, ...giftPayload.components],
       ephemeral: true
     });
   }
@@ -8213,6 +8046,7 @@ if (inDevPath && (sub === "admin_game_update_preview" || sub === "admin_game_upd
     const result = scheduleGameUpdate(db, {
       guildId: route.guildId,
       update,
+      gift,
       scheduledAt,
       createdBy: userId
     });
@@ -8253,11 +8087,12 @@ if (inDevPath && sub === "wipe_user") {
   }
 
   const lockKey = `lock:user:${targetUserId}`;
-  return await withLock(db, lockKey, owner, 8000, async () => {
+  const wipeOwner = `${owner}:${randomUUID()}`;
+  return await withLock(db, lockKey, wipeOwner, 8000, async () => {
     // Without an explicit server_id, remove the global row and every legacy per-server row so a wiped profile cannot be re-imported.
     const deleted = explicitServerId
-      ? deletePlayerProfiles(db, targetUserId, { serverId: explicitServerId })
-      : deletePlayerProfiles(db, targetUserId, { allServers: true });
+      ? deletePlayerProfiles(db, targetUserId, { serverId: explicitServerId, lockOwner: wipeOwner })
+      : deletePlayerProfiles(db, targetUserId, { allServers: true, lockOwner: wipeOwner });
     const mention = `<@${targetUserId}>`;
     if (deleted === 0) {
       return commit({
@@ -8299,8 +8134,9 @@ if (inDevPath && sub === "repair_profile") {
   }
 
   const lockKey = `lock:user:${targetUserId}`;
-  return await withLock(db, lockKey, owner, 8000, async () => {
-    const result = repairGlobalPlayerProfileFromLegacy(db, targetUserId, { force });
+  const repairOwner = `${owner}:${randomUUID()}`;
+  return await withLock(db, lockKey, repairOwner, 8000, async () => {
+    const result = repairGlobalPlayerProfileFromLegacy(db, targetUserId, { force, lockOwner: repairOwner });
     const mention = `<@${targetUserId}>`;
 
     if (!result.ok) {
@@ -8397,6 +8233,51 @@ if (inDevPath && sub === "repair_party") {
             isError: true
           }),
         ephemeral: true
+      });
+    }
+  });
+}
+
+if (inDevPath && sub === "admin_party_migrate") {
+  const partyIdInput = opt.getString("party_id")?.trim();
+  const targetServerId = opt.getString("target_server_id")?.trim();
+
+  if (!db) {
+    return commit({
+      content: " ",
+      ...buildDevAdminNoticePayload({ message: "Database unavailable in this environment.", isError: true })
+    });
+  }
+  if (!partyIdInput || !/^[\da-f-]{8,36}$/i.test(partyIdInput)) {
+    return commit({
+      content: " ",
+      ...buildDevAdminNoticePayload({ message: "Provide a party ID or an unambiguous prefix of at least 8 characters.", isError: true })
+    });
+  }
+  if (!targetServerId || !/^\d{17,20}$/.test(targetServerId)) {
+    return commit({
+      content: " ",
+      ...buildDevAdminNoticePayload({ message: "Provide a valid destination Discord server ID.", isError: true })
+    });
+  }
+
+  return await withLock(db, `lock:party:migrate:${partyIdInput}`, owner, 8000, async () => {
+    try {
+      const result = migratePartyToServer(db, partyIdInput, targetServerId);
+      const message = result.migrated
+        ? `${getIcon("status_complete")} Migrated party **${result.partyId}** from server \`${result.sourceServerId}\` to \`${result.targetServerId}\`. Members and contribution points were preserved.`
+        : `Party **${result.partyId}** is already assigned to server \`${result.targetServerId}\`; no changes were made.`;
+      return commit({
+        content: " ",
+        ...buildDevAdminNoticePayload({ message })
+      });
+    } catch (err) {
+      return commit({
+        content: " ",
+        ...buildDevAdminNoticePayload({
+          message: `${getIcon("error")} Party migration failed: ${err?.message || "unknown error"}`,
+          isError: true
+        })
       });
     }
   });
@@ -8557,10 +8438,8 @@ if (inDevPath && sub === "giveaway_winner") {
     });
   }
 
-  const lockKey = `lock:user:${targetUserId}`;
-  return await withLock(db, lockKey, owner, 8000, async () => {
-    const existingPlayer = getPlayer(db, _targetServerId, targetUserId);
-    const targetPlayer = existingPlayer || newPlayerProfile(targetUserId);
+  const adminPayload = await mutatePlayerWithLock(db, { serverId: _targetServerId, userId: targetUserId, createIfMissing: true }, (current) => {
+    const targetPlayer = current;
     const now = nowTs();
     const rewardSummaryLines = [];
     let publicWinnerLine = "";
@@ -8572,11 +8451,11 @@ if (inDevPath && sub === "giveaway_winner") {
       } else if (perkSelection === SUBSCRIPTION_PERKS.HOUSE_247 || perkSelection === SUBSCRIPTION_PERKS.TAKEOUT_COUNTER) {
         selectedPerkIds = [perkSelection];
       } else {
-        return commit({
+        return { save: false, result: {
           content: " ",
           ...buildDevMessageV2Payload({ message: "For perk rewards, choose house_247, takeout_counter, or both.", isError: true }),
           ephemeral: true
-        });
+        } };
       }
 
       const periodEndAt = now + (durationDays * 24 * 60 * 60 * 1000);
@@ -8613,35 +8492,35 @@ if (inDevPath && sub === "giveaway_winner") {
       const perkRewardIcon = selectedPerkIds.length === 1
         ? (selectedPerkIds[0] === SUBSCRIPTION_PERKS.HOUSE_247 ? getIcon("perk_house_247", getIcon("sparkle")) : getIcon("perk_takeout_counter", getIcon("orders")))
         : `${getIcon("perk_house_247", getIcon("sparkle"))} ${getIcon("perk_takeout_counter", getIcon("orders"))}`;
-      publicWinnerLine = `${perkRewardIcon} Reward sent to <@${targetUserId}>!`;
+      publicWinnerLine = `${perkRewardIcon} <@${targetUserId}> won the giveaway!`;
     } else if (rewardType === "coin_pack") {
       const pack = getStoreCoinPack(coinPackId);
       if (!pack) {
-        return commit({
+        return { save: false, result: {
           content: " ",
           ...buildDevMessageV2Payload({ message: "For coin pack rewards, choose a valid coin_pack option.", isError: true }),
           ephemeral: true
-        });
+        } };
       }
 
       const grantResult = grantStoreCoinPack({ player: targetPlayer, coinPackId });
       if (!grantResult?.ok) {
-        return commit({
+        return { save: false, result: {
           content: " ",
           ...buildDevMessageV2Payload({ message: `Failed to grant coin pack: ${grantResult?.reason || "unknown error"}.`, isError: true }),
           ephemeral: true
-        });
+        } };
       }
 
       rewardSummaryLines.push(`• Granted coin pack: ${pack.priceLabel} (${pack.coins.toLocaleString()}c).`);
-      publicWinnerLine = `${getIcon("coins")} Reward sent to <@${targetUserId}>!`;
+      publicWinnerLine = `${getIcon("coins")} <@${targetUserId}> won the giveaway!`;
     } else {
       if (coinAmount <= 0) {
-        return commit({
+        return { save: false, result: {
           content: " ",
           ...buildDevMessageV2Payload({ message: "For coin rewards, provide a coins value greater than 0.", isError: true }),
           ephemeral: true
-        });
+        } };
       }
 
       targetPlayer.coins = (Number(targetPlayer.coins) || 0) + coinAmount;
@@ -8651,10 +8530,9 @@ if (inDevPath && sub === "giveaway_winner") {
       targetPlayer.lifetime.coins_earned = (Number(targetPlayer.lifetime.coins_earned) || 0) + coinAmount;
 
       rewardSummaryLines.push(`• Coins credited: **${coinAmount.toLocaleString()}c**.`);
-      publicWinnerLine = `${getIcon("coins")} Reward sent to <@${targetUserId}>!`;
+      publicWinnerLine = `${getIcon("coins")} <@${targetUserId}> won the giveaway!`;
     }
 
-    upsertPlayer(db, _targetServerId, targetUserId, targetPlayer, null, targetPlayer.schema_version);
 
     const detailedSummary = rewardSummaryLines.join("\n");
     const messageLines = [
@@ -8662,15 +8540,16 @@ if (inDevPath && sub === "giveaway_winner") {
       detailedSummary ? `\n${detailedSummary}` : null
     ].filter(Boolean);
 
-    return commit({
+    return { result: {
       content: " ",
       ...buildDevMessageV2Payload({
         title: `${getIcon("status_complete")} Giveaway`,
         message: messageLines.join("\n")
       }),
       ephemeral: false
-    });
+    } };
   });
+  return commit(adminPayload);
 }
 
 if (inDevPath && sub === "admin_delivery_reconcile") {
@@ -8686,22 +8565,12 @@ if (inDevPath && sub === "admin_delivery_reconcile") {
   const resolution = String(opt.getString("resolution") ?? "").trim();
   const messageId = String(opt.getString("message_id") ?? "").trim();
   const verifiedAbsent = opt.getBoolean("verified_absent") === true;
-  const canary = String(process.env.NOODLE_OFFICIAL_FEATURE_CANARY ?? "1").trim() !== "0";
-  const channelId = type !== "scheduled_message"
-    ? ""
-    : recordId === "work_ping"
-      ? String(canary ? process.env.NOODLE_DEV_ALERT_CHANNEL_ID : process.env.NOODLE_WORK_PING_CHANNEL_ID || "").trim()
-      : recordId === "giveaway_preview"
-        ? String(process.env.NOODLE_DEV_ALERT_CHANNEL_ID || "").trim()
-        : "";
   const result = reconcileScheduledDelivery(db, {
     type,
     recordId,
     resolution,
     messageId,
-    channelId,
-    verifiedAbsent,
-    canary
+    verifiedAbsent
   });
   if (!result.ok) {
     const reasons = {
@@ -8709,7 +8578,6 @@ if (inDevPath && sub === "admin_delivery_reconcile") {
       invalid_resolution: "Choose whether the delivery was delivered or not delivered.",
       absence_not_verified: "Confirm that you checked Discord and verified no message exists before allowing a retry.",
       invalid_message_id: "Provide the Discord message ID when marking a delivery as delivered.",
-      invalid_channel_id: "The current route is missing a valid channel ID, so the delivery cannot be marked as delivered.",
       missing_attempt_provenance: "This delivery has no recorded destination and mode. Do not mark it delivered; verify absence and retry it through the current route.",
       not_unknown: "That record is not in an uncertain delivery state; no change was made.",
       not_awaiting_fulfillment: "That giveaway is not awaiting manual VALOR fulfillment.",
@@ -8730,6 +8598,61 @@ if (inDevPath && sub === "admin_delivery_reconcile") {
     ...buildDevMessageV2Payload({
       message: `Delivery ${recordId} was reconciled as **${result.status}**. Keep the Discord message/link and incident context with the operational log.`
     }),
+    ephemeral: true
+  });
+}
+
+if (inDevPath && sub === "admin_giveaway_entries") {
+  const giveawayId = String(opt.getString("giveaway_id") ?? "").trim();
+  const page = opt.getInteger("page") ?? 1;
+  const officialGuildId = String(process.env.NOODLE_OFFICIAL_GUILD_ID || process.env.DISCORD_GUILD_ID || "").trim();
+  if (!db) {
+    return commit({
+      content: " ",
+      ...buildDevMessageV2Payload({ message: "Database unavailable in this environment.", isError: true }),
+      ephemeral: true
+    });
+  }
+  if (!/^\d{17,20}$/.test(officialGuildId)) {
+    return commit({
+      content: " ",
+      ...buildDevMessageV2Payload({ message: "The official giveaway guild is not configured.", isError: true }),
+      ephemeral: true
+    });
+  }
+
+  const report = getCurrentWeeklyGiveawayEntries(db, {
+    guildId: officialGuildId,
+    giveawayId,
+    page
+  });
+  if (!report) {
+    return commit({
+      content: " ",
+      ...buildDevMessageV2Payload({
+        message: "That giveaway is not currently open in the current weekly batch.",
+        isError: true
+      }),
+      ephemeral: true
+    });
+  }
+
+  const entrantLines = report.entries.length
+    ? report.entries.map((entry) => `<@${entry.user_id}> - entered <t:${Math.floor(Number(entry.entered_at) / 1000)}:R>`)
+    : ["No one has entered this giveaway yet."];
+  return commit({
+    content: " ",
+    ...buildDevMessageV2Payload({
+      title: "Weekly Giveaway Entrants",
+      message: [
+        `Contest #${report.contest_number} (${report.giveaway_id})`,
+        `Entrants: ${report.entrant_count}`,
+        `Page ${report.page}/${report.total_pages}`,
+        "",
+        ...entrantLines
+      ].join("\n")
+    }),
+    allowed_mentions: { parse: [] },
     ephemeral: true
   });
 }
@@ -8814,6 +8737,17 @@ if (inDevPath && sub === "admin_giveaway_valor_fulfilled") {
       ephemeral: true
     });
   }
+  let confirmationChannelId;
+  try {
+    confirmationChannelId = await openGiveawayWinnerThread(interaction.client, giveaway);
+  } catch (error) {
+    console.error(`Giveaway ${giveawayId}: the winner thread could not be opened.`, error);
+    return commit({
+      content: " ",
+      ...buildDevMessageV2Payload({ message: "The winner thread could not be opened, so nothing was posted. Check the bot's thread permissions, then run this command again.", isError: true }),
+      ephemeral: true
+    });
+  }
   return await withLock(db, `lock:giveaway:${giveawayId}`, owner, 8000, async () => {
     if (!claimValorFulfillmentConfirmation(db, giveawayId, nowTs())) {
       return commit({
@@ -8825,7 +8759,7 @@ if (inDevPath && sub === "admin_giveaway_valor_fulfilled") {
     try {
       const sent = await rawChannelSendMessage(
         interaction.client,
-        giveaway.channel_id,
+        confirmationChannelId,
         buildValorFulfillmentConfirmation({
           giveaway,
           playerId: giveaway.winner_user_id,
@@ -8841,11 +8775,16 @@ if (inDevPath && sub === "admin_giveaway_valor_fulfilled") {
         ephemeral: true
       });
     } catch (error) {
-      markValorFulfillmentConfirmationUnknown(db, giveawayId);
+      markValorFulfillmentConfirmationFailed(db, giveawayId, error);
       console.error(`VALOR fulfillment confirmation failed for giveaway ${giveawayId}.`, error);
       return commit({
         content: " ",
-        ...buildDevMessageV2Payload({ message: "Confirmation delivery is uncertain. Check the giveaway channel before retrying.", isError: true }),
+        ...buildDevMessageV2Payload({
+          message: isDeliveryRefused(error)
+            ? "Discord refused the message, so nothing was posted. Check the bot's permissions, then run this command again."
+            : "Confirmation delivery is uncertain. Check the giveaway channel before retrying.",
+          isError: true
+        }),
         ephemeral: true
       });
     }
@@ -8928,21 +8867,25 @@ if (inDevPath && sub === "dashboard") {
     new ButtonBuilder()
       .setCustomId(`noodle-dev:dashboard:nav:${userId}:0:${clampedServerPage}`)
       .setLabel("Servers")
+      .setEmoji(getButtonEmoji("group"))
       .setStyle(page === 0 ? ButtonStyle.Primary : ButtonStyle.Secondary)
       .setDisabled(page === 0),
     new ButtonBuilder()
       .setCustomId(`noodle-dev:dashboard:nav:${userId}:1:${clampedServerPage}`)
       .setLabel("Status")
+      .setEmoji(getButtonEmoji("stats"))
       .setStyle(page === 1 ? ButtonStyle.Primary : ButtonStyle.Secondary)
       .setDisabled(page === 1),
     new ButtonBuilder()
       .setCustomId(`noodle-dev:dashboard:nav:${userId}:0:${prevServerPage}`)
       .setLabel("Prev")
+      .setEmoji(getButtonEmoji("back"))
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(page !== 0 || totalServerPages <= 1),
     new ButtonBuilder()
       .setCustomId(`noodle-dev:dashboard:nav:${userId}:0:${nextServerPage}`)
       .setLabel("Next")
+      .setEmoji(getButtonEmoji("next"))
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(page !== 0 || totalServerPages <= 1)
   );
@@ -8955,29 +8898,44 @@ if (inDevPath && sub === "dashboard") {
   });
 }
 
-const needsPlayer = group !== "dev" && !["help", "season", "event"].includes(sub);
-const player = needsPlayer ? ensurePlayer(serverId, userId) : null;
-
-if (player) {
-  const touched = trackLastKitchen(player, serverId, interaction.channelId);
-  if (touched && db) {
-    upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-  }
-}
-
-const tutorialPlayer = inDevPath ? null : (player ?? ensurePlayer(serverId, userId));
+const needsPlayer = group !== "dev" && !["help", "season", "event", "event_schedule", "event_leaderboard"].includes(sub);
 const isSlashLikeInvocation = !(
   interaction.isButton?.()
   || interaction.isSelectMenu?.()
   || interaction.isModalSubmit?.()
   || interaction.isAutocomplete?.()
 );
-if (shouldForceTutorialCommand({
-  player: tutorialPlayer,
-  sub,
-  isChatInput: isSlashLikeInvocation,
-  inDevPath
-})) {
+let tutorialPlayer = null;
+let forceTutorial = false;
+if (needsPlayer || !inDevPath) {
+  const prepare = (candidate, { isNew }) => {
+    const prepared = db ? normalizePlayer(candidate) : candidate;
+    const touched = needsPlayer && trackLastKitchen(prepared, serverId, interaction.channelId);
+    const tutorial = inDevPath ? null : prepared;
+    const forced = shouldForceTutorialCommand({
+      player: tutorial, sub, isChatInput: isSlashLikeInvocation, inDevPath
+    });
+    const seasonBefore = JSON.stringify(prepared.seasons ?? null);
+    const rollover = needsPlayer && !forced
+      ? applySeasonRolloverReward(prepared, server.season, {
+        eventRecipeSeasonIndex,
+        recipes: content?.recipes
+      })
+      : null;
+    const seasonChanged = JSON.stringify(prepared.seasons ?? null) !== seasonBefore;
+    return {
+      result: { tutorial, forced, rollover },
+      save: isNew || touched || seasonChanged || Boolean(rollover?.cleared)
+    };
+  };
+  const prepared = db
+    ? await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, prepare)
+    : prepare(newPlayerProfile(userId), { isNew: true }).result;
+  tutorialPlayer = prepared.tutorial;
+  forceTutorial = prepared.forced;
+  seasonRolloverNotice = prepared.rollover;
+}
+if (forceTutorial) {
   const step = getCurrentTutorialStep(tutorialPlayer);
   const tutorialEmbed = buildMenuEmbed({
     title: `${getIcon("orders")} Tutorial`,
@@ -8996,22 +8954,12 @@ if (shouldForceTutorialCommand({
   });
 }
 
-seasonRolloverNotice = player
-  ? applySeasonRolloverReward(player, server.season, {
-      eventRecipeSeasonIndex,
-      recipes: content?.recipes
-    })
-  : null;
-if (seasonRolloverNotice?.cleared && db) {
-  upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-}
-
 /* ---------------- START ---------------- */
 if (sub === "start") {
   if (!db) {
     return commit({ content: "Database unavailable in this environment.", ephemeral: true });
   }
-  return await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
+  const startPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
     const p = ensurePlayer(serverId, userId);
     const step = getCurrentTutorialStep(p);
     const tut = formatTutorialMessage(step);
@@ -9026,14 +8974,15 @@ if (sub === "start") {
 
     const questsAvailable = hasDailyRewardAvailable(p, nowTs()) || hasClaimableQuests(p);
 
-    return commit({
+    return {
       content: " ",
       mainComponents: legacyEmbedsToV2TextComponentsForLegacy([tutorialEmbed]), notices: [],
       components: tutorialDone
         ? [noodleMainMenuRow(userId), noodleSecondaryMenuRow(userId, { questsAvailable })]
         : [noodleTutorialMenuRow(userId)]
-    });
+    };
   });
+  return commit(startPayload);
 }
 
 /* ---------------- HELP ---------------- */
@@ -9060,7 +9009,8 @@ if (sub === "profile") {
   const viewingSelf = u.id === userId;
   const questsAvailable = hasDailyRewardAvailable(selfPlayer, nowTs()) || hasClaimableQuests(selfPlayer);
   const specializationsAvailable = getSpecializationAlert(selfPlayer);
-  const newsAvailable = viewingSelf && hasUnreadNewsUpdate(selfPlayer, newsContent);
+  const newsAvailable = viewingSelf && (hasUnreadNewsUpdate(selfPlayer, newsContent)
+    || Boolean(db && getClaimableUpdateGift(db, { serverId, userId })));
   const showTakeoutProfileButton = viewingSelf && hasActivePerk(selfPlayer, SUBSCRIPTION_PERKS.TAKEOUT_COUNTER, nowTs());
   const party = getUserActiveParty(db, u.id);
   const activeSharedOrder = (viewingSelf && party?.party_id && db)
@@ -9068,25 +9018,7 @@ if (sub === "profile") {
     : null;
   const partyHasActiveOrder = Boolean(activeSharedOrder);
   
-  const embed = renderProfileEmbed(p, u.displayName, party?.party_name, interaction.member ?? interaction.user);
-  const marketStockKnown = p.market_stock && Object.keys(p.market_stock).length > 0;
-  const hasMarketStock = marketStockKnown && Object.values(p.market_stock ?? {}).some((qty) => Number(qty) > 0);
-  const { availableCount, totalCount } = getOrdersMeta(p);
-  const ordersKnown = totalCount > 0;
-  const remainingOrders = ordersKnown ? availableCount : null;
-  if ((ordersKnown && remainingOrders === 0) || (marketStockKnown && !hasMarketStock)) {
-    const marketRestockDay = p.market_stock_day ?? s.market_day ?? dayKeyUTC();
-    const marketRestockMs = parseYYYYMMDD(marketRestockDay) + (24 * 60 * 60 * 1000);
-    const existingFooter = embed?.footer?.text ?? embed?.data?.footer?.text ?? "";
-    const footerText = buildMarketRefreshFooterText(existingFooter, marketRestockMs);
-    if (typeof embed?.setFooter === "function") {
-      embed.setFooter({ text: footerText });
-    } else if (embed?.data && typeof embed.data === "object") {
-      embed.data.footer = { ...(embed.data.footer ?? {}), text: footerText };
-    } else if (embed && typeof embed === "object") {
-      embed.footer = { ...(embed.footer ?? {}), text: footerText };
-    }
-  }
+  const card = renderProfileCard(p, party?.party_name);
   const profileComponents = viewingSelf
     ? [
       noodleMainMenuRowNoProfile(userId, { newsAvailable, showTakeout: showTakeoutProfileButton }),
@@ -9097,7 +9029,7 @@ if (sub === "profile") {
   if (isComponentsV2Enabled({ guildId: serverId, userId, player: selfPlayer })) {
     return commit(buildProfileHomeV2Message({
       userId,
-      embed,
+      card,
       viewingSelf,
       showTakeout: showTakeoutProfileButton,
       newsAvailable,
@@ -9109,8 +9041,17 @@ if (sub === "profile") {
     }));
   }
 
+  const marketStockKnown = p.market_stock && Object.keys(p.market_stock).length > 0;
+  const hasMarketStock = marketStockKnown && Object.values(p.market_stock ?? {}).some((qty) => Number(qty) > 0);
+  const { availableCount, totalCount } = getOrdersMeta(p);
+  if ((totalCount > 0 && availableCount === 0) || (marketStockKnown && !hasMarketStock)) {
+    const marketRestockDay = p.market_stock_day ?? s.market_day ?? dayKeyUTC();
+    const marketRestockMs = parseYYYYMMDD(marketRestockDay) + (24 * 60 * 60 * 1000);
+    card.push({ type: 10, content: `-# ${buildMarketRefreshFooterText("", marketRestockMs)}` });
+  }
   return commit({
-    mainComponents: legacyEmbedsToV2TextComponentsForLegacy([embed]), notices: [],
+    mainComponents: card,
+    notices: [],
     components: profileComponents
   });
 }
@@ -9179,9 +9120,11 @@ if (sub === "about") {
 
 /* ---------------- NEWS ---------------- */
 if (sub === "news") {
-  const viewerPlayer = ensurePlayer(serverId, userId);
-  if (db && markNewsAsSeen(viewerPlayer, newsContent)) {
-    upsertPlayer(db, serverId, userId, viewerPlayer, null, viewerPlayer.schema_version);
+  if (db) {
+    await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => ({
+      result: null,
+      save: markNewsAsSeen(player, newsContent) || isNew
+    }));
   }
 
   const classificationLabel = (classification) => {
@@ -9289,9 +9232,19 @@ if (sub === "news") {
     "*Try to discover one or all of this season's event recipes before the season ends so you can earn the event badge!*"
   ].join("\n");
 
+  const claimableGift = db ? getClaimableUpdateGift(db, { serverId, userId }) : null;
   const updatesChunks = splitTextToV2Chunks(updatesText);
   const mainComponents = [
     { type: 10, content: `## ${getIcon("new")} News` },
+    ...(claimableGift ? [{
+      type: 10,
+      content: [
+        "## Update Gift Available",
+        "A thank you gift from the developer for the latest update is ready to claim!",
+        "",
+        `**Your gift:** ${formatUpdateGiftRewardSummary(claimableGift.reward, content)}`
+      ].join("\n")
+    }] : []),
     { type: 10, content: `${getIcon("idea")} ${introText}` },
     { type: 10, content: `### ${getIcon("new")} Updates (${safePage + 1}/${totalPages})` },
     ...(updatesChunks.length ? updatesChunks.map((chunk) => ({ type: 10, content: chunk })) : [{ type: 10, content: "No player-facing updates yet." }]),
@@ -9303,6 +9256,7 @@ if (sub === "news") {
 
   const pageRow = noodleNewsPageRow(userId, safePage, totalPages);
   const components = [
+    ...(claimableGift ? [noodleUpdateGiftClaimRow(userId, claimableGift.updateId)] : []),
     noodleAboutNewsNavRow(userId, { active: "news" }),
     ...(pageRow ? [pageRow] : []),
     noodleAboutNewsBackRow(userId)
@@ -9349,9 +9303,20 @@ if (sub === "profile_edit") {
   });
 }
 
+if (sub === "settings") {
+  const party = db ? getUserActiveParty(db, userId, serverId) ?? getUserActiveParty(db, userId) : null;
+  return commit(buildPlayerSettingsV2Message({
+    userId,
+    settings: getPlayerSettings(ensurePlayer(serverId, userId)),
+    party: party?.leader_user_id === userId
+      ? { partyId: party.party_id, name: party.party_name, membersCanStartOrders: Number(party.members_can_start_orders) === 1 }
+      : null
+  }));
+}
+
 if (sub === "badges") {
   const p = ensurePlayer(serverId, userId);
-  return commitState(buildProfileBadgesPayload(
+  return commit(buildProfileBadgesPayload(
     p,
     userId,
     opt.getString("category") ?? "badges",
@@ -9437,16 +9402,16 @@ if (sub === "pantry") {
     return commit({ content: "Database unavailable in this environment.", ephemeral: true });
   }
 
-  const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
-    const p = ensurePlayer(serverId, userId);
-    const s = ensureServer(serverId);
+  const lockedPayload = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (current) => {
+    const p = normalizePlayer(current);
+    const s = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
     unlockNoticePlayer = p;
     const rawPage = opt.getInteger("page") ?? overrides?.integers?.page ?? 0;
     const pantryStartMs = performance.now();
     const phaseMs = {};
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
     const now = nowTs();
     const combinedEffects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
     const lastActiveAt = db ? (getLastActiveAt(db, serverId, userId) || now) : now;
@@ -9519,6 +9484,7 @@ if (sub === "pantry") {
       return value;
     };
 
+    const liveSpecial = getLiveSpecial(specialsSchedule, now);
     const categoryLinesByType = new Map();
     const getCategoryLines = (category) => {
       if (categoryLinesByType.has(category)) return categoryLinesByType.get(category);
@@ -9529,7 +9495,7 @@ if (sub === "pantry") {
           const name = getItemNameCached(id);
           const starQty = category === "broth" ? Math.min(qty, getStarBrothCount(p, id)) : 0;
           const starPart = starQty > 0 ? ` ${getIcon("star", "⭐")} (${starQty})` : "";
-          return `• ${name}: **${qty}**${starPart}`;
+          return `• ${formatSpecialItemName(name, id, liveSpecial)}: **${qty}**${starPart}`;
         });
       const have = countsByType[category] ?? 0;
       const cap = perTypeCap[category] ?? perTypeCap.topping ?? 0;
@@ -9617,10 +9583,7 @@ if (sub === "pantry") {
     }
 
     const persistStartMs = performance.now();
-    if (db) {
-      upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-      upsertServer(db, serverId, s, null);
-    }
+    upsertServer(db, serverId, s, null);
     phaseMs.persistMs = performance.now() - persistStartMs;
 
     const viewingIngredients = safePage < ingredientPages;
@@ -9690,7 +9653,7 @@ if (sub === "pantry") {
       totalMs: performance.now() - pantryStartMs
     });
 
-    return {
+    const payload = {
       content: " ",
       mainComponents: legacyEmbedsToV2TextComponentsForLegacy([pantryEmbed]), notices: [],
       components: [
@@ -9709,6 +9672,7 @@ if (sub === "pantry") {
         noodleMainMenuRowNoPantry(userId)
       ]
     };
+    return { result: payload };
   });
 
   return commit(lockedPayload);
@@ -9720,15 +9684,28 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
     return commit({ content: "Database unavailable in this environment.", ephemeral: true });
   }
 
-  const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
-    const p = ensurePlayer(serverId, userId);
-    const s = ensureServer(serverId);
+  const kitchenOwner = `${owner}:${randomUUID()}`;
+  const isKitchenAction = sub === "kitchen_start" || sub === "kitchen_collect";
+  if (isKitchenAction && !interaction.id) throw new Error("Kitchen interaction ID is required.");
+  const lockedPayload = await withLock(db, `lock:user:${userId}`, kitchenOwner, 8000, () => {
+    const transaction = db.transaction(() => {
+    const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+      .get(`lock:user:${userId}`, kitchenOwner, nowTs());
+    if (!held) throw new Error("Kitchen profile lock expired before persistence.");
+    if (isKitchenAction) {
+      const prior = db.prepare(`SELECT result_json FROM quest_producer_actions
+        WHERE server_id=? AND user_id=? AND interaction_id=? AND action=? AND step=''`)
+        .get(serverId, userId, interaction.id, sub);
+      if (prior) return JSON.parse(prior.result_json);
+    }
+    const p = normalizePlayer(getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId));
+    const s = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
     unlockNoticePlayer = p;
     const now = nowTs();
     const page = opt.getInteger("page") ?? 0;
     const combinedEffects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
     const lastActiveAt = db ? (getLastActiveAt(db, serverId, userId) || now) : now;
 
     const set = buildSettingsMap(settingsCatalog, s.settings);
@@ -9758,16 +9735,20 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
       p.notifications.pending_pantry_messages.push(...spoilageMessages);
     }
 
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
     const capacity = getKitchenCapacity(p, combinedEffects);
     const pendingMessages = p.notifications?.pending_pantry_messages ?? [];
     if (pendingMessages.length > 0) {
       p.notifications.pending_pantry_messages = [];
     }
     const finalize = (payload) => {
-      if (db) {
-        upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-        upsertServer(db, serverId, s, null);
+      upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+      upsertServer(db, serverId, s, null);
+      if (isKitchenAction) {
+        db.prepare(`INSERT INTO quest_producer_actions
+          (server_id,user_id,interaction_id,action,step,result_json,created_at)
+          VALUES (?,?,?,?,'',?,?)`)
+          .run(serverId, userId, interaction.id, sub, JSON.stringify(payload), nowTs());
       }
       return { ...payload };
     };
@@ -9918,19 +9899,26 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
         if (!p.lifetime) p.lifetime = {};
         p.lifetime.broths_collected = (p.lifetime.broths_collected || 0) + totalBroths;
         recordKitchenBrothServings(p, totalBroths);
-        applyQuestProgress(p, questsContent, userId, { type: "broth_collect", amount: totalBroths }, now);
+        catchUpTakeout(p, { userId, serverId, server: s, now });
+        applyQuestProgress(p, questsContent, userId, { type: "broth_collect", amount: totalBroths }, now,
+          buildQuestOptions(s.season, s.active_event_id));
       }
 
       const remainingToRemove = { ...accepted };
+      const collectedBatches = [];
       kitchen.active_batches = (kitchen.active_batches ?? []).filter((batch) => {
         const remaining = remainingToRemove[batch.broth_id] ?? 0;
         const isReady = (batch.ready_at ?? 0) <= now;
         if (isReady && remaining > 0) {
           remainingToRemove[batch.broth_id] = remaining - 1;
+          collectedBatches.push(batch);
           return false;
         }
         return true;
       });
+      const liveSpecial = getLiveSpecial(specialsSchedule, now);
+      recordSpecialBroths(p, liveSpecial, collectedBatches);
+      recordTrialItems(p, liveSpecial, "kitchen", accepted);
 
       const collectedLines = Object.entries(accepted)
         .map(([id, qty]) => `**${qty}× ${displayItemName(id)}**`)
@@ -9951,6 +9939,12 @@ if (sub === "kitchen" || sub === "kitchen_start" || sub === "kitchen_collect") {
 
     const view = kitchenView();
     return finalize(view);
+    });
+    try {
+      return transaction.immediate();
+    } finally {
+      invalidatePlayerCache(serverId, userId);
+    }
   });
 
   return commit(lockedPayload);
@@ -9961,13 +9955,13 @@ if (sub === "daily_menu") {
   if (!db) {
     return commit({ content: `${getIcon("error")} Database unavailable in this environment.`, ephemeral: true });
   }
-  const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
-    const p = ensurePlayer(serverId, userId);
+  const lockedPayload = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
+    const p = normalizePlayer(player);
     const s = ensureServer(serverId);
     const settings = buildSettingsMap(settingsCatalog, s.settings);
     syncServerSeasonFromSettings(s, settings);
     ensureDailyOrdersForPlayer(p, settings, content, s.season, serverId, userId, s.active_event_id ?? null);
-    const availableRecipeIds = filterRecipeIdsByActiveSeasonEvent(getValidAvailableRecipeIds(p), s);
+    const availableRecipeIds = getMenuRecipeIds(p, s);
     const pageValue = Number(overrides?.integers?.page ?? opt.getInteger("page") ?? 0);
     const page = Number.isFinite(pageValue) ? Math.max(0, pageValue) : 0;
     const rawRecipes = String(opt.getString("recipes") || "").trim();
@@ -10005,9 +9999,25 @@ if (sub === "daily_menu") {
         pickerRows: picker?.rows ?? [],
         draftSelectionCount: selectedRecipeIds.length,
         showSaveButton: draftMode,
+        showClearButton: canClearMenu(),
         ephemeral
       });
     };
+    const canClearMenu = () => (p.daily_order_menu_recipe_ids ?? []).length > 0
+      || hasTakeoutMenuDraftSelection({ serverId, userId, kind: "daily_menu" });
+    const show = (payload) => ({ result: payload, save: isNew });
+    const saved = (notice) => {
+      clearTakeoutMenuDraftSelection({ serverId, userId, kind: "daily_menu" });
+      ensureDailyOrdersForPlayer(p, settings, content, s.season, serverId, userId, s.active_event_id ?? null);
+      upsertServer(db, serverId, s, null);
+      return { result: renderPicker(`${getIcon("status_complete")} ${notice}`, false) };
+    };
+
+    if (overrides?.booleans?.menu_clear === true) {
+      clearDailyOrderMenu(p, { dayKey: dayKeyUTC() });
+      currentMenu = [];
+      return saved("Your shop's menu has been cleared! Your order board now offers any recipe you've discovered.");
+    }
 
     if (overrides?.booleans?.menu_confirm === true) {
       const draftRecipeIds = readTakeoutMenuDraftSelection({
@@ -10018,7 +10028,7 @@ if (sub === "daily_menu") {
         kind: "daily_menu"
       });
       if (!draftRecipeIds.length) {
-        return commit(renderPicker(`${getIcon("warning")} Select at least one recipe before saving your menu.`, true, true));
+        return show(renderPicker(`${getIcon("warning")} Select at least one recipe before saving your menu.`, true, true));
       }
       const menuResult = setDailyOrderMenu(p, draftRecipeIds, {
         availableRecipeIds,
@@ -10032,26 +10042,23 @@ if (sub === "daily_menu") {
           : menuResult.reason === "menu_too_large"
             ? `Choose no more than ${DAILY_ORDER_MENU_MAX_RECIPES} recipes for your shop's order board menu.`
             : "Choose at least one recipe you have learned for your shop's order board menu.";
-        return commit(renderPicker(`${getIcon("warning")} ${failureText}`, true, true));
+        return show(renderPicker(`${getIcon("warning")} ${failureText}`, true, true));
       }
 
       currentMenu = [...draftRecipeIds];
-      clearTakeoutMenuDraftSelection({ serverId, userId, kind: "daily_menu" });
-      ensureDailyOrdersForPlayer(p, settings, content, s.season, serverId, userId, s.active_event_id ?? null);
-      upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-      upsertServer(db, serverId, s, null);
-      return commit(renderPicker(`${getIcon("status_complete")} Your shop's order board menu has been updated!`, false));
+      return saved("Your shop's order board menu has been updated!");
     }
 
     if (!rawRecipes) {
       if (!availableRecipeIds.length) {
-        return commit(buildDailyMenuV2Message({
+        return show(buildDailyMenuV2Message({
           userId,
           notice: `${getIcon("warning")} Learn more recipes before changing your shop's order board menu.`,
+          showClearButton: canClearMenu(),
           ephemeral: true
         }));
       }
-      return commit(renderPicker("Pick the recipes you would like to see on your shop's order board menu.", true));
+      return show(renderPicker("Pick the recipes you would like to see on your shop's order board menu.", true));
     }
 
     const requestedIds = rawRecipes.split(",").map((id) => resolveCanonicalRecipeId(id)).filter(Boolean);
@@ -10059,14 +10066,14 @@ if (sub === "daily_menu") {
     if (!selectedIds.length) {
       if (!shouldCommitMenu) {
         writeTakeoutMenuDraftSelection({ serverId, userId, selectedRecipeIds: [], kind: "daily_menu" });
-        return commit(renderPicker(`${getIcon("warning")} Select at least one recipe for your shop's order board menu.`, true, true));
+        return show(renderPicker(`${getIcon("warning")} Select at least one recipe for your shop's order board menu.`, true, true));
       }
-      return commit(renderPicker(`${getIcon("warning")} Select at least one recipe for your shop's order board menu.`, true));
+      return show(renderPicker(`${getIcon("warning")} Select at least one recipe for your shop's order board menu.`, true));
     }
 
     if (!shouldCommitMenu) {
       writeTakeoutMenuDraftSelection({ serverId, userId, selectedRecipeIds: selectedIds, kind: "daily_menu" });
-      return commit(renderPicker(`${getIcon("status_complete")} Menu draft saved. Continue selecting across pages, then save your menu.`, true, true));
+      return show(renderPicker(`${getIcon("status_complete")} Menu draft saved. Continue selecting across pages, then save your menu.`, true, true));
     }
 
     const menuResult = setDailyOrderMenu(p, selectedIds, {
@@ -10081,17 +10088,13 @@ if (sub === "daily_menu") {
         : menuResult.reason === "menu_too_large"
           ? `Choose no more than ${DAILY_ORDER_MENU_MAX_RECIPES} recipes for your shop's order board menu.`
           : "Choose at least one recipe you have learned for your shop's order board menu.";
-      return commit(renderPicker(`${getIcon("warning")} ${failureText}`, true));
+      return show(renderPicker(`${getIcon("warning")} ${failureText}`, true));
     }
 
     currentMenu = [...selectedIds];
-    clearTakeoutMenuDraftSelection({ serverId, userId, kind: "daily_menu" });
-    ensureDailyOrdersForPlayer(p, settings, content, s.season, serverId, userId, s.active_event_id ?? null);
-    upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-    upsertServer(db, serverId, s, null);
-    return commit(renderPicker(`${getIcon("status_complete")} Your shop's order board menu has been updated!`, false));
+    return saved("Your shop's order board menu has been updated!");
   });
-  return lockedPayload;
+  return commit(lockedPayload);
 }
 
 if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub === "takeout_claim" || sub === "takeout_cook" || sub === "takeout_serve" || sub === "takeout_needs") {
@@ -10105,9 +10108,22 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
     return commit({ content: " ", mainComponents: legacyEmbedsToV2TextComponentsForLegacy([unavailableEmbed]), notices: [], ephemeral: true });
   }
 
-  const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
-    const p = ensurePlayer(serverId, userId);
-    const s = ensureServer(serverId);
+  const takeoutOwner = `${owner}:${randomUUID()}`;
+  const lockedPayload = await withLock(db, `lock:user:${userId}`, takeoutOwner, 8000, () => {
+    const transaction = db.transaction(() => {
+    const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+      .get(`lock:user:${userId}`, takeoutOwner, nowTs());
+    if (!held) throw new Error("Takeout profile lock expired before persistence.");
+    const takeoutServeStep = sub === "takeout_serve" ? String(opt.getString("recipe") || "").trim() : "";
+    if (takeoutServeStep) {
+      if (!interaction.id) throw new Error("Takeout serve interaction ID is required.");
+      const prior = db.prepare(`SELECT result_json FROM quest_producer_actions
+        WHERE server_id=? AND user_id=? AND interaction_id=? AND action='takeout_serve' AND step=?`)
+        .get(serverId, userId, interaction.id, takeoutServeStep);
+      if (prior) return JSON.parse(prior.result_json);
+    }
+    const p = normalizePlayer(getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId));
+    const s = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
     unlockNoticePlayer = p;
     const now = nowTs();
     const takeout = ensureTakeoutState(p);
@@ -10117,15 +10133,26 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
       if (db) {
         upsertPlayer(db, serverId, userId, p, null, p.schema_version);
       }
+      if (takeoutServeStep) {
+        db.prepare(`INSERT INTO quest_producer_actions
+          (server_id,user_id,interaction_id,action,step,result_json,created_at)
+          VALUES (?,?,?,'takeout_serve',?,?,?)`)
+          .run(serverId, userId, interaction.id, takeoutServeStep, JSON.stringify(payload), nowTs());
+      }
       return payload;
     };
 
-    const takeoutCatchup = processTakeoutCatchup(p, {
+    const seasonSettings = buildSettingsMap(settingsCatalog, s.settings);
+    syncServerSeasonFromSettings(s, seasonSettings);
+    // Shift earnings are priced from the market, so it must be today's before catch-up and quotes.
+    rollMarket({ serverId, content, serverState: s, eventEffects: getActiveEventEffects(eventsContent, s) });
+    const takeoutCatchup = processTakeoutCatchupAroundQuestRotation(p, {
       now,
       recipes: content.recipes ?? {},
       marketPrices: s.market_prices ?? {},
-      items: content.items ?? {}
-    });
+      items: content.items ?? {},
+      seasonOccurrenceAt: seasonOccurrenceResolver(s, seasonSettings)
+    }, () => ensureQuests(p, questsContent, userId, now, buildQuestOptions(s.season, s.active_event_id)));
     if ((takeoutCatchup?.processedHours ?? 0) > 0) {
       emitTelemetry("takeout_shift_catchup", {
         userId,
@@ -10156,7 +10183,7 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
       });
     }
 
-    const availableRecipeIds = filterRecipeIdsByActiveSeasonEvent(getValidAvailableRecipeIds(p), s);
+    const availableRecipeIds = getMenuRecipeIds(p, s);
     const shiftActiveForMenu = isTakeoutShiftActive(p, now);
     if (!shiftActiveForMenu) {
       const availableRecipeSet = new Set(availableRecipeIds);
@@ -10737,6 +10764,8 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
       let totalRep = 0;
       let totalSxp = 0;
       let servedCount = 0;
+      const liveSpecial = getLiveSpecial(specialsSchedule, now);
+      let specialPoints = 0;
       let seasonalServedCount = 0;
       let seasonalServedCoins = 0;
       let leveledUp = false;
@@ -10774,6 +10803,7 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
 
         consumeFailStreakRelief(p);
 
+        if (takeSpecialBowl(bowl, liveSpecial)) specialPoints += 1;
         bowl.qty -= 1;
         if (bowl.qty <= 0) delete p.inv_bowls[bowlEntry?.key ?? selectedRecipeId];
 
@@ -10835,6 +10865,10 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
       if (servedCount <= 0) {
         return finalize(renderStatus(`${getIcon("basket")} You need a ready bowl of **${displayRecipeName(selectedRecipeId)}** first.`, { ephemeral: true }));
       }
+
+      specialPoints += getActionPoints(liveSpecial, SCORE_SOURCES.BOWLS_SERVED, servedCount);
+      awardSpecial(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
+      recordServeActivity(db, { guildId: serverId, userId, bowls: servedCount, now });
 
       const serveResults = [
         `Served **${servedCount}× ${displayRecipeName(selectedRecipeId)}** from ${getTakeoutCounterLabel()}.`,
@@ -10921,6 +10955,12 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
     }
 
     return finalize(renderStatus());
+    });
+    try {
+      return transaction.immediate();
+    } finally {
+      invalidatePlayerCache(serverId, userId);
+    }
   });
 
   return commit(lockedPayload);
@@ -10929,7 +10969,9 @@ if (sub === "takeout" || sub === "takeout_menu" || sub === "takeout_open" || sub
 /* ---------------- RECIPES ---------------- */
 if (sub === "recipes") {
   const p = ensurePlayer(serverId, userId);
-  const allRecipeIds = new Set(Object.keys(content.recipes ?? {}));
+  // An event-exclusive recipe counts only for players who earned it.
+  const allRecipeIds = new Set(Object.keys(content.recipes ?? {})
+    .filter((id) => !isEventRewardRecipe(content.recipes[id]) || p.known_recipes?.includes(id)));
   for (const rid of FISHING_RECIPE_IDS) allRecipeIds.add(rid);
   const totalRecipes = allRecipeIds.size;
   const allRecipes = [...allRecipeIds]
@@ -10990,7 +11032,9 @@ if (sub === "recipes") {
 
   const recipesPerPage = 5;
   const recipePages = Math.max(1, Math.ceil((knownLines.length || 0) / recipesPerPage));
-  const totalPages = recipePages + 1; // recipe pages + clues page
+  const brothLines = buildBrothRequirementLines(p);
+  const brothPages = Math.ceil(brothLines.length / recipesPerPage);
+  const totalPages = recipePages + brothPages + 1; // recipe pages + broth pages + clues page
 
   const rawPageInput = opt.getInteger("page");
   const navParts = interaction.customId?.split?.(":") ?? [];
@@ -10999,20 +11043,29 @@ if (sub === "recipes") {
   const rawPage = Number.isInteger(rawPageInput) ? rawPageInput : Number(rawPageParam);
   const page = isClueNav
     ? totalPages - 1
+    : rawPageParam === "broths"
+    ? Math.min(recipePages, totalPages - 1)
     : Math.min(Math.max(Number.isFinite(rawPage) ? rawPage : 0, 0), totalPages - 1);
 
-  const isCluePage = page >= recipePages;
+  const isCluePage = page === totalPages - 1;
+  const isBrothPage = !isCluePage && page >= recipePages;
+  const brothPageIndex = page - recipePages;
   const recipePageIndex = Math.min(page, recipePages - 1);
   const recipeStart = recipePageIndex * recipesPerPage;
   const recipeSlice = knownLines.slice(recipeStart, recipeStart + recipesPerPage);
 
-  const pageTitle = !isCluePage
-    ? `**Discovered Recipes (${unlockedTotal}/${totalRecipes})**${recipePages > 1 ? ` — Page ${recipePageIndex + 1}/${recipePages}` : ""}`
-    : `**Clues Collected (${clueEntries.length})**`;
-
-  const pageBody = !isCluePage
-    ? (recipeSlice.length ? recipeSlice.join("\n\n") : "_None yet._")
-    : (clueLines.length ? clueLines.join("\n\n") : "_No clues yet._");
+  let pageTitle = `**Discovered Recipes (${unlockedTotal}/${totalRecipes})**${recipePages > 1 ? ` — Page ${recipePageIndex + 1}/${recipePages}` : ""}`;
+  let pageBody = recipeSlice.join("\n\n") || "_None yet._";
+  if (isBrothPage) {
+    pageTitle = `**Broths (${brothLines.length})**${brothPages > 1 ? ` — Page ${brothPageIndex + 1}/${brothPages}` : ""}`;
+    pageBody = [
+      getKitchenAccess(p).unlocked ? null : `${getIcon("lock")} Reach shop level ${KITCHEN_UNLOCK_LEVEL} to unlock the kitchen.`,
+      ...brothLines.slice(brothPageIndex * recipesPerPage, (brothPageIndex + 1) * recipesPerPage)
+    ].filter(Boolean).join("\n\n");
+  } else if (isCluePage) {
+    pageTitle = `**Clues Collected (${clueEntries.length})**`;
+    pageBody = clueLines.join("\n\n") || "_No clues yet._";
+  }
 
   const section = `${pageTitle}\n${pageBody}`;
 
@@ -11030,25 +11083,38 @@ if (sub === "recipes") {
   const hasMultiplePages = totalPages > 1;
   const prevPage = page <= 0 ? totalPages - 1 : page - 1;
   const nextPage = page >= totalPages - 1 ? 0 : page + 1;
-  const navRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`noodle:nav:recipes:${userId}:${prevPage}`)
-      .setLabel("Prev")
-      .setEmoji(getButtonEmoji("back"))
-      .setStyle(ButtonStyle.Secondary)
-      .setDisabled(!hasMultiplePages),
-    new ButtonBuilder()
-      .setCustomId(`noodle:nav:recipes:${userId}:${nextPage}`)
-      .setLabel("Next")
-      .setEmoji(getButtonEmoji("next"))
-      .setStyle(ButtonStyle.Secondary)
-      .setDisabled(!hasMultiplePages),
+  const navButtons = [];
+  if (hasMultiplePages) {
+    navButtons.push(
+      new ButtonBuilder()
+        .setCustomId(`noodle:nav:recipes:${userId}:${prevPage}`)
+        .setLabel("Prev")
+        .setEmoji(getButtonEmoji("back"))
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`noodle:nav:recipes:${userId}:${nextPage}`)
+        .setLabel("Next")
+        .setEmoji(getButtonEmoji("next"))
+        .setStyle(ButtonStyle.Secondary)
+    );
+  }
+  if (brothPages > 0) {
+    navButtons.push(
+      new ButtonBuilder()
+        .setCustomId(`noodle:nav:recipes:${userId}:broths`)
+        .setLabel("Broths")
+        .setEmoji(getButtonEmoji("pot"))
+        .setStyle(isBrothPage ? ButtonStyle.Primary : ButtonStyle.Secondary)
+    );
+  }
+  navButtons.push(
     new ButtonBuilder()
       .setCustomId(`noodle:nav:recipes:${userId}:clues`)
       .setLabel("Clues")
       .setEmoji(getButtonEmoji("scroll"))
       .setStyle(isCluePage ? ButtonStyle.Primary : ButtonStyle.Secondary)
   );
+  const navRow = new ActionRowBuilder().addComponents(...navButtons);
 
   return commit({
     content: " ",
@@ -11111,14 +11177,12 @@ if (sub === "regulars") {
       .setCustomId(`noodle:nav:regulars:${userId}:${page <= 0 ? totalPages - 1 : page - 1}`)
       .setLabel("Prev")
       .setEmoji(getButtonEmoji("back"))
-      .setStyle(ButtonStyle.Secondary)
-      .setDisabled(totalPages <= 1),
+      .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle:nav:regulars:${userId}:${page >= totalPages - 1 ? 0 : page + 1}`)
       .setLabel("Next")
       .setEmoji(getButtonEmoji("next"))
       .setStyle(ButtonStyle.Secondary)
-      .setDisabled(totalPages <= 1)
   );
 
   return commit({
@@ -11133,7 +11197,9 @@ if (sub === "season") {
   const p = ensurePlayer(serverId, userId);
   const availableRecipes = getAvailableRecipes(p);
   const seasonalRecipes = Object.values(content.recipes ?? {})
-    .filter((recipe) => recipe?.tier === "seasonal" && recipe?.season === server.season);
+    .filter((recipe) => recipe?.tier === "seasonal" && recipe?.season === server.season)
+    // Recipes of the active event are listed under Special Event Recipes.
+    .filter((recipe) => !recipe.event_id || recipe.event_id !== server.active_event_id);
   const seasonalLine = seasonalRecipes.length
     ? seasonalRecipes
         .map((recipe) => {
@@ -11192,14 +11258,16 @@ if (sub === "season") {
     ? flavorLines[Math.floor(Math.random() * flavorLines.length)]
     : null;
 
+  const seasonalEventSection = buildSeasonalEventSection(server, p);
   const seasonEmbed = buildMenuEmbed({
     title: `${getIcon("season")} Season`,
     description: [
       `The world is currently in **${server.season}**.`,
       seasonCard.lore,
       "",
-      ...(randomFlavorLine ? ["**Today's Flavor**", randomFlavorLine, ""] : []),
+      ...(randomFlavorLine ? ["**Today's Flavor**", randomFlavorLine] : []),
       seasonCard.chefNote,
+      ...(seasonalEventSection ? ["", seasonalEventSection] : []),
       "",
       "**Seasonal Recipes**",
       seasonalLine
@@ -11244,6 +11312,7 @@ if (sub === "status") {
               type: 2,
               style: 2,
               label: "Refresh",
+              emoji: normalizeComponentEmoji(getButtonEmoji("refresh")),
               custom_id: `noodle:nav:status:${userId}`
             }
           ]
@@ -11263,90 +11332,50 @@ if (sub === "status") {
   });
 }
 
-/* ---------------- EVENT ---------------- */
-if (sub === "event") {
-  const player = ensurePlayer(serverId, userId);
-  const knownRecipeIds = new Set(getAvailableRecipes(player));
-  const backRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`noodle:nav:profile:${userId}`).setLabel("Back").setEmoji(getButtonEmoji("back")).setStyle(ButtonStyle.Secondary)
-  );
-
-  const activeEvent = getActiveEvent(eventsContent, server);
-  const activeEventName = activeEvent?.name ?? server.active_event_id;
-  const activeEventTagline = activeEvent?.tagline ? `_${activeEvent.tagline}_` : null;
-  const activeEventDetails = activeEvent?.description ?? null;
-  const eventWindow = activeEvent ? getEventWindow(activeEvent) : { start: null, end: null };
-  const startStamp = Number.isFinite(eventWindow.start) ? `<t:${Math.floor(eventWindow.start / 1000)}:f>` : null;
-  const endStamp = Number.isFinite(eventWindow.end) ? `<t:${Math.floor(eventWindow.end / 1000)}:f>` : null;
-  const activeEventWindow = startStamp && endStamp
-    ? `${startStamp} - ${endStamp}`
-    : startStamp
-      ? `${startStamp} - ?`
-      : endStamp
-        ? `? - ${endStamp}`
-        : null;
-  const activeEventLines = [
-    `Event active: **${activeEventName}**`,
-    activeEventTagline,
-    activeEventWindow,
-    activeEventDetails,
-    "Rewards apply to any order served during the event & unlocking an event scroll grants a badge!"
-  ].filter(Boolean);
-
-  const rewardEffects = activeEvent?.effects?.rewards ?? {};
-  const rewardEntries = [];
-  const rewardMultiplierLabels = [
-    { key: "coins_mult", label: "Coins" },
-    { key: "sxp_mult", label: "SXP" },
-    { key: "rep_mult", label: "REP" }
-  ];
-  for (const { key, label } of rewardMultiplierLabels) {
-    const mult = Number(rewardEffects[key]);
-    if (!Number.isFinite(mult) || mult === 1) continue;
-    const pct = Math.round((mult - 1) * 100);
-    const sign = pct >= 0 ? "+" : "";
-    rewardEntries.push(`${label}: ${sign}${pct}%`);
+/* ---------------- EVENT (SPECIALS) ---------------- */
+if (sub === "event" || sub === "event_schedule" || sub === "event_leaderboard") {
+  if (!db) return commit({ content: "Database unavailable in this environment.", ephemeral: true });
+  const now = nowTs();
+  const live = getLiveSpecial(specialsSchedule, now);
+  const upcoming = getUpcomingSpecials(specialsSchedule, now);
+  if (sub === "event_schedule") {
+    const nextMonth = getNextMonthSpecials(specialsSchedule, now);
+    return commit({ content: " ", mainComponents: buildSpecialsSchedulePage({ userId, upcoming: nextMonth }), notices: [] });
   }
-  const rewardBonusLabels = [
-    { key: "coins_bonus", label: "Coins" },
-    { key: "sxp_bonus", label: "SXP" },
-    { key: "rep_bonus", label: "REP" }
-  ];
-  for (const { key, label } of rewardBonusLabels) {
-    const bonus = Number(rewardEffects[key]);
-    if (!Number.isFinite(bonus) || bonus === 0) continue;
-    const sign = bonus >= 0 ? "+" : "";
-    rewardEntries.push(`${label}: ${sign}${bonus}`);
+  finalizeDueSpecials(db, now);
+  const ranked = live ? { instanceId: live.instanceId, name: live.special.name } : getLatestEndedSpecial(db, now);
+  const standing = ranked ? getSpecialStanding(db, { instanceId: ranked.instanceId, serverId, userId }) : null;
+  if (sub === "event_leaderboard" && ranked) {
+    const leaderboard = getSpecialLeaderboard(db, { instanceId: ranked.instanceId, page: opt.getInteger("page") ?? 0 });
+    return commit({
+      content: " ",
+      mainComponents: buildSpecialsLeaderboardPage({ userId, eventName: ranked.name, leaderboard, standing }),
+      notices: []
+    });
   }
-  const rewardsSection = rewardEntries.length
-    ? `**Rewards**\n${rewardEntries.map((entry) => `• ${entry}`).join("\n")}`
-    : "**Rewards**\n_No event rewards listed._";
-
-  const eventRecipes = activeEvent?.event_recipes ?? [];
-  const recipesSection = eventRecipes.length
-    ? `**Special Event Recipes**\n${eventRecipes
-        .map((recipe) => {
-          const tier = recipe?.tier ? ` (${recipe.tier})` : "";
-          const recipeId = recipe?.recipe_id ?? recipe?.id ?? null;
-          const collected = recipeId && knownRecipeIds.has(recipeId);
-          const collectedIcon = collected ? `${getIcon("status_complete")} ` : "";
-          return `• ${collectedIcon}**${recipe?.name ?? recipeId ?? "Unknown"}**${tier}`;
-        })
-        .join("\n")}`
-    : "**Special Event Recipes**\n_No special event recipes listed._";
-
-  const eventEmbed = buildMenuEmbed({
-    title: `${getIcon("event")} Event`,
-    description: server.active_event_id
-      ? `${activeEventLines.join("\n")}\n\n${rewardsSection}\n\n${recipesSection}`
-      : "No event is active right now.\n\n_More event details coming soon._",
-    user: interaction.member ?? interaction.user
-  });
-
+  const player = normalizePlayer(getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId));
+  const server = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
+  const scoringRecipeIds = live ? getSpecialRecipeIds(live.eligibleItemIds, getMenuRecipeIds(player, server), content) : [];
+  const backRow = noodleAboutNewsBackRow(userId);
   return commit({
     content: " ",
-    mainComponents: legacyEmbedsToV2TextComponentsForLegacy([eventEmbed]), notices: [],
-    components: [noodleAboutNewsNavRow(userId, { active: "event" }), backRow]
+    mainComponents: [
+      ...buildSpecialsPage({
+        userId,
+        live,
+        next: upcoming[0] ?? null,
+        standing,
+        claimableCount: listClaimableSpecialRewards(db, { serverId, userId }).length,
+        showLeaderboard: Boolean(ranked),
+        recipeNames: scoringRecipeIds.map((recipeId) => content.recipes[recipeId].name),
+        stock: live ? getSpecialStock(player, live) : null,
+        forageableIds: getAllowedForageIdsForPlayer(player),
+        community: getCommunityProgress(db, { live, guildId: serverId }),
+        bundle: content
+      }),
+      ...normalizeComponents([noodleAboutNewsNavRow(userId, { active: "event" }), backRow], 0)
+    ],
+    notices: []
   });
 }
 
@@ -11364,18 +11393,41 @@ if (cached) {
 if (!db) {
   return commit({ content: "Database unavailable in this environment.", ephemeral: true });
 }
-const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, async () => {
-  let p = ensurePlayer(serverId, userId);
-  let s = ensureServer(serverId);
+const producerActions = new Set(["forage_menu", "forage", "fishing", "garden", "compost", "plant", "harvest", "orders", "accept", "buy", "serve", "courier", "cook"]);
+const progressionSubcommands = new Set([
+  "quests", "quests_vote", "quests_vote_claim", "quests_daily", "quests_claim",
+  "forage", "fishing", "garden", "compost", "plant", "harvest",
+  "buy", "sell", "cook", "orders", "accept", "cancel", "serve", "courier"
+]);
+const cookRunId = sub === "cook" && overrides?.silentResponse === true
+  ? String(overrides?.cookRunId ?? "").trim()
+  : "";
+const producerAction = cookRunId ? "cook_minigame_step" : sub;
+const producerInteractionId = cookRunId ? `cook-run:${cookRunId}` : interaction.id;
+const producerStep = sub === "accept"
+  ? String(opt.getString("order_id") ?? "").trim().toUpperCase()
+  : cookRunId ? String(opt.getString("recipe") ?? "").trim() : "";
+const transactionalProducer = producerActions.has(sub)
+  && (sub !== "accept" || producerStep.length > 0)
+  && (sub !== "cook" || (Boolean(opt.getString("recipe")) && (overrides?.silentResponse !== true || Boolean(cookRunId))));
+const cookEffectArrays = cookRunId
+  ? [overrides.cookBonusOutcomesOut, overrides.savedIngredientLinesOut, overrides.cookProducedOut]
+  : [];
+const cookEffectLengths = cookEffectArrays.map((array) => Array.isArray(array) ? array.length : 0);
+const actionOwner = `${owner}:${randomUUID()}`;
+const tutorialForageRedirect = Symbol("tutorial-forage-redirect");
+let rescueDeferredNotice = false;
+const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 8000, () => {
+  const runAction = () => {
+  let p = normalizePlayer(getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId));
+  let s = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
   unlockNoticePlayer = p;
 
   const now = nowTs();
   const set = buildSettingsMap(settingsCatalog, s.settings);
   syncServerSeasonFromSettings(s, set);
   const activeEventId = s.active_event_id ?? null;
-  const storyAnchor = activeEventId ? `story:${activeEventId}` : "story:default";
-  const seasonAnchor = s.season ?? "seasonal:default";
-  const questOptions = { storyKey: storyAnchor, seasonKey: seasonAnchor };
+  const questOptions = buildQuestOptions(s.season, activeEventId);
   let combinedEffects = null;
   let activeEventEffects = null;
   let timeCatchup = { applied: false, messages: [], spoilage: { messages: [] }, cooldownStatus: { expired: [], hasExpired: false } };
@@ -11389,6 +11441,23 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     return combinedEffects;
   };
 
+  // Generating the board takes the same time for one order as for all of them.
+  const listBoardOrders = () => {
+    const { totalCount, availableCount } = getOrdersMeta(p);
+    if (availableCount <= 0) return [];
+    return generateOrderPageForPlayer({
+      playerState: p, settings: set, content, activeSeason: s.season,
+      serverId, userId, activeEventId, pageSize: totalCount
+    }).orders;
+  };
+
+  const getCourierState = ({ disabled = false } = {}) => {
+    if (getCourierLevel(p) < 1) return null;
+    const ready = !disabled && getBowlCount(p) > 0 && (hasServeReadyOrder(p)
+      || listBoardOrders().some((order) => getTotalBowlsForRecipe(p, order.recipe_id) > 0));
+    return { ready, disabled };
+  };
+
   const prepareProgressionState = () => {
     if (progressionPrepared) return;
 
@@ -11396,20 +11465,22 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     const lastActiveAt = db ? (getLastActiveAt(db, serverId, userId) || now) : now;
     activeEventEffects = getActiveEventEffects(eventsContent, s);
 
-    processTakeoutCatchup(p, {
+    // Shift earnings are priced from the market, so it must be today's before catch-up.
+    rollMarket({ serverId, content, serverState: s, eventEffects: activeEventEffects });
+    if (!s.market_prices) s.market_prices = {};
+
+    processTakeoutCatchupAroundQuestRotation(p, {
       now,
       recipes: content.recipes ?? {},
       marketPrices: s.market_prices ?? {},
-      items: content.items ?? {}
-    });
+      items: content.items ?? {},
+      seasonOccurrenceAt: seasonOccurrenceResolver(s, set)
+    }, () => ensureQuests(p, questsContent, userId, now, questOptions));
 
     // Apply time catch-up (spoilage, inactivity messages, cooldown checks)
     timeCatchup = applyTimeCatchup(p, s, set, content, lastActiveAt, now, effects);
 
     sweepExpiredAcceptedOrders(p, s, content, now);
-
-    rollMarket({ serverId, content, serverState: s, eventEffects: activeEventEffects });
-    if (!s.market_prices) s.market_prices = {};
 
     const baseOrders = Math.max(1, Number(set.ORDERS_BASE_COUNT ?? 100));
     const totalOrders = computeOrderCount(set, effects);
@@ -11449,7 +11520,26 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     }
 
     // Apply resilience mechanics (B1-B9)
-    resilience = applyResilienceMechanics(p, s, content);
+    resilience = applyResilienceMechanics(p, s, content, {
+      takeoutShiftActive: isTakeoutShiftActive(p, now),
+      takeoutCounterActive: hasActivePerk(p, SUBSCRIPTION_PERKS.TAKEOUT_COUNTER, now) && isTakeoutShiftActive(p, now),
+      dailyRewards,
+      achievements: achievementsContent,
+      effects,
+      gardenCapacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, effects),
+      getAvailableBoardOrders: () => {
+        const { totalCount } = getOrdersMeta(p);
+        if (getOrderAcceptCap(p, now) <= 0) return [];
+        // Avoid an expensive scan of a very large board without claiming it has no recovery.
+        if (!Number.isSafeInteger(totalCount) || totalCount > 2000) return null;
+        return listBoardOrders();
+      },
+      voteRewardClaimable: Number.isFinite(p.vote_rewards?.pending_claims)
+        && p.vote_rewards.pending_claims > 0
+        && (getPlayerStorageServerId(serverId) === "__global__"
+          || (getLatestServerIdForUser(db, userId) || serverId) === serverId),
+      now
+    });
 
     // If resilience granted temporary recipes, regenerate order board to include them
     if (resilience.applied && p.resilience?.temp_recipes?.length > 0) {
@@ -11461,31 +11551,12 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     progressionPrepared = true;
   };
 
-  const progressionSubcommands = new Set([
-    "quests",
-    "quests_vote",
-    "quests_vote_claim",
-    "quests_daily",
-    "quests_claim",
-    "forage",
-    "fishing",
-    "garden",
-    "compost",
-    "plant",
-    "harvest",
-    "buy",
-    "sell",
-    "cook",
-    "orders",
-    "accept",
-    "cancel",
-    "serve"
-  ]);
   if (progressionSubcommands.has(sub)) {
     prepareProgressionState();
   }
+  const cookInitialBowlCount = cookRunId ? getBowlCount(p) : 0;
 
-  const commitState = async (replyObj) => {
+  const commitState = (replyObj) => {
 
     evaluatePlayerAchievements(p, achievementsContent);
     const replyWithUnlock = applyUnlockNoticeEmbeds(replyObj ?? {}, unlockNoticePlayer, interaction.member ?? interaction.user, {
@@ -11521,6 +11592,14 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
         p.notifications.pending_pantry_messages = [];
       }
       p.notifications.pending_pantry_messages.push(...spoilageMessages);
+    }
+
+    // Deferred rescue has no action to offer until the board refreshes: tell the player once per board day.
+    if (resilience?.rescueDeferred && overrides?.silentResponse !== true
+      && p.resilience?.deferred_notice_day !== p.orders_day) {
+      if (!p.resilience) p.resilience = {};
+      p.resilience.deferred_notice_day = p.orders_day;
+      rescueDeferredNotice = true;
     }
 
     if (db) {
@@ -11573,16 +11652,43 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     }
 
     const legacyBridgeSourceEmbeds = finalEmbeds ?? replyWithUnlock.embeds;
-    const legacyBridgePayload = Array.isArray(legacyBridgeSourceEmbeds) && legacyBridgeSourceEmbeds.length > 0
-      ? buildMainAndNoticesFromEmbeds(legacyBridgeSourceEmbeds)
-      : {};
+    let legacyBridgePayload = {};
+    if (Array.isArray(legacyBridgeSourceEmbeds) && legacyBridgeSourceEmbeds.length > 0) {
+      if (isComponentsV2Payload(replyWithUnlock)) {
+        const notices = [
+          ...(Array.isArray(replyWithUnlock.notices) ? replyWithUnlock.notices : []),
+          ...buildMainAndNoticesFromEmbeds([null, ...legacyBridgeSourceEmbeds]).notices
+        ];
+        legacyBridgePayload = {
+          components: [
+            ...(replyWithUnlock.components ?? []),
+            ...notices.flatMap((notice) => buildComponentsV2NoticeCardPayload({
+              ...notice, ownerId: userId, includeGreenButtonTip: false, disableSceneBanner: true
+            }).components ?? [])
+          ],
+          notices: []
+        };
+      } else if (Array.isArray(replyWithUnlock.mainComponents)) {
+        legacyBridgePayload = {
+          mainComponents: replyWithUnlock.mainComponents,
+          notices: [
+            ...(replyWithUnlock.notices ?? []),
+            ...buildMainAndNoticesFromEmbeds([null, ...legacyBridgeSourceEmbeds]).notices
+          ]
+        };
+      } else {
+        legacyBridgePayload = buildMainAndNoticesFromEmbeds(legacyBridgeSourceEmbeds);
+      }
+    }
     const noticeApplied = withSeasonNotice({ ...replyWithUnlock, content: finalContent, ...legacyBridgePayload });
 
+    const isPrivateReply = noticeApplied.ephemeral === true
+      || (Number(noticeApplied.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0;
     let out = {
       ...noticeApplied,
       content: noticeApplied.content,
-      ephemeral: noticeApplied.ephemeral ?? false,
-      components: noticeApplied.ephemeral
+      ephemeral: isPrivateReply,
+      components: isPrivateReply
         ? (noticeApplied.components ?? [])
         : (noticeApplied.components ?? [noodleMainMenuRow(userId)])
     };
@@ -11613,6 +11719,25 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
 
     if (db) {
       putIdempotentResult(db, { key: idemKey, userId, action, ttlSeconds: 900, result: out });
+    }
+    // Every attempt of a cook run shares the `cook-run:{runId}` key, so only a committed step is
+    // recorded. A rejection (private error reply, nothing cooked) must stay retryable for the run.
+    const rejectedCookStep = Boolean(cookRunId) && isPrivateReply;
+    if (transactionalProducer && !rejectedCookStep) {
+      if (cookRunId && Array.isArray(overrides.cookProducedOut)) {
+        overrides.cookProducedOut.push(Math.max(0, getBowlCount(p) - cookInitialBowlCount));
+      }
+      const recordedResult = cookRunId
+        ? {
+          kind: "cook_minigame_step_v1",
+          payload: out,
+          effects: cookEffectArrays.map((array, index) => Array.isArray(array) ? array.slice(cookEffectLengths[index]) : [])
+        }
+        : out;
+      db.prepare(`INSERT INTO quest_producer_actions
+        (server_id, user_id, interaction_id, action, step, result_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(serverId, userId, producerInteractionId, producerAction, producerStep, JSON.stringify(recordedResult), nowTs());
     }
     return out;
   };
@@ -11749,7 +11874,9 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     // Load player from latest server to check vote rewards, not current guild
     const latestServerId = db ? getLatestServerIdForUser(db, userId) : null;
     const voteServerId = latestServerId || serverId;
-    const latestPlayer = voteServerId ? ensurePlayer(voteServerId, userId) : p;
+    const latestPlayer = getPlayerStorageServerId(voteServerId) === getPlayerStorageServerId(serverId)
+      ? p
+      : normalizePlayer(getPlayer(db, voteServerId, userId, { fresh: true }) ?? newPlayerProfile(userId));
     const status = getVoteRewardStatus(latestPlayer);
     const reward = status.reward;
     const rewardLine = [`${getIcon("coins")} **${reward.coins}c**`, `${getIcon("sxp")} **${reward.sxp} SXP**`, `${getIcon("rep")} **${reward.rep} REP**`].join(" · ");
@@ -11843,7 +11970,9 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     // Load player from latest server to claim vote rewards, not current guild
     const latestServerId = db ? getLatestServerIdForUser(db, userId) : null;
     const voteServerId = latestServerId || serverId;
-    const latestPlayer = voteServerId ? ensurePlayer(voteServerId, userId) : p;
+    const latestPlayer = getPlayerStorageServerId(voteServerId) === getPlayerStorageServerId(serverId)
+      ? p
+      : normalizePlayer(getPlayer(db, voteServerId, userId, { fresh: true }) ?? newPlayerProfile(userId));
     const result = claimVoteRewards(latestPlayer, now);
     if (!result.ok) {
       const embed = buildMenuEmbed({
@@ -11875,8 +12004,9 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     });
 
     // Save the updated player profile to the latest server
-    if (db && voteServerId) {
+    if (db && voteServerId && latestPlayer !== p) {
       upsertPlayer(db, voteServerId, userId, latestPlayer, null, latestPlayer.schema_version);
+      invalidatePlayerCache(voteServerId, userId);
     }
 
     return commitState({
@@ -12099,8 +12229,6 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
 
   /* ---------------- DECOR ---------------- */
   if (sub === "decor" || sub === "decor_sets_spec") {
-    const p = ensurePlayer(serverId, userId);
-    const s = ensureServer(serverId);
     ensureDecorState(p);
     grantUnlockedDecor(p, decorContent, s);
 
@@ -12157,7 +12285,6 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
 
   /* ---------------- COLLECTIONS ---------------- */
   if (sub === "collections") {
-    const p = ensurePlayer(serverId, userId);
     ensureCollectionsState(p);
 
     const collectionsList = collectionsContent?.collections ?? [];
@@ -12203,33 +12330,40 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     const category = opt.getString("category") === "claimed" ? "claimed" : "in_progress";
     const achievements = category === "claimed" ? claimedAchievements : inProgressAchievements;
     const achievementPage = getAchievementPage(achievements, opt.getInteger("page"));
+    const progressById = {};
+    for (const achievement of achievementPage.entries) {
+      const progress = getAchievementProgress(p, achievement.criteria);
+      if (progress) progressById[achievement.achievement_id] = progress;
+    }
     return commitState(buildAchievementsV2Message({
       userId,
       entries: achievementPage.entries,
       page: achievementPage.page,
       totalPages: achievementPage.totalPages,
-      visibleCount: achievements.length,
       category,
       claimedCount: claimedAchievements.length,
       inProgressCount: inProgressAchievements.length,
       unlocked: p.achievements?.unlocked ?? {},
-      claimedIds
+      claimedIds,
+      progressById
     }));
   }
 
   /* ---------------- FORAGE MENU ---------------- */
   if (sub === "forage_menu") {
     if (isTutorialStepFromRouting(p, "intro_forage")) {
-      return runNoodle(interaction, { sub: "forage", navSource: "forage_random" });
+      return tutorialForageRedirect;
     }
+    catchUpTakeout(p, { userId, serverId, server: s, now });
 
     const forageMenuStartMs = performance.now();
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
     const rawPickerPage = Number(opt.getInteger("page") ?? 0);
     const pickerPage = Number.isFinite(rawPickerPage) ? Math.max(0, rawPickerPage) : 0;
     const selectedItemId = String(opt.getString("item") ?? "").trim() || null;
     const payload = buildForageMenuPayload({
+      serverId,
       userId,
       player: p,
       ownerUser: interaction.member ?? interaction.user,
@@ -12237,6 +12371,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
       kitchenJustUnlocked,
       fishingUnlocked,
       fishingJustUnlocked,
+      questOptions,
       page: pickerPage,
       selectedItemId
     });
@@ -12251,18 +12386,16 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
   /* ---------------- FORAGE ---------------- */
   if (sub === "forage") {
     const forageActionStartMs = performance.now();
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
     const rawPickerPage = Number(opt.getInteger("page") ?? 0);
     const pickerPage = Number.isFinite(rawPickerPage) ? Math.max(0, rawPickerPage) : 0;
     const itemId = opt.getString("item") ?? null;
     const isExplicitRandomForage = navSource === "forage_random" || isTutorialStepFromRouting(p, "intro_forage");
     ensureGardenState(p);
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestReadyPlots(p, content, combinedEffects, {
-        capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, combinedEffects)
-      });
+      autoHarvestWithQuestProgress(p, { serverId, userId }, combinedEffects, now, questOptions);
     }
     const _gardenState = getGardenActionState(p, combinedEffects);
     const foragePickerRows = buildForagePickerRows({ userId, player: p, randomPrimary: false, page: pickerPage });
@@ -12271,13 +12404,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
       ? normalizedForageItemId
       : null;
     const forageQtyRow = selectedForageItemId
-      ? new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:1:${foragePickerRows.safePage}`).setLabel("x1").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:2:${foragePickerRows.safePage}`).setLabel("x2").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:3:${foragePickerRows.safePage}`).setLabel("x3").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:4:${foragePickerRows.safePage}`).setLabel("x4").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:forage_qty:${userId}:${selectedForageItemId}:5:${foragePickerRows.safePage}`).setLabel("x5").setStyle(ButtonStyle.Primary)
-        )
+      ? buildGatherQuantityRow("forage", userId, selectedForageItemId, foragePickerRows.safePage)
       : null;
     const navRows = buildForageFishingNavRows({
       userId,
@@ -12297,6 +12424,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
 
     if (!selectedForageItemId && !isExplicitRandomForage) {
       return commitState(buildForageMenuPayload({
+        serverId,
         userId,
         player: p,
         ownerUser: interaction.member ?? interaction.user,
@@ -12304,6 +12432,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
         kitchenJustUnlocked,
         fishingUnlocked,
         fishingJustUnlocked,
+        questOptions,
         page: pickerPage,
         selectedItemId: null
       }));
@@ -12458,6 +12587,10 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     }
     advanceTutorial(p, "forage");
     applyQuestProgress(p, questsContent, userId, { type: "forage", amount: 1 }, now);
+    const liveSpecial = getLiveSpecial(specialsSchedule, now);
+    awardSpecial(p, {
+      live: liveSpecial, serverId, userId, points: getGatherPoints(liveSpecial, SCORE_SOURCES.FORAGE_GATHERS, inventoryResult.added), now
+    });
 
     const fishLines = [];
     const seafoodLines = [];
@@ -12466,7 +12599,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     for (const [id, q] of Object.entries(inventoryResult.added)) {
       const name = getItemNameCached(id);
       const tags = getItemTagsCached(id);
-      const line = `• **${q}×** ${name}`;
+      const line = `• **${q}×** ${formatSpecialItemName(name, id, liveSpecial)}`;
       if (tags.includes("fish")) {
         fishLines.push(line);
       } else if (tags.includes("seafood")) {
@@ -12533,6 +12666,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
       : "";
     if (rejectedText) description += rejectedText;
     description += `\n\n${getIcon("cooldown")} You can forage again at <t:${nextForageTs}:t>, <t:${nextForageTs}:R>.`;
+    description += buildGatherShoppingList(p, FORAGE_ITEM_IDS);
     const forageEmbed = buildMenuEmbed({
       title: `${getIcon("forage")} Forage`,
       description: `${header}${bodyLines.join("\n\n")}${rejectedText}${tutorialSuffix(p)}`,
@@ -12561,41 +12695,41 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
   }
 
   /* ---------------- FISHING ---------------- */
+  // Every way in checks the level here: the slash command, the menu button and controls on old messages.
+  if ((sub === "fishing" || sub === "fishing_menu") && !canUseSkill(p, "fishing")) {
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
+    const lockedEmbed = buildMenuEmbed({
+      title: `${getIcon("fishing")} Fishing`,
+      description: [
+        "Cast your line to catch fish and seafood for recipes and gold-star broths.",
+        `${getIcon("lock")} Unlocks at shop level **${FISHING_UNLOCK_LEVEL}**.`
+      ].join("\n\n"),
+      user: interaction.member ?? interaction.user,
+      color: theme.colors.success
+    });
+    return commitState({
+      content: " ",
+      mainComponents: legacyEmbedsToV2TextComponentsForLegacy([lockedEmbed]), notices: [],
+      components: [
+        noodleFeatureInfoRow(userId, {
+          active: "fishing",
+          gardenUnlocked: canUseSkill(p, "garden"),
+          kitchenUnlocked,
+          kitchenJustUnlocked,
+          fishingUnlocked: false
+        }),
+        noodleMainMenuRow(userId)
+      ]
+    });
+  }
+
   if (sub === "fishing_menu") {
     ensureFishingState(p);
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
     const rawPickerPage = Number(opt.getInteger("page") ?? 0);
     const pickerPage = Number.isFinite(rawPickerPage) ? Math.max(0, rawPickerPage) : 0;
     const selectedItemId = String(opt.getString("item") ?? "").trim() || null;
-
-    if (!fishingUnlocked) {
-      const gardenUnlocked = isGardenUnlocked(p);
-      const lockedEmbed = buildMenuEmbed({
-        title: `${getIcon("fishing")} Fishing`,
-        description: [
-          "Cast your line to catch fish and seafood for recipes and gold-star broths.",
-          `${getIcon("lock")} Unlocks at shop level **${FISHING_UNLOCK_LEVEL}**.`
-        ].join("\n\n"),
-        user: interaction.member ?? interaction.user,
-        color: theme.colors.success
-      });
-      return commitState({
-        content: " ",
-        mainComponents: legacyEmbedsToV2TextComponentsForLegacy([lockedEmbed]), notices: [],
-        components: [
-          noodleFeatureInfoRow(userId, {
-            active: "fishing",
-            gardenUnlocked,
-            kitchenUnlocked,
-            kitchenJustUnlocked,
-            fishingUnlocked,
-            fishingJustUnlocked
-          }),
-          noodleMainMenuRow(userId)
-        ]
-      });
-    }
 
     return commitState(buildFishingMenuPayload({
       userId,
@@ -12614,9 +12748,9 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
   if (sub === "fishing") {
     ensureFishingState(p);
     unlockNoticePlayer = p;
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
     const now = nowTs();
     const rawPickerPage = Number(opt.getInteger("page") ?? 0);
     const pickerPage = Number.isFinite(rawPickerPage) ? Math.max(0, rawPickerPage) : 0;
@@ -12631,13 +12765,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
       ? normalizedFishingItemId
       : null;
     const fishingQtyRow = selectedFishingItemId
-      ? new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:1:${fishingPickerRows.safePage}`).setLabel("x1").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:2:${fishingPickerRows.safePage}`).setLabel("x2").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:3:${fishingPickerRows.safePage}`).setLabel("x3").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:4:${fishingPickerRows.safePage}`).setLabel("x4").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`noodle:pick:fishing_qty:${userId}:${selectedFishingItemId}:5:${fishingPickerRows.safePage}`).setLabel("x5").setStyle(ButtonStyle.Primary)
-        )
+      ? buildGatherQuantityRow("fishing", userId, selectedFishingItemId, fishingPickerRows.safePage)
       : null;
     const navRows = buildForageFishingNavRows({
       userId,
@@ -12669,41 +12797,11 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
       }));
     }
 
-    if (fishingUnlocked && !p.fishing.first_visit_ack) {
+    if (!p.fishing.first_visit_ack) {
       p.fishing.first_visit_ack = true;
     }
 
-    if (!fishingUnlocked) {
-      const lockedEmbed = buildMenuEmbed({
-        title: `${getIcon("fishing")} Fishing`,
-        description: [
-          "Cast your line to catch fish and seafood for recipes and gold-star broths.",
-          `${getIcon("lock")} Unlocks at shop level **${FISHING_UNLOCK_LEVEL}**.`
-        ].join("\n\n"),
-        user: interaction.member ?? interaction.user,
-        color: theme.colors.success
-      });
-      return commitState({
-        content: " ",
-        mainComponents: legacyEmbedsToV2TextComponentsForLegacy([lockedEmbed]), notices: [],
-        components: [
-          noodleFeatureInfoRow(userId, {
-            active: "fishing",
-            gardenUnlocked,
-            kitchenUnlocked,
-            kitchenJustUnlocked,
-            fishingUnlocked,
-            fishingJustUnlocked
-          }),
-          noodleMainMenuRow(userId)
-        ]
-      });
-    }
-
-    const baseCooldownMs = applyCooldownReduction(FISHING_BASE_COOLDOWN_MS, combinedEffects);
-    const fishingCooldownMs = Math.floor(
-      baseCooldownMs * (1 - Math.min(0.8, Math.max(0, combinedEffects.fishing_cooldown_reduction || 0)))
-    );
+    const fishingCooldownMs = getFishingCooldownMs(combinedEffects);
     const chk = canFish(p, now, fishingCooldownMs);
     if (!chk.ok) {
       const nextAtTs = Math.floor(chk.nextAt / 1000);
@@ -12755,14 +12853,9 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
       });
     }
 
+    // Untargeted casts already roll 2 + bonusItems picks; only targeted casts need the flat bonus.
     if (itemId && bonusItems > 0) {
       drops[itemId] = (drops[itemId] ?? 0) + bonusItems;
-    } else if (bonusItems > 0) {
-      const ids = Object.keys(drops);
-      if (ids.length) {
-        const first = ids[0];
-        drops[first] = (drops[first] ?? 0) + bonusItems;
-      }
     }
 
     const allowedRare = RARE_FISHING_ITEM_IDS ?? [];
@@ -12805,7 +12898,8 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
     }
 
     const inventoryResult = applyFishingDrops(p, accepted);
-    const newlyUnlockedRecipes = unlockFishingRecipesFromDrops(p, inventoryResult.added);
+    // Temporary access during a Special never teaches fish recipes.
+    const newlyUnlockedRecipes = isFishingUnlocked(p) ? unlockFishingRecipesFromDrops(p, inventoryResult.added) : [];
     setFishingCooldown(p, now);
 
     if (!Object.keys(inventoryResult.added).length) {
@@ -12830,8 +12924,13 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
       p.lifetime.fish_caught = (p.lifetime.fish_caught || 0) + totalCaught;
       applyQuestProgress(p, questsContent, userId, { type: "fishing_catch", amount: totalCaught }, now);
     }
+    const liveSpecial = getLiveSpecial(specialsSchedule, now);
+    recordTrialItems(p, liveSpecial, "fishing", inventoryResult.added);
+    awardSpecial(p, {
+      live: liveSpecial, serverId, userId, points: getGatherPoints(liveSpecial, SCORE_SOURCES.FISHING_CATCHES, inventoryResult.added), now
+    });
 
-    const catchLines = Object.entries(inventoryResult.added).map(([id, q]) => `• **${q}×** ${displayItemName(id)}`);
+    const catchLines = Object.entries(inventoryResult.added).map(([id, q]) => `• **${q}×** ${formatSpecialItemName(displayItemName(id), id, liveSpecial)}`);
     const groupedLinesText = catchLines.length ? catchLines.join("\n") : "_Nothing caught._";
 
     const unlockLines = [];
@@ -12857,7 +12956,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
       description: [
         header,
         unlockLines.join("\n"),
-        `${getIcon("cooldown")} You can fish again at <t:${nextFishingTs}:t>, <t:${nextFishingTs}:R>.`
+        `${getIcon("cooldown")} You can fish again at <t:${nextFishingTs}:t>, <t:${nextFishingTs}:R>.${buildGatherShoppingList(p, FISHING_ITEM_IDS)}`
       ].filter(Boolean).join("\n\n"),
       user: interaction.member ?? interaction.user,
       color: theme.colors.success
@@ -12869,14 +12968,12 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
   /* ---------------- GARDEN ---------------- */
   if (sub === "garden") {
     const page = Math.max(0, Math.min(1, opt.getInteger("page") ?? 0));
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
-    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingUnlockState(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
+    const { unlocked: fishingUnlocked, justUnlocked: fishingJustUnlocked } = getFishingAccess(p);
     let autoHarvestResult = null;
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestResult = autoHarvestReadyPlots(p, content, combinedEffects, {
-        capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, combinedEffects)
-      });
+      autoHarvestResult = autoHarvestWithQuestProgress(p, { serverId, userId }, combinedEffects, now, questOptions);
     }
 
     if (!gardenUnlocked) {
@@ -12923,12 +13020,10 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
 
   /* ---------------- COMPOST ---------------- */
   if (sub === "compost") {
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestReadyPlots(p, content, combinedEffects, {
-        capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, combinedEffects)
-      });
+      autoHarvestWithQuestProgress(p, { serverId, userId }, combinedEffects, now, questOptions);
     }
     const _gardenState = getGardenActionState(p, combinedEffects);
     const navRows = [
@@ -13060,13 +13155,11 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
   }
 
   if (sub === "plant") {
-    const gardenUnlocked = isGardenUnlocked(p);
-    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenUnlockState(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
+    const { unlocked: kitchenUnlocked, justUnlocked: kitchenJustUnlocked } = getKitchenAccess(p);
     let autoHarvestResult = null;
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestResult = autoHarvestReadyPlots(p, content, combinedEffects, {
-        capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, combinedEffects)
-      });
+      autoHarvestResult = autoHarvestWithQuestProgress(p, { serverId, userId }, combinedEffects, now, questOptions);
     }
     const _gardenState = getGardenActionState(p, combinedEffects);
     const navRows = [
@@ -13135,12 +13228,10 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
   }
 
   if (sub === "harvest") {
-    const gardenUnlocked = isGardenUnlocked(p);
+    const gardenUnlocked = canUseSkill(p, "garden");
     let autoHarvestResult = null;
     if (combinedEffects.garden_autoharvest) {
-      autoHarvestResult = autoHarvestReadyPlots(p, content, combinedEffects, {
-        capacityLimiter: (drops) => applyIngredientCapacityToDrops(drops, p, combinedEffects)
-      });
+      autoHarvestResult = autoHarvestWithQuestProgress(p, { serverId, userId }, combinedEffects, now, questOptions);
     }
     const _gardenState = getGardenActionState(p, combinedEffects);
     const navRows = [
@@ -13196,10 +13287,11 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, owner, 8000, asy
 ${lines.join("\n")}`;
     }
 
-    const harvestedPlots = harvestResult.harvestedPlots ?? 0;
-    if (harvestedPlots > 0) {
-      applyQuestProgress(p, questsContent, userId, { type: "garden_harvest", amount: harvestedPlots }, now);
+    const { completedPlots } = harvestResult;
+    if (completedPlots > 0) {
+      applyQuestProgress(p, questsContent, userId, { type: "garden_harvest", amount: completedPlots }, now);
     }
+    creditHarvest(p, harvestResult, { serverId, userId, now });
 
     const baseDesc = view.embed?.data?.description ?? view.embed?.description ?? "";
     view.embed.setDescription(`${summary}\n\n${baseDesc}`);
@@ -13233,7 +13325,7 @@ ${lines.join("\n")}`;
         showSellButton
       });
 
-      return payload;
+      return commitState(payload);
     }
 
     // Single buy
@@ -13256,8 +13348,8 @@ ${lines.join("\n")}`;
 
     // Check for pity discount (B6)
     const pityPrice = getPityDiscount(p, itemId);
-    const basePrice = pityPrice ?? (s.market_prices?.[itemId] ?? item.base_price);
-    const price = applyMarketDiscount(basePrice, combinedEffects);
+    const basePrice = s.market_prices?.[itemId] ?? item.base_price;
+    const price = applyMarketDiscount(basePrice, combinedEffects, pityPrice);
     const unlimitedMarketStock = hasUnlimitedMarketStock(p, nowTs());
     const stock = unlimitedMarketStock ? Number.MAX_SAFE_INTEGER : (p.market_stock?.[itemId] ?? 0);
     const type = normalizeIngredientType(itemId);
@@ -13271,7 +13363,15 @@ ${lines.join("\n")}`;
       });
     }
 
-    const qtyToBuy = Math.min(qty, remaining);
+    const stack = checkIngredientCapacity(p, itemId, 0);
+    const stackRemaining = Math.max(0, stack.maxCapacity - stack.currentQty);
+    const qtyToBuy = Math.min(qty, remaining, stackRemaining);
+    if (qtyToBuy <= 0) {
+      return commitState({
+        content: `${getIcon("pantry")} Your ${displayItemName(itemId)} storage is full.`,
+        ephemeral: true
+      });
+    }
     const cost = price * qtyToBuy;
 
     if (!unlimitedMarketStock && stock < qtyToBuy) {
@@ -13281,18 +13381,18 @@ ${lines.join("\n")}`;
     if (p.coins < cost) return commitState({ content: "Not enough coins for that purchase." });
 
     // Check inventory capacity before purchase
-    const inventoryResult = addIngredientsToInventory(p, { [itemId]: qty }, "block");
+    const inventoryResult = addIngredientsToInventory(p, { [itemId]: qtyToBuy }, "block");
     
     if (!inventoryResult.success) {
       const friendly = displayItemName(itemId);
       return commitState({ 
-        content: `${getIcon("warning")} **Pantry Full!** Cannot store ${qty}× **${friendly}**.\nUpgrade your Pantry to increase capacity.`,
+        content: `${getIcon("warning")} **Pantry Full!** Cannot store ${qtyToBuy}× **${friendly}**.\nUpgrade your Pantry to increase capacity.`,
         ephemeral: true
       });
     }
 
+    recordSpecialPurchase(p, getLiveSpecial(specialsSchedule, now), inventoryResult.added);
     p.coins -= cost;
-    p.inv_ingredients[itemId] = (p.inv_ingredients[itemId] ?? 0) + qtyToBuy;
     p.lifetime ??= {};
     p.lifetime.market_transactions = (Number(p.lifetime.market_transactions) || 0) + 1;
     if (!unlimitedMarketStock) {
@@ -13320,7 +13420,7 @@ ${lines.join("\n")}`;
     return commitState({
       content: " ",
       mainComponents: legacyEmbedsToV2TextComponentsForLegacy([buyEmbed]), notices: [],
-      components: showTutorialForageRowAfterBuy ? [noodleTutorialForageRow(userId)] : undefined
+      components: showTutorialForageRowAfterBuy ? [noodleTutorialForageRow(userId)] : [noodleMainMenuRow(userId)]
     });
   }
 
@@ -13339,7 +13439,7 @@ ${lines.join("\n")}`;
         page
       });
 
-      return payload;
+      return commitState(payload);
     }
 
     if (!SELLABLE_ITEM_IDS.has(itemId)) {
@@ -13353,7 +13453,7 @@ ${lines.join("\n")}`;
     const owned = p.inv_ingredients?.[itemId] ?? 0;
     if (owned < qty) return commitState({ content: `You only have ${owned}.`, ephemeral: true });
 
-    const unit = sellPrice(s, itemId);
+    const unit = sellPrice(s, itemId, combinedEffects, getPityDiscount(p, itemId));
     if (unit <= 0) return commitState({ content: "That item can’t be sold right now.", ephemeral: true });
     const gain = unit * qty;
 
@@ -13365,14 +13465,17 @@ ${lines.join("\n")}`;
     p.lifetime.coins_earned += gain;
     p.lifetime.market_transactions = (Number(p.lifetime.market_transactions) || 0) + 1;
 
-    applyQuestProgress(p, questsContent, userId, { type: "earn_coins", amount: gain }, now);
-
     const sellEmbed = buildMenuEmbed({
       title: `${getIcon("coins")} Sale Complete`,
       description: `${getIcon("coins")} Sold **${qty}× ${item.name}** for **${gain}c**.`,
       user: interaction.member ?? interaction.user
     });
-    return commitState({ content: " ", mainComponents: legacyEmbedsToV2TextComponentsForLegacy([sellEmbed]), notices: [] });
+    return commitState({
+      content: " ",
+      mainComponents: legacyEmbedsToV2TextComponentsForLegacy([sellEmbed]),
+      notices: [],
+      components: [noodleMainMenuRow(userId)]
+    });
   }
 
   /* ---------------- COOK ---------------- */
@@ -13395,7 +13498,7 @@ ${lines.join("\n")}`;
         page: Number.isFinite(Number(page)) ? Number(page) : 0
       });
 
-      return payload;
+      return commitState(payload);
     }
 
     const r = content.recipes[recipeId];
@@ -13476,6 +13579,8 @@ ${lines.join("\n")}`;
     const cookRng = makeStreamRng({ mode: "secure", streamName: "cook", serverId, userId });
     const savedLines = [];
     const consumedByItem = {};
+    const liveSpecial = getLiveSpecial(specialsSchedule, now);
+    let specialPortions = 0;
     for (const ing of ingredientsToUse) {
       const need = ing.need;
       let saved = 0;
@@ -13492,6 +13597,9 @@ ${lines.join("\n")}`;
         consumeRemaining -= starUsed;
       }
 
+      specialPortions = Math.max(specialPortions, useSpecialIngredient(p, liveSpecial, {
+        itemId: ing.item_id, perBowl: ing.qty, need, consume
+      }));
       p.inv_ingredients[ing.item_id] -= consume;
       if (consumeRemaining > 0) {
         consumedByItem[ing.item_id] = (consumedByItem[ing.item_id] ?? 0) + consumeRemaining;
@@ -13508,6 +13616,7 @@ ${lines.join("\n")}`;
     const outcome = resolveCookOutcomeForFlow({
       v2MinigameCook,
       batchOutput,
+      baseQuantity: qtyToCook,
       minigameScore: v2Score,
       minigameTurns: v2Turns,
       successBowlsOverride: v2SuccessBowlsOverride,
@@ -13524,14 +13633,18 @@ ${lines.join("\n")}`;
       }
     });
 
+    // Bowls from the paid portions: without the batch bonus, and counted before a double craft.
+    const baseBowls = Math.max(0, qtyToCook - batchOutput
+      + Object.values(outcome.qualityCounts ?? {}).reduce((sum, count) => sum + (count ?? 0), 0));
     const doubleCrafted = combinedEffects.double_craft_chance > 0 && rollDoubleCraft(combinedEffects, cookRng);
     let extra = 0;
     if (doubleCrafted) {
       const remainingAfter = Math.max(0, bowlCap - (bowlCount + batchOutput));
       extra = Math.min(batchOutput, remainingAfter);
       for (let i = 0; i < extra; i += 1) {
-        const quality = rollCookQuality(cookRng, p, combinedEffects, blessing, r.tier);
+        const { quality, boosted } = rollCookQualityDetailed(cookRng, p, combinedEffects, blessing, r.tier);
         outcome.qualityCounts[quality] = (outcome.qualityCounts[quality] ?? 0) + 1;
+        if (boosted) outcome.qualityBoosted = (outcome.qualityBoosted ?? 0) + 1;
       }
     }
 
@@ -13543,8 +13656,13 @@ ${lines.join("\n")}`;
       .filter(([q]) => q !== "salvage")
       .reduce((sum, [, c]) => sum + (c ?? 0), 0);
     applyGuaranteedExcellent(qualityCounts, guaranteedExcellent, successTotal);
+    const specialBowls = allocateSpecialBowls(qualityCounts, {
+      portions: specialPortions, quantity: qtyToCook,
+      baseBowls: liveSpecial?.special.score_source === SCORE_SOURCES.KITCHEN_BOWLS ? baseBowls : null
+    });
     for (const [quality, count] of Object.entries(qualityCounts)) {
-      addBowlsWithQuality(p, recipeId, r.tier, quality, count);
+      const stack = addBowlsWithQuality(p, recipeId, r.tier, quality, count);
+      markSpecialBowls(stack, liveSpecial, specialBowls[quality]);
     }
 
     if (!p.lifetime) p.lifetime = {};
@@ -13559,7 +13677,7 @@ ${lines.join("\n")}`;
     advanceTutorial(p, "cook");
     p.lifetime.recipes_cooked = (p.lifetime.recipes_cooked || 0) + 1;
 
-    applyQuestProgress(p, questsContent, userId, { type: "cook", amount: batchOutput, recipeTier: r.tier }, now);
+    applyQuestProgress(p, questsContent, userId, { type: "cook", amount: totalCooked, recipeTier: r.tier }, now);
     applyCollectionProgressOnCook(p, collectionsContent, content, { recipeId, bowlsCooked: batchOutput });
 
     const lostLine = ingredientsToUse
@@ -13577,14 +13695,37 @@ ${lines.join("\n")}`;
       ? `${getIcon("warning")} **Cook failure**: ${outcome.failed} bowl(s) failed. Lost: ${lostLine}. Cause: ${failCause}.${salvageLine}`
       : null;
 
+    const prepBonusLine = batchOutput > qtyToCook ? `${getIcon("bowl")} Prep bonus: **+${batchOutput - qtyToCook}** bowl(s).` : null;
+    const failRescueLine = outcome.failRescued > 0
+      ? `${getIcon("status_complete")} Fail rescue: **${outcome.failRescued}** bowl(s) saved from failing.`
+      : null;
+    const qualityBoostLine = outcome.qualityBoosted > 0
+      ? `${getIcon("sparkle")} Quality boost: **${outcome.qualityBoosted}** bowl(s) upgraded.`
+      : null;
+    const doubleCraftLine = doubleCrafted ? `${getIcon("sparkle")} Double craft! **+${extra}** extra bowl(s).` : null;
+    if (Array.isArray(overrides?.cookBonusOutcomesOut)) {
+      overrides.cookBonusOutcomesOut.push({
+        prepBonusBowls: Math.max(0, batchOutput - qtyToCook),
+        doubleCraftOccurred: doubleCrafted,
+        doubleCraftBowls: extra,
+        failRescuedBowls: outcome.failRescued,
+        qualityBoostedBowls: outcome.qualityBoosted
+      });
+    }
+    if (Array.isArray(overrides?.savedIngredientLinesOut)) {
+      overrides.savedIngredientLinesOut.push(...savedLines);
+    }
+
     const cookEmbed = buildMenuEmbed({
       title: counterCookFlow ? `${getIcon("cook")} Counter Cook` : `${getIcon("cook")} Cooked`,
       description: [
         `You cooked **${batchOutput}× ${r.name}**.`,
         qtyToCook < qty ? `${getIcon("basket")} Bowl storage limited this cook to **${qtyToCook}**.` : null,
-        batchOutput > qtyToCook ? `${getIcon("bowl")} Prep bonus: **+${batchOutput - qtyToCook}** bowl(s).` : null,
+        prepBonusLine,
         failInfo,
-        doubleCrafted ? `${getIcon("sparkle")} Double craft! **+${extra}** extra bowl(s).` : null,
+        doubleCraftLine,
+        failRescueLine,
+        qualityBoostLine,
         savedLines.length ? savedLines.join("\n") : null,
         `You now have **${have}** bowl(s) ready.`,
         tutorialSuffix(p)
@@ -13623,7 +13764,7 @@ ${lines.join("\n")}`;
       mainComponents: legacyEmbedsToV2TextComponentsForLegacy([cookEmbed]), notices: [],
       components: showTutorialServeRowAfterCook
         ? [noodleTutorialServeRow(userId)]
-        : [noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders })]
+        : [noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders, serveReady: hasServeReadyOrder(p) })]
     });
   }
 
@@ -13637,6 +13778,9 @@ ${lines.join("\n")}`;
     const prepChefOrdersResult = runPrepChefAutoBuy({
       p,
       s,
+      userId,
+      now,
+      questOptions,
       acceptedOrdersNow: acceptedEntries.map(([, a]) => a?.order).filter(Boolean),
       acceptedNow: 0,
       triggerOnOrdersBoard: true,
@@ -13808,7 +13952,9 @@ ${lines.join("\n")}`;
     const disableAccept = takeoutShiftActive || remaining <= 0;
     const disableCook = takeoutShiftActive;
     const disableServe = takeoutShiftActive || acceptedEntries.length === 0;
+    const serveReady = hasServeReadyOrder(p);
     const showTakeout = hasActivePerk(p, SUBSCRIPTION_PERKS.TAKEOUT_COUNTER, nowTs());
+    const courier = getCourierState({ disabled: takeoutShiftActive });
 
     if (isComponentsV2Enabled({ guildId: serverId, userId, player: p })) {
       const sceneState = putSceneState({
@@ -13880,7 +14026,7 @@ ${lines.join("\n")}`;
       const quickActions = tutorialQuickActions ?? [
         { label: "Accept", actionKey: "acc", style: highlightAccept ? 3 : 1, disabled: disableAccept, emoji: getButtonEmoji("orders") },
         { label: "Cook", actionKey: "ck", style: 2, disabled: disableCook, emoji: getButtonEmoji("cook") },
-        { label: "Serve", actionKey: "sv", style: disableServe ? 2 : 1, disabled: disableServe, emoji: getButtonEmoji("serve") },
+        { label: "Serve", actionKey: "sv", style: getServeButtonStyle({ disableServe, serveReady }), disabled: disableServe, emoji: getButtonEmoji("serve") },
         { label: "Cancel", actionKey: "cnl", style: 2, disabled: !showCancel, emoji: getButtonEmoji("cancel") },
         { label: "Back", actionKey: "nm", style: 2, disabled: false, emoji: getButtonEmoji("back") },
         { label: "Menu", actionKey: "dm", style: 2, disabled: false, emoji: getButtonEmoji("recipes") },
@@ -13889,6 +14035,9 @@ ${lines.join("\n")}`;
         { label: "Quests", actionKey: "qs", style: 2, disabled: false, emoji: getButtonEmoji("quests") },
         ...(showTakeout
           ? [{ label: "Takeout", actionKey: "tk", style: takeoutShiftActive ? 1 : 3, disabled: false, emoji: getButtonEmoji("orders") }]
+          : []),
+        ...(courier
+          ? [{ label: "Courier", actionKey: "cr", style: getCourierButtonStyle(courier), disabled: courier.disabled, emoji: getButtonEmoji("staff_noodle_courier") }]
           : [])
       ];
 
@@ -13928,9 +14077,10 @@ ${lines.join("\n")}`;
               disableAccept,
               disableCook,
               disableServe,
+              serveReady,
               showTakeout
             }),
-            noodleOrdersDailyMenuRow(userId),
+            noodleOrdersDailyMenuRow(userId, { courier }),
             noodleMainMenuRowNoOrders(userId)
           ]
     });
@@ -13947,18 +14097,9 @@ ${lines.join("\n")}`;
       });
     }
 
-    const tutorialActive = p?.tutorial?.active === true;
     const rawInput = String(opt.getString("order_id") ?? "").trim();
     if (!rawInput) {
-      const payload = buildAcceptPickerPayload({
-        userId,
-        serverId,
-        p,
-        s,
-        ownerUser: interaction.member ?? interaction.user
-      });
-
-      return payload;
+      return commitState(buildAcceptPickerScenePayload({ serverId, userId, p, s }));
     }
     const tokens = rawInput
       .split(/[\s,]+/)
@@ -13968,18 +14109,12 @@ ${lines.join("\n")}`;
     if (!tokens.length) return commitState({ content: "Pick at least one order to accept.", ephemeral: true });
 
     const cap = getOrderAcceptCap(p, nowTs());
-    // Ensure orders is a valid object (handle case where it might be an array or null)
-    if (!p.orders || typeof p.orders !== 'object' || Array.isArray(p.orders)) {
-      p.orders = { accepted: {}, seasonal_served_today: 0, epic_served_today: 0 };
-    }
-    
+    ensureAcceptedOrders(p);
     const acceptedCount = Object.keys(p.orders?.accepted ?? {}).length;
     const available = Math.max(0, cap - acceptedCount);
     if (available <= 0) {
       return commitState({ content: `You can only hold ${cap} active orders right now.`, ephemeral: true });
     }
-
-    if (!p.orders.accepted) p.orders.accepted = {};
 
     const results = [];
     const _unlockedRecipeNames = [];
@@ -14014,38 +14149,15 @@ ${lines.join("\n")}`;
         continue;
       }
 
-      const acceptedAt = nowTs();
-      const baseSpeedWindowSeconds = order.speed_window_seconds ?? 180;
-      const isLimitedTimeOrder = tutorialActive ? false : Boolean(order.is_limited_time);
-      const speedWindowSeconds = isLimitedTimeOrder
-        ? getLimitedTimeWindowSeconds(p, baseSpeedWindowSeconds)
-        : baseSpeedWindowSeconds;
-      const expiresAt = isLimitedTimeOrder
-        ? acceptedAt + (speedWindowSeconds * 1000)
-        : null;
-
-      p.orders.accepted[order.order_id] = {
-        accepted_at: acceptedAt,
-        expires_at: expiresAt,
-        order: {
-          order_index: order.order_index,
-          order_id: order.order_id,
-          recipe_id: order.recipe_id,
-          tier: order.tier,
-          npc_archetype: order.npc_archetype,
-          is_limited_time: isLimitedTimeOrder,
-          speed_window_seconds: speedWindowSeconds,
-          base_speed_window_seconds: baseSpeedWindowSeconds
-        }
-      };
+      const { expires_at: expiresAt, order: snapshot } = acceptBoardOrder(p, order);
 
       const rName = content.recipes[order.recipe_id]?.name ?? "a dish";
       const timeNote = expiresAt
         ? `${getIcon("hourglass")} expires <t:${Math.floor(expiresAt / 1000)}:R>.`
         : `${getIcon("forage")} No rush.`;
 
-      const extendedNote = isLimitedTimeOrder && speedWindowSeconds !== baseSpeedWindowSeconds
-        ? ` ${getIcon("sparkle")} Extended to ${Math.ceil(speedWindowSeconds / 60)} min.`
+      const extendedNote = snapshot.is_limited_time && snapshot.speed_window_seconds !== snapshot.base_speed_window_seconds
+        ? ` ${getIcon("sparkle")} Extended to ${Math.ceil(snapshot.speed_window_seconds / 60)} min.`
         : "";
 
       results.push(`Accepted \`${shortOrderId(order.order_id)}\` — **${rName}** (${timeNote})${extendedNote}`);
@@ -14062,6 +14174,9 @@ ${lines.join("\n")}`;
     const prepChefAcceptResult = runPrepChefAutoBuy({
       p,
       s,
+      userId,
+      now,
+      questOptions,
       acceptedOrdersNow,
       acceptedNow,
       triggerOnOrdersBoard: false,
@@ -14156,7 +14271,7 @@ ${lines.join("\n")}`;
       components: showTutorialBuyRowAfterAccept
         ? [noodleTutorialBuyRow(userId)]
         : [
-            noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders }),
+            noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders, serveReady: hasServeReadyOrder(p) }),
             noodleMainMenuRow(userId)
           ]
     });
@@ -14176,7 +14291,7 @@ ${lines.join("\n")}`;
 
     if (!tokens.length) {
       if (isComponentsV2Enabled({ guildId: serverId, userId, player: p })) {
-        return buildCancelPickerScenePayload({ userId, p });
+        return commitState(buildCancelPickerScenePayload({ userId, p }));
       }
 
       const payload = buildCancelServePickerPayload({
@@ -14188,7 +14303,7 @@ ${lines.join("\n")}`;
         page: Number(opt.getInteger("page") ?? 0) || 0
       });
 
-      return payload;
+      return commitState(payload);
     }
 
     // Ensure orders is a valid object (handle case where it might be an array or null)
@@ -14231,14 +14346,22 @@ ${lines.join("\n")}`;
       description: cancelMsg,
       user: interaction.member ?? interaction.user
     });
+    const hasAcceptedAfterCancel = Object.keys(accepted).length > 0;
     return commitState({
       content: " ",
-      mainComponents: legacyEmbedsToV2TextComponentsForLegacy([cancelEmbed]), notices: []
+      mainComponents: legacyEmbedsToV2TextComponentsForLegacy([cancelEmbed]),
+      notices: [],
+      components: [
+        noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedAfterCancel, disableServe: !hasAcceptedAfterCancel, serveReady: hasServeReadyOrder(p) }),
+        noodleMainMenuRow(userId)
+      ]
     });
   }
 
   /* ---------------- SERVE ---------------- */
-  if (sub === "serve") {
+  if (sub === "serve" || sub === "courier") {
+    // The Courier serves through the same code as the player, so rewards and progress cannot differ.
+    const isCourier = sub === "courier";
     const now2 = nowTs();
     const takeoutShiftActive = hasActivePerk(p, SUBSCRIPTION_PERKS.TAKEOUT_COUNTER, now2) && isTakeoutShiftActive(p, now2);
     if (takeoutShiftActive) {
@@ -14255,7 +14378,7 @@ ${lines.join("\n")}`;
       .map((t) => t.trim().toUpperCase())
       .filter(Boolean);
 
-    if (!tokens.length) {
+    if (!isCourier && !tokens.length) {
       const payload = buildCancelServePickerPayload({
         action: "serve",
         userId,
@@ -14265,10 +14388,11 @@ ${lines.join("\n")}`;
         page: Number(opt.getInteger("page") ?? 0) || 0
       });
 
-      return payload;
+      return commitState(payload);
     }
 
-    const acceptedMap = p.orders?.accepted ?? {};
+    ensureAcceptedOrders(p);
+    const acceptedMap = p.orders.accepted;
     // Ensure core stats and lifetime tracking exist
     p.coins = Number.isFinite(p.coins) ? p.coins : 0;
     p.rep = Number.isFinite(p.rep) ? p.rep : 0;
@@ -14285,12 +14409,16 @@ ${lines.join("\n")}`;
     if (!p.buffs) p.buffs = {};
     
     const results = [];
+    // Courier shows these instead of a line per order, each once.
+    const serveNotices = new Map();
     const discoveryMessages = [];
     const missingByRecipe = {};
     let totalCoins = 0;
     let totalRep = 0;
     let totalSxp = 0;
     let servedCount = 0;
+    const liveSpecial = getLiveSpecial(specialsSchedule, now);
+    let specialPoints = 0;
     const servedByNpc = {};
     let seasonalServedCount = 0;
     let seasonalServedCoins = 0;
@@ -14300,26 +14428,14 @@ ${lines.join("\n")}`;
     let recipeUnlocked = false;
     const _unlockedRecipeNames = [];
 
-    for (const tok of tokens) {
-      const matchEntry = Object.entries(acceptedMap).find(([fullId]) => {
-        const full = String(fullId).toUpperCase();
-        const short = shortOrderId(fullId);
-        return full === tok || short === tok;
-      });
-
-      if (!matchEntry) {
-        results.push(`${getIcon("question")} Order \`${shortOrderId(tok)}\` isn't accepted.`);
-        continue;
-      }
-
-      const [fullOrderId, accepted] = matchEntry;
+    const serveAcceptedOrder = (fullOrderId, accepted) => {
       const now3 = nowTs();
       if (p?.tutorial?.active !== true && accepted.expires_at && now3 > accepted.expires_at) {
         delete acceptedMap[fullOrderId];
         // Track fail streak for manually expired order (B4)
         updateFailStreak(p, false); // failure
         results.push(`${getIcon("hourglass")} Order \`${shortOrderId(fullOrderId)}\` expired.`);
-        continue;
+        return;
       }
 
       const order = accepted.order ?? findOrderByToken({
@@ -14353,7 +14469,7 @@ ${lines.join("\n")}`;
       if (!order) {
         delete acceptedMap[fullOrderId];
         results.push(`${getIcon("warning")} Order \`${shortOrderId(fullOrderId)}\` can't be found anymore.`);
-        continue;
+        return;
       }
 
       const pickedKey = bowlKey ?? null;
@@ -14365,12 +14481,12 @@ ${lines.join("\n")}`;
         const recipeName = content.recipes?.[order.recipe_id]?.name ?? "that recipe";
         missingByRecipe[order.recipe_id] = (missingByRecipe[order.recipe_id] ?? 0) + 1;
         results.push(`${getIcon("basket")} You don't have a bowl ready for **${recipeName}**.`);
-        continue;
+        return;
       }
       if (bowl.recipe_id !== order.recipe_id) {
         missingByRecipe[order.recipe_id] = (missingByRecipe[order.recipe_id] ?? 0) + 1;
         results.push(`${getIcon("warning")} Bowl doesn't match recipe for order \`${shortOrderId(fullOrderId)}\`.`);
-        continue;
+        return;
       }
 
       const servedAt = nowTs();
@@ -14403,6 +14519,7 @@ ${lines.join("\n")}`;
       // Consume fail-streak relief after successful serve (B4)
       consumeFailStreakRelief(p);
 
+      if (takeSpecialBowl(bowl, liveSpecial)) specialPoints += 1;
       bowl.qty -= 1;
       if (bowl.qty <= 0) delete p.inv_bowls[selectedEntry?.key ?? order.recipe_id];
 
@@ -14555,7 +14672,9 @@ ${lines.join("\n")}`;
           if (rewards.repAuraAlreadyActive) {
             serveMsg += ` ${getIcon("sparkle")} Aura buff already active (expires <t:${ts}:R>)`;
           } else {
-            serveMsg += ` ${getIcon("sparkle")} +2 REP for 15 min (expires <t:${ts}:R>)`;
+            const auraLine = `${getIcon("sparkle")} +2 REP for 15 min (expires <t:${ts}:R>)`;
+            serveMsg += ` ${auraLine}`;
+            serveNotices.set("aura", auraLine);
           }
         } else if (rewards.repAuraGranted) {
           serveMsg += ` ${getIcon("sparkle")} +2 REP for 15 min`;
@@ -14579,7 +14698,9 @@ ${lines.join("\n")}`;
           const name = badge?.name ?? "Herald's Sign";
           const expiry = badgeResult.expiresAt ? ` (expires <t:${Math.floor(badgeResult.expiresAt / 1000)}:R>)` : "";
           const verb = badgeResult.status === "refreshed" ? "refreshed" : "awarded";
-          results.push(`${icon} **${name}** badge ${verb} for 24 hours${expiry}.`);
+          const badgeLine = `${icon} **${name}** badge ${verb} for 24 hours${expiry}.`;
+          results.push(badgeLine);
+          serveNotices.set("badge", badgeLine);
         }
       }
 
@@ -14588,10 +14709,57 @@ ${lines.join("\n")}`;
         recipeId: order.recipe_id,
         quality: bowlQuality
       });
+    };
+
+    let courierSlotsFull = false;
+    const prepChefMessages = [];
+    if (isCourier) {
+      const limit = getCourierOrderLimit(p);
+      const hasBowl = (order) => Boolean(order?.recipe_id) && getTotalBowlsForRecipe(p, order.recipe_id) > 0;
+      // Taken before anything is served: a recipe unlocked on the way must not change the board.
+      const listed = limit > 0 ? listBoardOrders() : [];
+      // Older accepted orders can lack their board position or all details. Those are still listed on the
+      // board: the details come from there, and they are left out of the board work by ID.
+      const listedById = new Map(listed.map((order) => [order.order_id, order]));
+      const boardOrders = sortBoardForCourier(listed.filter((order) => !Object.hasOwn(acceptedMap, order.order_id)));
+      for (const [fullOrderId, accepted] of sortAcceptedForCourier(acceptedMap)) {
+        if (servedCount >= limit) break;
+        const order = accepted?.order ?? listedById.get(fullOrderId);
+        if (hasBowl(order)) serveAcceptedOrder(fullOrderId, { ...accepted, order });
+      }
+      for (const order of boardOrders) {
+        if (servedCount >= limit) break;
+        if (!hasBowl(order)) continue;
+        // Each serve frees the slot it used, so full slots stay full for the rest of the board.
+        if (Object.keys(acceptedMap).length >= getOrderAcceptCap(p, nowTs())) {
+          courierSlotsFull = true;
+          break;
+        }
+        const accepted = acceptBoardOrder(p, order);
+        prepChefMessages.push(...runPrepChefAutoBuy({
+          p, s, userId, now, questOptions, acceptedOrdersNow: [order], acceptedNow: 1, includeFailureMessages: false
+        }).messages);
+        advanceTutorial(p, "accept");
+        serveAcceptedOrder(order.order_id, accepted);
+      }
+    } else {
+      for (const tok of tokens) {
+        const matchEntry = Object.entries(acceptedMap).find(([fullId]) => {
+          const full = String(fullId).toUpperCase();
+          const short = shortOrderId(fullId);
+          return full === tok || short === tok;
+        });
+        if (matchEntry) serveAcceptedOrder(...matchEntry);
+        else results.push(`${getIcon("question")} Order \`${shortOrderId(tok)}\` isn't accepted.`);
+      }
     }
 
-    const { availableCount: availableAfterServe } = getOrdersMeta(p);
-    if (servedCount > 0 && availableAfterServe === 0) {
+    specialPoints += getActionPoints(liveSpecial, SCORE_SOURCES.BOWLS_SERVED, servedCount)
+      + getActionPoints(liveSpecial, SCORE_SOURCES.ORDERS_SERVED, servedCount);
+    awardSpecial(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
+    recordServeActivity(db, { guildId: serverId, userId, bowls: servedCount, now });
+
+    if (servedCount > 0 && isOrderBoardExhausted(p)) {
       p.orders_depleted_day = dayKeyUTC();
     }
 
@@ -14602,6 +14770,10 @@ ${lines.join("\n")}`;
     });
     const missingBlock = missingLines.length ? `${getIcon("basket")} Missing bowls\n${missingLines.join("\n")}` : "";
 
+    if (!servedCount && isCourier) {
+      return commitState({ content: courierSlotsFull ? COURIER_COPY.slotsFull : COURIER_COPY.noMatch, ephemeral: true });
+    }
+
     if (!servedCount) {
       const failLines = [results.join("\n") || "Nothing served."];
       if (missingBlock) failLines.push("", missingBlock);
@@ -14611,11 +14783,13 @@ ${lines.join("\n")}`;
         description: failLines.join("\n"),
         user: interaction.member ?? interaction.user
       });
-      const failPayload = { content: " ", mainComponents: legacyEmbedsToV2TextComponentsForLegacy([failEmbed]), notices: [] };
-      if (isComponentsV2Enabled({ guildId: serverId, userId, player: p })) {
-        return commitState(convertLegacyEmbedPayloadToComponentsV2(failPayload));
-      }
-      return commitState(failPayload);
+      return commitState(buildServeFailurePayload({
+        userId,
+        embed: failEmbed,
+        hasAcceptedOrders: Object.keys(acceptedMap).length > 0,
+        serveReady: hasServeReadyOrder(p),
+        useV2: isComponentsV2Enabled({ guildId: serverId, userId, player: p })
+      }));
     }
 
     if (servedCount > 0) {
@@ -14669,7 +14843,9 @@ ${lines.join("\n")}`;
           ? _unlockedRecipeNames[0]
           : `${_unlockedRecipeNames.slice(0, -1).join(", ")} & ${_unlockedRecipeNames.at(-1)}`
         : "your new recipe";
-      results.push(`${getIcon("regulars")} Regulars are already asking for **${friendlyNames}**.`);
+      const regularsLine = `${getIcon("regulars")} Regulars are already asking for **${friendlyNames}**.`;
+      results.push(regularsLine);
+      serveNotices.set("regulars", regularsLine);
     }
 
     const duplicateSummary = duplicateDiscoveryCoins > 0
@@ -14685,18 +14861,21 @@ ${lines.join("\n")}`;
     const components = tut.finished
       ? [noodleMainMenuRow(userId)]
       : [
-          noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders }),
+          noodleOrdersActionRow(userId, { highlightAccept: !hasAcceptedOrders, disableServe: !hasAcceptedOrders, serveReady: hasServeReadyOrder(p), courier: isCourier ? getCourierState() : null }),
           noodleMainMenuRow(userId)
         ];
     const embeds = [];
 
-    const serveLines = [results.join("\n")];
+    const serveLines = isCourier
+      ? [COURIER_COPY.served(servedCount), ...serveNotices.values(),
+        ...summarizePrepChefMessages(prepChefMessages, { includeFailureMessages: false })]
+      : [results.join("\n")];
     if (missingBlock) serveLines.push("", missingBlock);
-  serveLines.push("", `${summary}${levelLine}${discoveryLine}${suffix}`);
+    serveLines.push("", `${summary}${levelLine}${discoveryLine}${suffix}`);
 
     const serveEmbed = buildMenuEmbed({
       title: `${getIcon("serve")} Orders Served`,
-      description: serveLines.join("\n"),
+      description: serveLines.join("\n").trimEnd(),
       user: interaction.member ?? interaction.user
     });
 
@@ -14718,12 +14897,69 @@ ${lines.join("\n")}`;
   }
 
   return commitState({ content: "That subcommand exists but isn’t implemented yet.", ephemeral: true });
+  };
+  if (transactionalProducer && !interaction.id) throw new Error("Quest producer interaction ID is required.");
+  const transaction = db.transaction(() => {
+    const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+      .get(`lock:user:${userId}`, actionOwner, nowTs());
+    if (!held) throw new Error("Profile lock expired before persistence.");
+    if (transactionalProducer) {
+      const prior = db.prepare(`SELECT result_json FROM quest_producer_actions
+        WHERE server_id=? AND user_id=? AND interaction_id=? AND action=? AND step=?`)
+        .get(serverId, userId, producerInteractionId, producerAction, producerStep);
+      if (prior) {
+        const result = JSON.parse(prior.result_json);
+        if (!cookRunId) return result;
+        if (result?.kind !== "cook_minigame_step_v1" || !Array.isArray(result.effects)
+          || result.effects.length !== cookEffectArrays.length || !result.effects.every(Array.isArray)) {
+          throw new Error("Stored cook step result is invalid.");
+        }
+        for (let index = 0; index < cookEffectArrays.length; index += 1) {
+          if (Array.isArray(cookEffectArrays[index])) cookEffectArrays[index].push(...result.effects[index]);
+        }
+        return result.payload;
+      }
+    }
+    return runAction();
+  });
+  try {
+    return transaction.immediate();
+  } catch (error) {
+    for (let index = 0; index < cookEffectArrays.length; index += 1) {
+      if (Array.isArray(cookEffectArrays[index])) cookEffectArrays[index].length = cookEffectLengths[index];
+    }
+    throw error;
+  } finally {
+    invalidatePlayerCache(serverId, userId);
+  }
 });
-return commit(lockedPayload);
+if (lockedPayload === tutorialForageRedirect) {
+  return runNoodle(interaction, { sub: "forage", navSource: "forage_random" });
+}
+const respond = async () => {
+  if (sub !== "courier") return commit(lockedPayload);
+  // The delivery is saved by now. If its result cannot be shown, the player must know to look first.
+  try {
+    return await commit(lockedPayload);
+  } catch (error) {
+    console.error("Failed to show a Courier result:", error?.message ?? error);
+    return sendPrivateInteractionPayload(interaction, { content: COURIER_COPY.unconfirmed });
+  }
+};
+if (!rescueDeferredNotice) return respond();
+// Follow the main reply with the private notice; a failed notice never fails the action.
+return respond().then(async (response) => {
+  try {
+    await sendPrivateInteractionPayload(interaction, { content: RESCUE_DEFERRED_COPY });
+  } catch (error) {
+    console.error("Failed to send deferred rescue notice:", error?.message ?? error);
+  }
+  return response;
+});
 
 } catch (e) {
-console.error("NOODLE CMD ERROR:", e?.stack ?? e);
-return commit({ content: cozyError(e), ephemeral: true });
+if (e?.code !== "ERR_LOCK_BUSY") console.error("NOODLE CMD ERROR:", e?.stack ?? e);
+return commit({ content: cozyError(e), ephemeral: true }, { skipProfilePreparation: e?.code === "ERR_LOCK_BUSY" });
 }
 }
 
@@ -15030,6 +15266,7 @@ if (v2Parsed.isV2) {
       if (action === "tk") return runNoodle(interaction, { sub: "takeout" });
       if (action === "dm") return runNoodle(interaction, { sub: "daily_menu" });
       if (action === "rf") return runNoodle(interaction, { sub: "orders" });
+      if (action === "cr") return runNoodle(interaction, { sub: "courier" });
       if (action === "nm") return runNoodle(interaction, { sub: "profile" });
     }
 
@@ -15116,7 +15353,9 @@ if (v2Parsed.isV2) {
     if (action === "pn") return runNoodle(interaction, { sub: "pantry" });
     if (action === "qs") return runNoodle(interaction, { sub: "quests" });
     if (action === "tk") return runNoodle(interaction, { sub: "takeout" });
+    if (action === "dm") return runNoodle(interaction, { sub: "daily_menu" });
     if (action === "rf") return runNoodle(interaction, { sub: "orders" });
+    if (action === "cr") return runNoodle(interaction, { sub: "courier" });
     if (action === "nm") return runNoodle(interaction, { sub: "profile" });
     if (action === "cnl") {
       startV2LoopTracker({ serverId, userId, loop: "orders" });
@@ -15150,6 +15389,19 @@ if (v2Parsed.isV2) {
 
     if (action === "bk" || action === "cnl") {
       return runNoodle(interaction, { sub: "orders" });
+    }
+
+    if (action === "all") {
+      // The builder drops orders that are gone and stops at the free accept slots.
+      const payload = buildAcceptPickerScenePayload({
+        serverId,
+        userId,
+        p: ensurePlayer(serverId, userId),
+        s: ensureServer(serverId),
+        selectedShortIds: [...(state.selectedShortIds ?? []), ...(state.entries ?? []).map((entry) => entry.shortId)],
+        page: Number(state.page) || 0
+      });
+      return componentCommit(interaction, payload);
     }
 
     if (action === "sel") {
@@ -15688,11 +15940,12 @@ if (v2Parsed.isV2) {
     const action = String(v2Parsed.actionKey || "").trim();
     const recipeId = String(state.recipeId || "").trim();
     const quantity = Math.max(1, Math.min(99, Math.floor(Number(state.quantity) || 1)));
-    const totalTurns = Math.max(1, Math.min(20, Math.floor(Number(state.totalTurns) || 8)));
+    const totalTurns = Math.max(1, Math.min(MAX_COOK_MINIGAME_TURNS, Math.floor(Number(state.totalTurns) || 8)));
     const turnIndex = Math.max(0, Math.min(totalTurns - 1, Math.floor(Number(state.turnIndex) || 0)));
     const score = Math.max(0, Math.min(totalTurns, Math.floor(Number(state.score) || 0)));
     const misses = Math.max(0, Math.floor(Number(state.misses) || 0));
     const runToken = String(state.runToken || "").trim();
+    const runId = String(state.runId || "").trim();
     const turnMs = Math.max(250, Math.floor(Number(state.turnMs) || 10000));
     const graceMs = Math.max(0, Math.floor(Number(state.graceMs) || 0));
     const turnStartedAt = Math.max(0, Math.floor(Number(state.turnStartedAt) || Date.now()));
@@ -15719,6 +15972,9 @@ if (v2Parsed.isV2) {
         content: "This cook run is missing recipe context. Reopen `/noodle orders`.",
         ephemeral: true
       });
+    }
+    if (!runId) {
+      return componentCommit(interaction, { content: "That menu expired, tap again.", ephemeral: true });
     }
 
     if (action === "bk") {
@@ -15760,6 +16016,7 @@ if (v2Parsed.isV2) {
           misses: nextMisses,
           targetActions,
           runToken,
+          runId,
           turnMs,
           graceMs,
           turnStartedAt: Date.now(),
@@ -15774,24 +16031,49 @@ if (v2Parsed.isV2) {
         return componentCommit(interaction, payload);
       }
 
-      const performance = deriveCookMinigamePerformance({
+      const currentPerformance = deriveCookMinigamePerformance({
         score: nextScore,
         totalTurns,
         quantity
       });
+      const runOwner = `cook-run:${interaction.id}:${randomUUID()}`;
+      const performance = await withLock(db, `lock:user:${userId}`, runOwner, 8000, () => {
+        return db.transaction(() => {
+          const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+            .get(`lock:user:${userId}`, runOwner, nowTs());
+          if (!held) throw new Error("Cook run lock expired before persistence.");
+          const runKey = `cook-run:${runId}`;
+          const existing = db.prepare(`SELECT result_json FROM quest_producer_actions
+            WHERE server_id=? AND user_id=? AND interaction_id=? AND action='cook_minigame' AND step=''`)
+            .get(serverId, userId, runKey);
+          if (existing) return JSON.parse(existing.result_json);
+          db.prepare(`INSERT INTO quest_producer_actions
+            (server_id,user_id,interaction_id,action,step,result_json,created_at)
+            VALUES (?,?,?,'cook_minigame','',?,?)`)
+            .run(serverId, userId, runKey, JSON.stringify(currentPerformance), nowTs());
+          return currentPerformance;
+        }).immediate();
+      });
 
-        const beforePlayer = ensurePlayer(serverId, userId);
-        const beforeTotalBowlCount = getBowlCount(beforePlayer);
-
+        const cookBonusOutcomes = [];
+        const savedIngredientLines = [];
+        const producedByStep = [];
+        // A rejected step converted to a V2 container only carries the ephemeral flag.
+        const isRejectedCookStep = (result) => result?.ephemeral === true
+          || (Number(result?.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0;
         if (cookAllMode) {
           const successByRecipe = allocateSuccessBowlsAcrossPlan(cookAllPlan, performance.successBowls);
           for (const row of cookAllPlan) {
             const rowQty = Math.max(1, Math.floor(Number(row.quantity) || 1));
             const rowSuccess = Math.max(0, Math.min(rowQty, Math.floor(Number(successByRecipe[row.recipeId]) || 0)));
-            await runNoodle(interaction, {
+            const result = await runNoodle(interaction, {
               sub: "cook",
               overrides: {
                 silentResponse: true,
+                cookRunId: runId,
+                cookBonusOutcomesOut: cookBonusOutcomes,
+                savedIngredientLinesOut: savedIngredientLines,
+                cookProducedOut: producedByStep,
                 strings: {
                   recipe: row.recipeId,
                   v2_quality_bias: performance.qualityBias
@@ -15809,12 +16091,17 @@ if (v2Parsed.isV2) {
                 messageId: interaction.message?.id ?? null
               }
             });
+            if (isRejectedCookStep(result)) return componentCommit(interaction, result);
           }
         } else {
-          await runNoodle(interaction, {
+          const result = await runNoodle(interaction, {
             sub: "cook",
             overrides: {
               silentResponse: true,
+              cookRunId: runId,
+              cookBonusOutcomesOut: cookBonusOutcomes,
+              savedIngredientLinesOut: savedIngredientLines,
+              cookProducedOut: producedByStep,
               strings: {
                 recipe: recipeId,
                 v2_quality_bias: performance.qualityBias
@@ -15832,10 +16119,11 @@ if (v2Parsed.isV2) {
               messageId: interaction.message?.id ?? null
             }
           });
+          if (isRejectedCookStep(result)) return componentCommit(interaction, result);
         }
 
         const afterPlayer = ensurePlayer(serverId, userId);
-        const produced = Math.max(0, getBowlCount(afterPlayer) - beforeTotalBowlCount);
+        const produced = producedByStep.reduce((sum, count) => sum + count, 0);
 
       const resultState = putSceneState({
         sceneKey: "cook.result",
@@ -15865,7 +16153,9 @@ if (v2Parsed.isV2) {
         `Kitchen Line score: **${performance.score}/${performance.totalTurns}** (${performance.accuracyLabel}).`,
         produced > 0
           ? `${getIcon("status_complete")} Cooked **${produced}** bowl(s).`
-          : `${getIcon("warning")} Cooked **0** bowl(s). Check ingredients/capacity and try again.`
+          : `${getIcon("warning")} Cooked **0** bowl(s). Check ingredients/capacity and try again.`,
+        ...buildCookBonusSummaryLines(cookBonusOutcomes),
+        ...savedIngredientLines
       ];
       const tutorialStepAfterCook = tutorialMode ? getCurrentTutorialStep(afterPlayer) : null;
       if (tutorialMode && tutorialStepAfterCook) {
@@ -15898,7 +16188,7 @@ if (v2Parsed.isV2) {
         summaryLines,
         tutorialNextOnly: tutorialMode,
           tutorialNextLabel: "Serve",
-          preferServe: canServeAllOrders(afterPlayer)
+          preferServe: hasServeReadyOrder(afterPlayer)
       }));
     }
   }
@@ -16145,22 +16435,28 @@ if (kind === "dm" && action === "reminders_toggle") {
     return componentCommit(interaction, { content: "That button isn’t for you.", ephemeral: true });
   }
 
-  const p = ensurePlayer(_targetServerId, userId);
-  if (!p.notifications) {
-    p.notifications = {
-      pending_pantry_messages: [],
-      dm_reminders_opt_out: false,
-      last_daily_reminder_day: null,
-      last_noodle_channel_id: null,
-      last_noodle_guild_id: null
-    };
+  if (!db) {
+    return componentCommit(interaction, { content: "Database unavailable in this environment.", ephemeral: true });
   }
-  const nextOptOut = !(p.notifications.dm_reminders_opt_out === true);
-  p.notifications.dm_reminders_opt_out = nextOptOut;
-
-  if (db) {
-    upsertPlayer(db, _targetServerId, userId, p, null, p.schema_version);
+  let updated;
+  try {
+    updated = await mutatePlayerWithLock(db, { serverId: _targetServerId, userId, createIfMissing: true }, (player) => {
+      player.notifications ??= {
+        pending_pantry_messages: [],
+        dm_reminders_opt_out: false,
+        last_daily_reminder_day: null,
+        last_noodle_channel_id: null,
+        last_noodle_guild_id: null
+      };
+      const nextOptOut = !(player.notifications.dm_reminders_opt_out === true);
+      player.notifications.dm_reminders_opt_out = nextOptOut;
+      return { result: { player, nextOptOut } };
+    });
+  } catch (error) {
+    if (error?.code !== "ERR_LOCK_BUSY") console.error("Reminder toggle failed:", error);
+    return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
   }
+  const { player: p, nextOptOut } = updated;
 
   const guildName = interaction.client?.guilds?.cache?.get(_targetServerId)?.name ?? "this server";
   const channelId = p.notifications.last_noodle_channel_id ?? null;
@@ -16203,15 +16499,22 @@ if (kind === "dm" && action === "reminders_toggle") {
   });
 }
 
-const componentPlayer = ensurePlayer(serverId, userId);
-const componentTouched = trackLastKitchen(componentPlayer, serverId, interaction.channelId);
-if (componentTouched && db) {
-  upsertPlayer(db, serverId, userId, componentPlayer, null, componentPlayer.schema_version);
+// lock UI to owner when ownerId is present
+if (ownerId && ownerId !== userId && (kind === "nav" || kind === "action" || kind === "pick" || kind === "multibuy" || kind === "profile" || kind === "decor" || kind === "settings")) {
+return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
 }
 
-// lock UI to owner when ownerId is present
-if (ownerId && ownerId !== userId && (kind === "nav" || kind === "action" || kind === "pick" || kind === "multibuy" || kind === "profile" || kind === "decor")) {
-return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
+if (db) {
+  try {
+    await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
+      normalizePlayer(player);
+      const touched = trackLastKitchen(player, serverId, interaction.channelId);
+      return { result: null, save: touched || isNew };
+    });
+  } catch (error) {
+    if (error?.code !== "ERR_LOCK_BUSY") console.error("Component profile preparation failed:", error);
+    return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
+  }
 }
 
 if (interaction.isSelectMenu?.() && kind === "garden" && action === "plant_select") {
@@ -16248,6 +16551,30 @@ if (interaction.isSelectMenu?.() && kind === "garden" && action === "harvest_sel
   });
 }
 
+
+/* ---------------- PLAYER SETTINGS ---------------- */
+if (kind === "settings" && action === "set") {
+  const [settingKey, enabledArg, partyId] = parts.slice(4);
+  const enabled = enabledArg === "1";
+  let saved = false;
+  if (settingKey === "party_orders") {
+    saved = Boolean(db) && setPartyMembersCanStartOrders(db, partyId ?? "", userId, enabled);
+  } else if (db) {
+    try {
+      saved = await mutatePlayerWithLock(db, { serverId, userId }, (player) => {
+        const changed = setPlayerSetting(player, settingKey, enabled);
+        return { result: changed, save: changed };
+      });
+    } catch (error) {
+      if (error?.code !== "ERR_LOCK_BUSY") console.error("Player setting could not be saved:", error);
+      return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
+    }
+  }
+  if (!saved) {
+    return componentCommit(interaction, { content: "That setting isn’t available anymore. Open Player Settings again.", ephemeral: true });
+  }
+  return runNoodle(interaction, { sub: "settings", overrides: { messageId: interaction.message?.id } });
+}
 
 /* ---------------- PROFILE SPECIALIZATION BUTTONS ---------------- */
 if (kind === "profile" && (action === "edit_shop_name" || action === "edit_tagline")) {
@@ -16307,7 +16634,7 @@ if (kind === "profile" && action === "specialize_select") {
     label: spec.name?.slice(0, 100) ?? spec.spec_id,
     description: (spec.description ?? "").slice(0, 100) || "No description yet.",
     value: spec.spec_id
-  }));
+  })).sort((a, b) => compareNames(a.label, b.label));
 
   if (isComponentsV2Enabled({ guildId: serverId, userId, player: p })) {
     return componentCommit(interaction, {
@@ -16402,30 +16729,37 @@ if (kind === "profile" && action === "specialize_cancel") {
 
 if (kind === "profile" && action === "specialize_confirm") {
   const specId = parts[4] ?? "";
-  const p = ensurePlayer(serverId, userId);
-  markSpecializationShopLevelSeen(p, specializationsContent);
   const now = nowTs();
-  const specializationsAvailable = getSpecializationAlert(p);
   const spec = getSpecializationById(specializationsContent, specId);
   if (!spec) {
     return componentCommit(interaction, { content: "Specialization not found.", ephemeral: true });
   }
 
-  const check = canSelectSpecialization(p, specializationsContent, specId, now);
-  if (!check.ok) {
-    return componentCommit(interaction, { content: check.reason, ephemeral: true });
+  const select = (player) => {
+    normalizePlayer(player);
+    markSpecializationShopLevelSeen(player, specializationsContent);
+    const specializationsAvailable = getSpecializationAlert(player);
+    const check = canSelectSpecialization(player, specializationsContent, specId, now);
+    if (!check.ok) return { result: { reason: check.reason }, save: false };
+    const result = selectSpecialization(player, specializationsContent, specId, now);
+    if (!result.ok) return { result: { reason: result.reason }, save: false };
+    applyDecorSetForSpecialization(player, specId);
+    return { result: { player, specializationsAvailable, specialization: result.specialization } };
+  };
+  let selected;
+  try {
+    selected = db
+      ? await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, select)
+      : select(newPlayerProfile(userId)).result;
+  } catch (error) {
+    if (error?.code !== "ERR_LOCK_BUSY") console.error("Specialization change failed:", error);
+    return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
   }
-
-  const result = selectSpecialization(p, specializationsContent, specId, now);
-  if (!result.ok) {
-    return componentCommit(interaction, { content: result.reason, ephemeral: true });
+  if (selected.reason) {
+    return componentCommit(interaction, { content: selected.reason, ephemeral: true });
   }
-
-  applyDecorSetForSpecialization(p, specId);
-
-  if (db) {
-    upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-  }
+  const { player: p, specializationsAvailable } = selected;
+  const result = { specialization: selected.specialization };
 
   if (isComponentsV2Enabled({ guildId: serverId, userId, player: p })) {
     return componentCommit(interaction, {
@@ -16555,16 +16889,7 @@ if (kind === "action" && action === "compost" && interaction.isButton?.()) {
       .addOptions(options)
   );
 
-  const actionRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`noodle:garden:compost_add:${userId}:5`)
-      .setLabel("Add 5")
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`noodle:garden:compost_add:${userId}:10`)
-      .setLabel("Add 10")
-      .setStyle(ButtonStyle.Primary)
-  );
+  const actionRow = buildCompostQuantityRow(userId);
 
   const backRow = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -16578,8 +16903,8 @@ if (kind === "action" && action === "compost" && interaction.isButton?.()) {
     active: "compost",
     includeGardenButton: false,
     includeKitchenButton: true,
-    kitchenUnlocked: getKitchenUnlockState(p).unlocked,
-    kitchenJustUnlocked: getKitchenUnlockState(p).justUnlocked,
+    kitchenUnlocked: getKitchenAccess(p).unlocked,
+    kitchenJustUnlocked: getKitchenAccess(p).justUnlocked,
     showGardenActions: true,
     canCompost: _gardenState.canCraft,
     canHarvest: _gardenState.hasHarvestable
@@ -16655,16 +16980,7 @@ if (interaction.isSelectMenu?.() && kind === "garden" && action === "compost_sel
       .addOptions(options)
   );
 
-  const actionRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`noodle:garden:compost_add:${userId}:5`)
-      .setLabel("Add 5")
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`noodle:garden:compost_add:${userId}:10`)
-      .setLabel("Add 10")
-      .setStyle(ButtonStyle.Primary)
-  );
+  const actionRow = buildCompostQuantityRow(userId);
 
   const selectionList = selections
     .map((raw) => {
@@ -16704,8 +17020,8 @@ if (interaction.isSelectMenu?.() && kind === "garden" && action === "compost_sel
     active: "compost",
     includeGardenButton: false,
     includeKitchenButton: true,
-    kitchenUnlocked: getKitchenUnlockState(p).unlocked,
-    kitchenJustUnlocked: getKitchenUnlockState(p).justUnlocked,
+    kitchenUnlocked: getKitchenAccess(p).unlocked,
+    kitchenJustUnlocked: getKitchenAccess(p).justUnlocked,
     showGardenActions: true,
     canCompost: _gardenState.canCraft,
     canHarvest: _gardenState.hasHarvestable
@@ -16751,52 +17067,73 @@ if (interaction.isButton?.() && kind === "garden" && action === "compost_add") {
     return componentCommit(interaction, { content: `${getIcon("help")} Select items to compost first.`, ephemeral: true });
   }
 
-  const p = ensurePlayer(serverId, userId);
-  const garden = ensureGardenState(p);
-  if (!p.inv_ingredients) p.inv_ingredients = {};
-  const combinedEffects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
-  const _gardenState = getGardenActionState(p, combinedEffects);
-
+  let p;
+  let garden;
+  let _gardenState;
   let spoiledUsed = {};
   let freshUsed = {};
   let totalUnitsUsed = 0;
+  let bagsMade = 0;
 
-  for (const { source, itemId } of parsedSelections) {
-    if (source === "spoiled") {
-      const spoiledEntries = Object.entries(garden.spoiled || {}).filter(([, qty]) => qty > 0);
-      const availableUnits = spoiledEntries.reduce((sum, [, qty]) => sum + qty, 0);
-      const unitsToUse = Math.min(amountRequested, availableUnits);
-      if (unitsToUse <= 0) continue;
+  try {
+    await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player) => {
+      p = normalizePlayer(player);
+      garden = ensureGardenState(p);
+      if (!p.inv_ingredients) p.inv_ingredients = {};
+      const combinedEffects = calculateCombinedEffects(p, upgradesContent, staffContent, calculateStaffEffects);
+      _gardenState = getGardenActionState(p, combinedEffects);
 
-      let remainingUse = unitsToUse;
-      for (const [sid, qty] of spoiledEntries) {
-        if (remainingUse <= 0) break;
-        const take = Math.min(qty, remainingUse);
-        garden.spoiled[sid] = Math.max(0, qty - take);
-        if (garden.spoiled[sid] <= 0) delete garden.spoiled[sid];
-        remainingUse -= take;
+      for (const { source, itemId } of parsedSelections) {
+        if (source === "spoiled") {
+          const spoiledEntries = Object.entries(garden.spoiled || {}).filter(([, qty]) => qty > 0);
+          const availableUnits = spoiledEntries.reduce((sum, [, qty]) => sum + qty, 0);
+          const unitsToUse = Math.min(amountRequested, availableUnits);
+          if (unitsToUse <= 0) continue;
+
+          let remainingUse = unitsToUse;
+          for (const [sid, qty] of spoiledEntries) {
+            if (remainingUse <= 0) break;
+            const take = Math.min(qty, remainingUse);
+            garden.spoiled[sid] = Math.max(0, qty - take);
+            if (garden.spoiled[sid] <= 0) delete garden.spoiled[sid];
+            remainingUse -= take;
+          }
+
+          spoiledUsed[SPOILED_STASH_KEY] = (spoiledUsed[SPOILED_STASH_KEY] || 0) + unitsToUse;
+          totalUnitsUsed += unitsToUse;
+          continue;
+        }
+
+        const pool = p.inv_ingredients;
+        const availableUnits = Math.max(0, pool?.[itemId] || 0);
+        if (availableUnits <= 0) continue;
+
+        const unitsToUse = Math.min(amountRequested, availableUnits);
+        if (unitsToUse <= 0) continue;
+
+        pool[itemId] = Math.max(0, availableUnits - unitsToUse);
+        if (pool[itemId] <= 0) delete pool[itemId];
+
+        freshUsed[itemId] = (freshUsed[itemId] || 0) + unitsToUse;
+        totalUnitsUsed += unitsToUse;
       }
 
-      spoiledUsed[SPOILED_STASH_KEY] = (spoiledUsed[SPOILED_STASH_KEY] || 0) + unitsToUse;
-      totalUnitsUsed += unitsToUse;
-      continue;
-    }
+      bagsMade = Math.floor(totalUnitsUsed / COMPOST_PER_BAG);
+      // Nothing was crafted: discard the tentative deductions instead of persisting them.
+      if (bagsMade <= 0) return { result: null, save: false };
 
-    const pool = p.inv_ingredients;
-    const availableUnits = Math.max(0, pool?.[itemId] || 0);
-    if (availableUnits <= 0) continue;
-
-    const unitsToUse = Math.min(amountRequested, availableUnits);
-    if (unitsToUse <= 0) continue;
-
-    pool[itemId] = Math.max(0, availableUnits - unitsToUse);
-    if (pool[itemId] <= 0) delete pool[itemId];
-
-    freshUsed[itemId] = (freshUsed[itemId] || 0) + unitsToUse;
-    totalUnitsUsed += unitsToUse;
+      garden.compost_bags = (garden.compost_bags || 0) + bagsMade;
+      catchUpTakeout(p, {
+        userId, serverId, server: getServer(db, serverId, { fresh: true }) ?? newServerState(serverId)
+      });
+      applyQuestProgress(p, questsContent, userId, { type: "garden_compost", amount: bagsMade }, nowTs());
+      return { result: null };
+    });
+  } catch (error) {
+    if (error?.code !== "ERR_LOCK_BUSY") console.error("Compost crafting failed:", error);
+    return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
   }
 
-  const bagsMade = Math.floor(totalUnitsUsed / COMPOST_PER_BAG);
   if (bagsMade <= 0) {
     compostSelectionCache.delete(messageId);
     return componentCommit(interaction, { content: `${getIcon("warning")} Not enough of the selected items to craft any compost bags.`, ephemeral: true });
@@ -16807,16 +17144,8 @@ if (interaction.isButton?.() && kind === "garden" && action === "compost_add") {
     ? `${getIcon("help")} Not enough of the selected items for the full amount.`
     : null;
 
-  garden.compost_bags = (garden.compost_bags || 0) + bagsMade;
-  if (bagsMade > 0) {
-    applyQuestProgress(p, questsContent, userId, { type: "garden_compost", amount: bagsMade }, nowTs());
-  }
   cached.ts = Date.now();
   compostSelectionCache.set(messageId, cached);
-
-  if (db) {
-    upsertPlayer(db, serverId, userId, p, null, p.schema_version);
-  }
 
   const formatUsage = (label, usedMap) => {
     const entries = Object.entries(usedMap || {}).filter(([, qty]) => qty > 0);
@@ -16848,16 +17177,7 @@ if (interaction.isButton?.() && kind === "garden" && action === "compost_add") {
       )
     : null;
 
-  const actionRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`noodle:garden:compost_add:${userId}:5`)
-      .setLabel("Add 5")
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`noodle:garden:compost_add:${userId}:10`)
-      .setLabel("Add 10")
-      .setStyle(ButtonStyle.Primary)
-  );
+  const actionRow = buildCompostQuantityRow(userId);
 
   const compostDescription = summary;
 
@@ -16880,8 +17200,8 @@ if (interaction.isButton?.() && kind === "garden" && action === "compost_add") {
     active: "compost",
     includeGardenButton: false,
     includeKitchenButton: true,
-    kitchenUnlocked: getKitchenUnlockState(p).unlocked,
-    kitchenJustUnlocked: getKitchenUnlockState(p).justUnlocked,
+    kitchenUnlocked: getKitchenAccess(p).unlocked,
+    kitchenJustUnlocked: getKitchenAccess(p).justUnlocked,
     showGardenActions: true,
     canCompost: _gardenState.canCraft,
     canHarvest: _gardenState.hasHarvestable
@@ -16967,6 +17287,72 @@ try {
 
 /* ---------------- LEGACY ACTION BUTTONS ---------------- */
 if (kind === "action") {
+  if (action === "update_gift_claim") {
+    if (ownerId !== userId) {
+      return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
+    }
+    const updateId = String(parts[4] ?? "").trim();
+    let claim = null;
+    try {
+      if (db && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(updateId)) {
+        claim = await claimUpdateGift(db, {
+          updateId,
+          serverId,
+          userId,
+          bundle: content,
+          checkItemCapacity: (player, items) => checkUpdateGiftItemCapacity(player, items, {
+            bundle: content,
+            upgradesContent,
+            staffContent
+          })
+        });
+      }
+    } catch (error) {
+      if (error?.code === "ERR_LOCK_BUSY") {
+        return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
+      }
+      console.error("[update-gift] Claim failed:", error?.stack ?? error);
+    }
+    const claimCopy = {
+      claimed: "Your update gift has been claimed!",
+      already_claimed: "This update gift has already been claimed.",
+      unavailable: "This update gift is not available."
+    };
+    return componentCommit(interaction, {
+      content: claimCopy[claim?.status] ?? "We couldn't claim this update gift right now. Please try again later.",
+      ephemeral: true
+    });
+  }
+  if (action === "special_claim") {
+    if (ownerId !== userId) {
+      return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
+    }
+    let outcome = null;
+    try {
+      if (db) {
+        outcome = await claimSpecialRewards(db, {
+          serverId,
+          userId,
+          bundle: content,
+          badges: badgesContent,
+          getEffects: (player) => calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects),
+          prepare: normalizePlayer,
+          onGranted: (player, granted) => enqueuePersistentV2NoticeCards(player, buildSpecialClaimCards(granted, content))
+        });
+      }
+    } catch (error) {
+      if (error?.code !== "ERR_LOCK_BUSY") console.error("[specials] Claim failed:", error?.stack ?? error);
+    }
+    // Refresh the event page first, so its claim button disappears once nothing is left to claim.
+    if (outcome) {
+      try {
+        await runNoodle(interaction, { sub: "event" });
+      } catch (error) {
+        console.error("[specials] Event page refresh failed:", error?.stack ?? error);
+      }
+    }
+    return componentCommit(interaction, { content: buildSpecialClaimMessage(outcome, content), ephemeral: true });
+  }
   if (action === "achievement_claim") {
     if (ownerId !== userId) {
       return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
@@ -16977,12 +17363,7 @@ if (kind === "action") {
     }
     let claim;
     try {
-      claim = await withLock(db, `lock:user:${userId}`, `achievement:${interaction.id}`, 8000, async () => {
-        const player = ensurePlayer(serverId, userId);
-        const result = claimAchievementReward(player, achievementId, achievementsContent);
-        if (result.ok) player.state_rev = upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-        return result;
-      });
+      claim = await claimAchievementWithLock(serverId, userId, achievementId);
     } catch (error) {
       if (error?.code === "ERR_LOCK_BUSY") {
         return componentCommit(interaction, { content: "Please try claiming that reward again in a moment.", ephemeral: true });
@@ -16998,9 +17379,10 @@ if (kind === "action") {
       });
     }
     const category = parts[5] === "claimed" ? "claimed" : "in_progress";
+    const claimPage = Math.max(0, Math.floor(Number(parts[6])) || 0);
     return runNoodle(interaction, {
       sub: "achievements",
-      overrides: { strings: { category }, integers: { page: 0 } }
+      overrides: { strings: { category }, integers: { page: claimPage } }
     });
   }
   if (action === "achievement_category") {
@@ -17025,14 +17407,13 @@ if (kind === "action") {
     }
     let toggle;
     try {
-      toggle = await withLock(db, `lock:user:${userId}`, `profile-badge:${interaction.id}`, 8000, async () => {
-        const player = ensurePlayer(serverId, userId);
+      toggle = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player) => {
+        normalizePlayer(player);
         evaluatePlayerAchievements(player, achievementsContent);
         const { eligibleByCategory } = resolveProfileBadgeCatalog(player);
         ensureDisplayedProfileBadges(player, eligibleByCategory);
         const result = toggleDisplayedProfileBadge(player, category, badgeId, eligibleByCategory);
-        if (result.ok) upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-        return result;
+        return { result, save: result.ok };
       });
     } catch (error) {
       if (error?.code === "ERR_LOCK_BUSY") {
@@ -17046,9 +17427,10 @@ if (kind === "action") {
         : "That badge is not available to equip.";
       return componentCommit(interaction, { content: message, ephemeral: true });
     }
+    const togglePage = Math.max(0, Math.floor(Number(parts[6])) || 0);
     return runNoodle(interaction, {
       sub: "badges",
-      overrides: { strings: { category }, integers: { page: 0 } }
+      overrides: { strings: { category }, integers: { page: togglePage } }
     });
   }
   const sub = action;
@@ -17058,7 +17440,7 @@ if (kind === "action") {
 
 /* ---------------- QUICK PICKERS (BUTTONS ONLY) ---------------- */
 // Skip modals - they're handled separately below
-if (kind === "pick" && !action.endsWith("_select") && !interaction.isModalSubmit?.()) {
+if (kind === "pick" && (!action.endsWith("_select") || action === "accept_select") && !interaction.isModalSubmit?.()) {
 // noodle:pick:<what>:<ownerId>
 if (action === "daily_menu_cancel") {
   if (parts[3] !== userId) {
@@ -17071,14 +17453,14 @@ if (action === "daily_menu_cancel") {
   });
 }
 
-if (action === "daily_menu_confirm") {
+if (action === "daily_menu_confirm" || action === "daily_menu_clear") {
   if (parts[3] !== userId) {
     return componentCommit(interaction, { content: "That menu isn’t for you.", ephemeral: true });
   }
   return runNoodle(interaction, {
     sub: "daily_menu",
     overrides: {
-      booleans: { menu_confirm: true },
+      booleans: action === "daily_menu_clear" ? { menu_clear: true } : { menu_confirm: true },
       messageId: interaction.message?.id ?? null
     }
   });
@@ -17166,67 +17548,18 @@ if (action === "fishing_qty") {
   });
 }
 
-if (action === "accept") {
+// The last three come from the picker that this one replaced; messages with it can still be open.
+if (["accept", "accept_select", "accept_commit", "accept_clear"].includes(action)) {
   const s = ensureServer(serverId);
   const p = ensurePlayer(serverId, userId);
-  const rawPage = Number(parts[4] ?? 0);
-  const sourceMessageFlags = Number(interaction.message?.flags?.bitfield ?? interaction.message?.flags ?? 0);
-  const sourceMessageIsV2 = (sourceMessageFlags & MESSAGE_FLAG_IS_COMPONENTS_V2) !== 0;
-
-  if (sourceMessageIsV2) {
-    const payload = buildAcceptPickerScenePayload({
-      serverId,
-      userId,
-      p,
-      s,
-      page: Number.isFinite(rawPage) ? Math.max(0, rawPage) : 0
-    });
-    return componentCommit(interaction, payload);
-  }
-
-  if (!parts[4]) {
-    clearAcceptOrderDraftSelection({ serverId, userId });
-  }
-  const payload = buildAcceptPickerPayload({
-    userId,
+  const rawPage = action === "accept" ? Number(parts[4] ?? 0) : 0;
+  const payload = buildAcceptPickerScenePayload({
     serverId,
+    userId,
     p,
     s,
-    ownerUser: interaction.member ?? interaction.user,
-    page: rawPage
-  });
-
-  return componentCommit(interaction, payload);
-}
-
-if (action === "accept_commit") {
-  const selectedOrderIds = readAcceptOrderDraftSelection({ serverId, userId });
-  if (!selectedOrderIds.length) {
-    return componentCommit(interaction, { content: "Select at least one order first.", ephemeral: true });
-  }
-
-  clearAcceptOrderDraftSelection({ serverId, userId });
-  return runNoodle(interaction, {
-    sub: "accept",
-    overrides: {
-      strings: { order_id: selectedOrderIds.join(",") },
-      messageId: interaction.message?.id ?? null
-    }
-  });
-}
-
-if (action === "accept_clear") {
-  clearAcceptOrderDraftSelection({ serverId, userId });
-  const s = ensureServer(serverId);
-  const p = ensurePlayer(serverId, userId);
-  const rawPage = Number(parts[4] ?? 0);
-  const payload = buildAcceptPickerPayload({
-    userId,
-    serverId,
-    p,
-    s,
-    ownerUser: interaction.member ?? interaction.user,
-    page: Number.isFinite(rawPage) ? rawPage : 0
+    selectedShortIds: action === "accept_select" ? (interaction.values ?? []).map(shortOrderId) : [],
+    page: Number.isFinite(rawPage) ? Math.max(0, rawPage) : 0
   });
   return componentCommit(interaction, payload);
 }
@@ -17354,16 +17687,7 @@ if (action === "cook") {
     }
   }
 
-  // select a recipe from known_recipes, then modal for qty
-  const s = ensureServer(serverId);
-  const rawPage = Number(parts[4] ?? 0);
-  const payload = buildCookPickerPayload({
-    userId,
-    p,
-    s,
-    ownerUser: interaction.member ?? interaction.user,
-    page: Number.isFinite(rawPage) ? rawPage : 0
-  });
+  const payload = buildCookRecipePickerScenePayload({ userId, p, s: ensureServer(serverId), quantity: 1 });
 
   return componentCommit(interaction, payload);
 }
@@ -17407,12 +17731,7 @@ if (cid.startsWith("noodle:achievements:claim:")) {
   }
   let claim;
   try {
-    claim = await withLock(db, `lock:user:${userId}`, `achievement:${interaction.id}`, 8000, async () => {
-      const player = ensurePlayer(serverId, userId);
-      const result = claimAchievementReward(player, achievementId, achievementsContent);
-      if (result.ok) upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-      return result;
-    });
+    claim = await claimAchievementWithLock(serverId, userId, achievementId);
   } catch (error) {
     if (error?.code === "ERR_LOCK_BUSY") {
       return componentCommit(interaction, { content: "Please try claiming that reward again in a moment.", ephemeral: true });
@@ -17446,7 +17765,7 @@ if (cid.startsWith("noodle:takeout:menu_select:") || cid.startsWith("noodle:dail
   const s = ensureServer(serverId);
   const settings = buildSettingsMap(settingsCatalog, s.settings);
   syncServerSeasonFromSettings(s, settings);
-  const availableRecipeIds = filterRecipeIdsByActiveSeasonEvent(getValidAvailableRecipeIds(p), s);
+  const availableRecipeIds = getMenuRecipeIds(p, s);
   const menuLimits = getTakeoutMenuLimits(availableRecipeIds.length);
   const currentDraftSelection = readTakeoutMenuDraftSelection({
     serverId,
@@ -17474,71 +17793,6 @@ if (cid.startsWith("noodle:takeout:menu_select:") || cid.startsWith("noodle:dail
       messageId: interaction.message?.id ?? null
     }
   });
-}
-
-// accept picker
-if (cid.startsWith("noodle:pick:accept_select:")) {
-  const parts2 = cid.split(":");
-  const rawPage = Number(parts2[4] ?? 0);
-  const page = Number.isFinite(rawPage) ? Math.max(0, rawPage) : 0;
-
-  const s = ensureServer(serverId);
-  const p = ensurePlayer(serverId, userId);
-  const set = buildSettingsMap(settingsCatalog, s.settings);
-  syncServerSeasonFromSettings(s, set);
-  const activeEventEffects = getActiveEventEffects(eventsContent, s);
-  const activeEventId = s.active_event_id ?? null;
-  rollMarket({ serverId, content, serverState: s, eventEffects: activeEventEffects });
-  ensureDailyOrdersForPlayer(p, set, content, s.season, serverId, userId, activeEventId);
-  applyHouse247OrderBoardOverride(p);
-
-  const pageSize = 25;
-  const { totalCount, consumedSet } = getOrdersMeta(p);
-  const availablePages = [];
-  for (let idx = 0; idx < totalCount; idx++) {
-    if (consumedSet.has(idx)) continue;
-    const pageIdx = Math.floor(idx / pageSize);
-    if (!availablePages.includes(pageIdx)) availablePages.push(pageIdx);
-  }
-
-  const loadPage = (pageNumber) => generateOrderPageForPlayer({
-    playerState: p,
-    settings: set,
-    content,
-    activeSeason: s.season,
-    serverId,
-    userId,
-    activeEventId,
-    page: pageNumber,
-    pageSize
-  });
-
-  const availableOrderIds = [];
-  const pageData = loadPage(page);
-  const _pageOrderIds = (pageData?.orders ?? []).map((o) => String(o.order_id));
-  for (const pg of availablePages.length ? availablePages : [page]) {
-    const data = Number(pg) === page ? pageData : loadPage(pg);
-    availableOrderIds.push(...((data?.orders ?? []).map((o) => String(o.order_id))));
-  }
-
-  const currentSelected = readAcceptOrderDraftSelection({ serverId, userId, availableOrderIds });
-  const merged = mergeAcceptOrderPageSelection({
-    availableOrderIds,
-    currentSelectedOrderIds: currentSelected,
-    _pageOrderIds,
-    pageSelectedOrderIds: interaction.values ?? []
-  });
-  writeAcceptOrderDraftSelection({ serverId, userId, selectedOrderIds: merged });
-
-  const payload = buildAcceptPickerPayload({
-    userId,
-    serverId,
-    p,
-    s,
-    ownerUser: interaction.member ?? interaction.user,
-    page
-  });
-  return componentCommit(interaction, payload);
 }
 
 // cancel picker
@@ -17937,14 +18191,22 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
       }
     }
 
-    const p = ensurePlayer(serverId, userId);
-    const specializationsAvailable = getSpecializationAlert(p);
-    if (!p.profile) p.profile = { shop_name: "My Noodle Shop", tagline: PROFILE_DEFAULT_TAGLINE };
-    p.profile.shop_name = trimmed;
-
-    if (db) {
-      upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+    const rename = (player) => {
+      normalizePlayer(player);
+      if (!player.profile) player.profile = { shop_name: "My Noodle Shop", tagline: PROFILE_DEFAULT_TAGLINE };
+      player.profile.shop_name = trimmed;
+      return { result: player };
+    };
+    let p;
+    try {
+      p = db
+        ? await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, rename)
+        : rename(newPlayerProfile(userId)).result;
+    } catch (error) {
+      if (error?.code !== "ERR_LOCK_BUSY") console.error("Shop name update failed:", error);
+      return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
     }
+    const specializationsAvailable = getSpecializationAlert(p);
 
     const embed = buildMenuEmbed({
       title: `${getIcon("status_complete")} Shop Name Updated`,
@@ -18002,14 +18264,22 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
       }
     }
 
-    const p = ensurePlayer(serverId, userId);
-    const specializationsAvailable = getSpecializationAlert(p);
-    if (!p.profile) p.profile = { shop_name: "My Noodle Shop", tagline: PROFILE_DEFAULT_TAGLINE };
-    p.profile.tagline = trimmed;
-
-    if (db) {
-      upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+    const rename = (player) => {
+      normalizePlayer(player);
+      if (!player.profile) player.profile = { shop_name: "My Noodle Shop", tagline: PROFILE_DEFAULT_TAGLINE };
+      player.profile.tagline = trimmed;
+      return { result: player };
+    };
+    let p;
+    try {
+      p = db
+        ? await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, rename)
+        : rename(newPlayerProfile(userId)).result;
+    } catch (error) {
+      if (error?.code !== "ERR_LOCK_BUSY") console.error("Tagline update failed:", error);
+      return componentCommit(interaction, { content: cozyError(error), ephemeral: true });
     }
+    const specializationsAvailable = getSpecializationAlert(p);
 
     const embed = buildMenuEmbed({
       title: `${getIcon("status_complete")} Tagline Updated`,
@@ -18156,10 +18426,12 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
       new ButtonBuilder()
         .setCustomId(`noodle:profile:specialize_confirm:${userId}:${specId}`)
         .setLabel("Confirm")
+        .setEmoji(getButtonEmoji("status_complete"))
         .setStyle(ButtonStyle.Success),
       new ButtonBuilder()
         .setCustomId(`noodle:profile:specialize_cancel:${userId}`)
         .setLabel("Cancel")
+        .setEmoji(getButtonEmoji("cancel"))
         .setStyle(ButtonStyle.Secondary)
     );
 
@@ -18306,195 +18578,221 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
       const cached = db ? getIdempotentResult(db, idemKey) : null;
       if (cached) return componentCommit(interaction, cached);
 
-      const ownerLock = `discord:${interaction.id}`;
+      if (!interaction.id) throw new Error("Multi-buy interaction ID is required.");
+      const ownerLock = `discord:${interaction.id}:${randomUUID()}`;
 
-      const lockedPayload = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, async () => {
-        let s = ensureServer(serverId);
-        let p2 = ensurePlayer(serverId, userId);
-        if (!p2.market_stock) p2.market_stock = {};
-        const unlimitedMarketStock = hasUnlimitedMarketStock(p2, nowTs());
+      const lockedPayload = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, () => {
+        const transaction = db.transaction(() => {
+          const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+            .get(`lock:user:${userId}`, ownerLock, nowTs());
+          if (!held) throw new Error("Multi-buy profile lock expired before persistence.");
+          const prior = db.prepare(`SELECT result_json FROM quest_producer_actions
+            WHERE server_id=? AND user_id=? AND interaction_id=? AND action=? AND step=''`)
+            .get(serverId, userId, interaction.id, action);
+          if (prior) return JSON.parse(prior.result_json);
+          const s = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
+          const p2 = normalizePlayer(getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId));
+          const currentSettings = buildSettingsMap(settingsCatalog, s.settings);
+          syncServerSeasonFromSettings(s, currentSettings);
+          rollMarket({ serverId, content, serverState: s, eventEffects: getActiveEventEffects(eventsContent, s) });
+          if (!p2.market_stock) p2.market_stock = {};
+          const unlimitedMarketStock = hasUnlimitedMarketStock(p2, nowTs());
 
-        const combinedEffects = calculateCombinedEffects(p2, upgradesContent, staffContent, calculateStaffEffects);
-        const perTypeCap = getIngredientCapacitiesByType(p2, combinedEffects);
-        const countsByType = getIngredientCountsByType(p2);
-        const remainingByType = {
-          broth: Math.max(0, (perTypeCap.broth ?? 0) - (countsByType.broth ?? 0)),
-          noodles: Math.max(0, (perTypeCap.noodles ?? 0) - (countsByType.noodles ?? 0)),
-          spice: Math.max(0, (perTypeCap.spice ?? 0) - (countsByType.spice ?? 0)),
-          topping: Math.max(0, (perTypeCap.topping ?? 0) - (countsByType.topping ?? 0)),
-          protein: Math.max(0, (perTypeCap.protein ?? 0) - (countsByType.protein ?? 0))
-        };
+          const combinedEffects = calculateCombinedEffects(p2, upgradesContent, staffContent, calculateStaffEffects);
+          const perTypeCap = getIngredientCapacitiesByType(p2, combinedEffects);
+          const countsByType = getIngredientCountsByType(p2);
+          const remainingByType = {
+            broth: Math.max(0, (perTypeCap.broth ?? 0) - (countsByType.broth ?? 0)),
+            noodles: Math.max(0, (perTypeCap.noodles ?? 0) - (countsByType.noodles ?? 0)),
+            spice: Math.max(0, (perTypeCap.spice ?? 0) - (countsByType.spice ?? 0)),
+            topping: Math.max(0, (perTypeCap.topping ?? 0) - (countsByType.topping ?? 0)),
+            protein: Math.max(0, (perTypeCap.protein ?? 0) - (countsByType.protein ?? 0))
+          };
 
-        const want = {};
-        if (mode === "buyneed") {
-          const { shoppingShortages } = computeMarketShoppingShortages(p2, s);
-          const shortById = new Map(shoppingShortages.map((row) => [row.id, row.short]));
-          for (const id3 of selectedIds) {
-            const neededShort = Math.max(0, Math.floor(Number(shortById.get(id3) || 0) || 0));
-            want[id3] = neededShort;
-          }
-        } else {
-          for (const id3 of selectedIds) want[id3] = qtyEach;
-        }
-
-        let totalCost = 0;
-        const buyLines = [];
-        let capacityReduced = false;
-
-        for (const [id3, qty3] of Object.entries(want)) {
-          if (!MARKET_ITEM_IDS.includes(id3)) {
-            const friendly = displayItemName(id3);
-            return { content: `${friendly} isn’t a market item.`, ephemeral: true };
-          }
-
-          const it = content.items?.[id3];
-          if (!it) {
-            const friendly = displayItemName(id3);
-            return { content: `Unknown item: ${friendly}.`, ephemeral: true };
+          const want = {};
+          if (mode === "buyneed") {
+            const { shoppingShortages } = computeMarketShoppingShortages(p2, s);
+            const shortById = new Map(shoppingShortages.map((row) => [row.id, row.short]));
+            for (const id3 of selectedIds) {
+              const neededShort = Math.max(0, Math.floor(Number(shortById.get(id3) || 0) || 0));
+              want[id3] = neededShort;
+            }
+          } else {
+            for (const id3 of selectedIds) want[id3] = qtyEach;
           }
 
-          const basePrice = s.market_prices?.[id3] ?? it.base_price ?? 0;
-          const price = applyMarketDiscount(basePrice, combinedEffects);
-          const stock = p2.market_stock?.[id3] ?? 0;
-          const type = normalizeIngredientType(id3);
-          const remaining = remainingByType[type] ?? 0;
-          const capacity = checkIngredientCapacity(p2, id3, 0);
-          const stackRemaining = Math.max(0, (capacity.maxCapacity ?? 0) - (capacity.currentQty ?? 0));
-          const requestedQty = Math.max(0, Math.floor(Number(qty3 || 0) || 0));
-          if (requestedQty <= 0) continue;
+          let totalCost = 0;
+          const buyLines = [];
+          let capacityReduced = false;
 
-          const qtyToBuy = Math.min(requestedQty, remaining, stackRemaining);
+          for (const [id3, qty3] of Object.entries(want)) {
+            if (!MARKET_ITEM_IDS.includes(id3)) {
+              const friendly = displayItemName(id3);
+              return { content: `${friendly} isn’t a market item.`, ephemeral: true };
+            }
 
-          if (qtyToBuy <= 0) {
-            capacityReduced = true;
-            continue;
+            const it = content.items?.[id3];
+            if (!it) {
+              const friendly = displayItemName(id3);
+              return { content: `Unknown item: ${friendly}.`, ephemeral: true };
+            }
+
+            const basePrice = s.market_prices?.[id3] ?? it.base_price;
+            const price = applyMarketDiscount(basePrice, combinedEffects, getPityDiscount(p2, id3));
+            const stock = p2.market_stock?.[id3] ?? 0;
+            const type = normalizeIngredientType(id3);
+            const remaining = remainingByType[type] ?? 0;
+            const capacity = checkIngredientCapacity(p2, id3, 0);
+            const stackRemaining = Math.max(0, (capacity.maxCapacity ?? 0) - (capacity.currentQty ?? 0));
+            const requestedQty = Math.max(0, Math.floor(Number(qty3 || 0) || 0));
+            if (requestedQty <= 0) continue;
+
+            const qtyToBuy = Math.min(requestedQty, remaining, stackRemaining);
+
+            if (qtyToBuy <= 0) {
+              capacityReduced = true;
+              continue;
+            }
+
+            if (!unlimitedMarketStock && stock < qtyToBuy) {
+              const friendly = displayItemName(id3);
+              return {
+                content: `Only ${stock} in stock today for **${friendly}**.`,
+                ephemeral: true
+              };
+            }
+
+            if (qtyToBuy < requestedQty) capacityReduced = true;
+
+            totalCost += price * qtyToBuy;
+            buyLines.push({ id: id3, qty: qtyToBuy, name: it.name, price });
+            remainingByType[type] = remaining - qtyToBuy;
           }
 
-          if (!unlimitedMarketStock && stock < qtyToBuy) {
-            const friendly = displayItemName(id3);
+          if (!buyLines.length) {
             return {
-              content: `Only ${stock} in stock today for **${friendly}**.`,
+              content: mode === "buyneed"
+                ? `${getIcon("help")} No purchasable shopping shortages found for the selected items right now.`
+                : `${getIcon("pantry")} Your pantry is full. Upgrade storage or use ingredients to make room.`,
               ephemeral: true
             };
           }
 
-          if (qtyToBuy < requestedQty) capacityReduced = true;
-
-          totalCost += price * qtyToBuy;
-          buyLines.push({ id: id3, qty: qtyToBuy, name: it.name, price });
-          remainingByType[type] = remaining - qtyToBuy;
-        }
-
-        if (!buyLines.length) {
-          return {
-            content: mode === "buyneed"
-              ? `${getIcon("help")} No purchasable shopping shortages found for the selected items right now.`
-              : `${getIcon("pantry")} Your pantry is full. Upgrade storage or use ingredients to make room.`,
-            ephemeral: true
-          };
-        }
-
-        if ((p2.coins ?? 0) < totalCost) {
-          return { content: `Not enough coins. Total is **${totalCost}c**.`, ephemeral: true };
-        }
-
-        // Check inventory capacity before purchase
-        const purchaseItems = {};
-        for (const x of buyLines) {
-          purchaseItems[x.id] = x.qty;
-        }
-        
-        const inventoryResult = addIngredientsToInventory(p2, purchaseItems, "block");
-        
-        if (!inventoryResult.success) {
-          const blockedItems = Object.entries(inventoryResult.blocked)
-            .map(([id, qty]) => `${qty}× ${displayItemName(id)}`)
-            .join(", ");
-          return { 
-            content: `${getIcon("warning")} **Pantry Full!** Cannot store: ${blockedItems}\nUpgrade your Pantry to increase capacity.`,
-            ephemeral: true
-          };
-        }
-
-        // Apply purchase
-        p2.coins -= totalCost;
-        p2.lifetime ??= {};
-        p2.lifetime.market_transactions = (Number(p2.lifetime.market_transactions) || 0) + 1;
-
-        for (const x of buyLines) {
-          if (!unlimitedMarketStock) {
-            p2.market_stock[x.id] = (p2.market_stock[x.id] ?? 0) - x.qty;
+          if ((p2.coins ?? 0) < totalCost) {
+            return { content: `Not enough coins. Total is **${totalCost}c**.`, ephemeral: true };
           }
-        }
 
-        const totalBought = buyLines.reduce((sum, entry) => sum + entry.qty, 0);
-        if (totalBought > 0) {
-          applyQuestProgress(p2, questsContent, userId, { type: "buy", amount: totalBought }, nowTs());
-        }
-
-        advanceTutorial(p2, "buy");
-
-        // Persist
-        if (db) {
-          upsertPlayer(db, serverId, userId, p2, null, p2.schema_version);
-          upsertServer(db, serverId, s, null);
-        }
-
-        const pretty = buyLines.map((x) => `• **${x.qty}×** ${x.name} (${x.price}c ea)`).join("\n");
-
-        const buyEmbed = buildMenuEmbed({
-          title: `${getIcon("cart")} Purchase Complete`,
-          description: `Bought:\n${pretty}\n\nTotal: **${totalCost}c**.${capacityReduced ? `\n${getIcon("pantry")} Pantry capacity limited this purchase.` : ""}${unlimitedMarketStock ? `\n${getHouse247Label()} active: stock limit bypassed.` : ""}${tutorialSuffix(p2)}`,
-          user: interaction.member ?? interaction.user
-        });
-        buyEmbed.setFooter({
-          text: `Coins: ${p2.coins || 0}c\n${ownerFooterText(interaction.member ?? interaction.user)}`
-        });
-
-        const showTutorialForageRowAfterMultiBuyPurchase = resolveTutorialGateValue({
-          player: p2,
-          gate: "showTutorialForageRowAfterMultiBuyPurchase",
-          fallbackValue: false
-        });
-        const tutorialActive = Boolean(p2.tutorial?.active && getCurrentTutorialStep(p2));
-
-        let components;
-        if (tutorialActive) {
-          const questsAvailable = hasDailyRewardAvailable(p2, nowTs()) || hasClaimableQuests(p2);
-          components = showTutorialForageRowAfterMultiBuyPurchase
-            ? [noodleTutorialForageRow(userId)]
-            : [noodleMainMenuRow(userId), noodleSecondaryMenuRow(userId, { questsAvailable })];
-        } else {
-          const { hasActiveOrders } = computeMarketShoppingShortages(p2, s);
-          const { btnRow } = buildMultiBuyButtonsRow(interaction.user.id, selectedIds, sourceMessageId, {
-            limitToBuy1: false,
-            showBuyNeeded: hasActiveOrders
-          });
-          const sellRow = new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-              .setCustomId(`noodle:nav:sell:${interaction.user.id}`)
-              .setLabel("Sell Items").setEmoji(getButtonEmoji("coins"))
-              .setStyle(ButtonStyle.Secondary),
-            new ButtonBuilder()
-              .setCustomId(`noodle:nav:profile:${interaction.user.id}`)
-              .setLabel("Back")
-              .setStyle(ButtonStyle.Secondary)
-          );
-          components = [btnRow, sellRow];
-        }
-
-        const replyObj = {
-          content: " ",
-          mainComponents: legacyEmbedsToV2TextComponentsForLegacy([buyEmbed]), notices: [],
-          components,
-          targetMessageId: interaction.message?.id ?? sourceMessageId ?? null
-        };
-
-        if (db) {
-          putIdempotentResult(db, { key: idemKey, userId, action, ttlSeconds: 900, result: replyObj });
-        }
+          // Check inventory capacity before purchase
+          const purchaseItems = {};
+          for (const x of buyLines) {
+            purchaseItems[x.id] = x.qty;
+          }
         
-        return replyObj;
+          const inventoryResult = addIngredientsToInventory(p2, purchaseItems, "block");
+        
+          if (!inventoryResult.success) {
+            const blockedItems = Object.entries(inventoryResult.blocked)
+              .map(([id, qty]) => `${qty}× ${displayItemName(id)}`)
+              .join(", ");
+            return {
+              content: `${getIcon("warning")} **Pantry Full!** Cannot store: ${blockedItems}\nUpgrade your Pantry to increase capacity.`,
+              ephemeral: true
+            };
+          }
+
+          // Apply purchase
+          recordSpecialPurchase(p2, getLiveSpecial(specialsSchedule, nowTs()), inventoryResult.added);
+          p2.coins -= totalCost;
+          p2.lifetime ??= {};
+          p2.lifetime.market_transactions = (Number(p2.lifetime.market_transactions) || 0) + 1;
+
+          for (const x of buyLines) {
+            if (!unlimitedMarketStock) {
+              p2.market_stock[x.id] = (p2.market_stock[x.id] ?? 0) - x.qty;
+            }
+          }
+
+          const totalBought = buyLines.reduce((sum, entry) => sum + entry.qty, 0);
+          if (totalBought > 0) {
+            catchUpTakeout(p2, { userId, serverId, server: s });
+            applyQuestProgress(p2, questsContent, userId, { type: "buy", amount: totalBought }, nowTs(),
+              buildQuestOptions(s.season, s.active_event_id));
+          }
+
+          advanceTutorial(p2, "buy");
+
+          // Persist
+          if (db) {
+            upsertPlayer(db, serverId, userId, p2, null, p2.schema_version);
+            upsertServer(db, serverId, s, null);
+          }
+
+          const pretty = buyLines.map((x) => `• **${x.qty}×** ${x.name} (${x.price}c ea)`).join("\n");
+
+          const buyEmbed = buildMenuEmbed({
+            title: `${getIcon("cart")} Purchase Complete`,
+            description: `Bought:\n${pretty}\n\nTotal: **${totalCost}c**.${capacityReduced ? `\n${getIcon("pantry")} Pantry capacity limited this purchase.` : ""}${unlimitedMarketStock ? `\n${getHouse247Label()} active: stock limit bypassed.` : ""}${tutorialSuffix(p2)}`,
+            user: interaction.member ?? interaction.user
+          });
+          buyEmbed.setFooter({
+            text: `Coins: ${p2.coins || 0}c\n${ownerFooterText(interaction.member ?? interaction.user)}`
+          });
+
+          const showTutorialForageRowAfterMultiBuyPurchase = resolveTutorialGateValue({
+            player: p2,
+            gate: "showTutorialForageRowAfterMultiBuyPurchase",
+            fallbackValue: false
+          });
+          const tutorialActive = Boolean(p2.tutorial?.active && getCurrentTutorialStep(p2));
+
+          let components;
+          if (tutorialActive) {
+            const questsAvailable = hasDailyRewardAvailable(p2, nowTs()) || hasClaimableQuests(p2);
+            components = showTutorialForageRowAfterMultiBuyPurchase
+              ? [noodleTutorialForageRow(userId)]
+              : [noodleMainMenuRow(userId), noodleSecondaryMenuRow(userId, { questsAvailable })];
+          } else {
+            const { hasActiveOrders } = computeMarketShoppingShortages(p2, s);
+            const { btnRow } = buildMultiBuyButtonsRow(interaction.user.id, selectedIds, sourceMessageId, {
+              limitToBuy1: false,
+              showBuyNeeded: hasActiveOrders
+            });
+            const sellRow = new ActionRowBuilder().addComponents(
+              new ButtonBuilder()
+                .setCustomId(`noodle:nav:sell:${interaction.user.id}`)
+                .setLabel("Sell Items").setEmoji(getButtonEmoji("coins"))
+                .setStyle(ButtonStyle.Secondary),
+              new ButtonBuilder()
+                .setCustomId(`noodle:nav:profile:${interaction.user.id}`)
+                .setLabel("Back")
+                .setEmoji(getButtonEmoji("back"))
+                .setStyle(ButtonStyle.Secondary)
+            );
+            components = [btnRow, sellRow];
+          }
+
+          const replyObj = {
+            content: " ",
+            mainComponents: legacyEmbedsToV2TextComponentsForLegacy([buyEmbed]), notices: [],
+            components,
+            targetMessageId: interaction.message?.id ?? sourceMessageId ?? null
+          };
+
+          if (db) {
+            putIdempotentResult(db, { key: idemKey, userId, action, ttlSeconds: 900, result: replyObj });
+          }
+          db.prepare(`INSERT INTO quest_producer_actions
+            (server_id,user_id,interaction_id,action,step,result_json,created_at)
+            VALUES (?,?,?,?,'',?,?)`)
+            .run(serverId, userId, interaction.id, action, JSON.stringify(replyObj), nowTs());
+        
+          return replyObj;
+        });
+        try {
+          return transaction.immediate();
+        } finally {
+          invalidatePlayerCache(serverId, userId);
+        }
       });
 
       return componentCommit(interaction, lockedPayload);
@@ -18621,13 +18919,15 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
       const cached = db ? getIdempotentResult(db, idemKey) : null;
       if (cached) return componentCommit(interaction, cached);
 
-      const owner2 = `discord:${interaction.id}`;
       if (!db) {
         return componentCommit(interaction, { content: "Database unavailable in this environment.", ephemeral: true });
       }
-      const lockedPayload = await withLock(db, `lock:user:${userId}`, owner2, 8000, async () => {
-        let s = ensureServer(serverId);
-        let p2 = ensurePlayer(serverId, userId);
+      const lockedPayload = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (current) => {
+        const prior = getIdempotentResult(db, idemKey);
+        if (prior) return { result: prior, save: false };
+        const s = ensureServer(serverId);
+        const p2 = normalizePlayer(current);
+        const combinedEffects = calculateCombinedEffects(p2, upgradesContent, staffContent, calculateStaffEffects);
 
         const sellLines = [];
         let totalGain = 0;
@@ -18639,7 +18939,7 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
           const owned = p2.inv_ingredients?.[id] ?? 0;
           if (owned < qtyEach) continue;
 
-          const unit = sellPrice(s, id);
+          const unit = sellPrice(s, id, combinedEffects, getPityDiscount(p2, id));
           if (unit <= 0) continue;
           const gain = unit * qtyEach;
 
@@ -18655,17 +18955,17 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
         }
 
         if (!sellLines.length) {
-          return {
+          // With nothing sellable left at all, the picker's empty state carries the approved notice.
+          const emptyPicker = buildSellPickerPayload({ userId, p: p2, s });
+          if (emptyPicker.ephemeral === true) return { result: emptyPicker, save: false };
+          return { save: false, result: {
             content: `${getIcon("cancel")} You don't have any of those items to sell.`,
             ephemeral: true
-          };
+          } };
         }
 
         p2.lifetime ??= {};
         p2.lifetime.market_transactions = (Number(p2.lifetime.market_transactions) || 0) + 1;
-        if (db) {
-          upsertPlayer(db, serverId, userId, p2, null, p2.schema_version);
-        }
 
         const pretty = sellLines.map((x) => `• **${x.qty}× ** ${x.name} (${x.price}c ea)`).join("\n");
 
@@ -18688,10 +18988,8 @@ if (cid.startsWith("noodle:pick:fishing_item_select:")) {
           targetMessageId: interaction.message?.id ?? null
         };
 
-        if (db) {
-          putIdempotentResult(db, { key: idemKey, userId, action, ttlSeconds: 900, result: replyObj });
-        }
-        return replyObj;
+        putIdempotentResult(db, { key: idemKey, userId, action, ttlSeconds: 900, result: replyObj });
+        return { result: replyObj };
       });
 
       return componentCommit(interaction, lockedPayload);
@@ -18831,6 +19129,7 @@ const noodleCommandData = new SlashCommandBuilder()
       .setName("garden")
       .setDescription("Tend your garden, seeds, and compost.")
   )
+  .addSubcommand((sc) => sc.setName("kitchen").setDescription("Simmer your own broths."))
   .addSubcommand((sc) =>
     sc
       .setName("forage")
@@ -18869,9 +19168,15 @@ export {
   noodleMainMenuRow,
   noodleMainMenuRowNoProfile,
   displayItemName,
-  renderProfileEmbed,
+  renderProfileCard,
   buildMainAndNoticesFromEmbeds as buildMainAndNoticesFromEmbedsForTest,
   resolveComponentNavSub,
   applyPersistentNoticeCards as applyPersistentNoticeCardsForTest,
-  convertLegacyEmbedPayloadToComponentsV2 as convertLegacyEmbedPayloadToComponentsV2ForTest
+  convertLegacyEmbedPayloadToComponentsV2 as convertLegacyEmbedPayloadToComponentsV2ForTest,
+  buildServeFailurePayload as buildServeFailurePayloadForTest,
+  runPrepChefAutoBuy as runPrepChefAutoBuyForTest,
+  noodleProfileEditRow as noodleProfileEditRowForTest,
+  normalizeComponents as normalizeComponentsForTest,
+  componentCommit as componentCommitForTest,
+  isDevAdmin
 };

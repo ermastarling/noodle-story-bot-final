@@ -1,3 +1,19 @@
+import { GARDEN_UNLOCK_LEVEL, isGardenUnlocked } from "./garden.js";
+import { FISHING_UNLOCK_LEVEL, isFishingUnlocked } from "./fishing.js";
+import { KITCHEN_UNLOCK_LEVEL, isKitchenUnlocked } from "./kitchen.js";
+
+// Upgrades for a skill need its permanent unlock; temporary access during a Special is not enough.
+// The menus already hide them, so this only stops controls on old messages.
+function getUpgradeSkillLock(player, upgrade) {
+  const isSimmerUpgrade = Object.keys(upgrade.effects_per_level ?? {}).some((key) => key.startsWith("kitchen_simmer"));
+  const level = [
+    [upgrade.category === "garden", isGardenUnlocked, GARDEN_UNLOCK_LEVEL],
+    [isSimmerUpgrade, isKitchenUnlocked, KITCHEN_UNLOCK_LEVEL],
+    [upgrade.category === "fishing", isFishingUnlocked, FISHING_UNLOCK_LEVEL]
+  ].find(([applies, isUnlocked]) => applies && !isUnlocked(player))?.[2];
+  return level ? `Unlocks at shop level ${level}.` : null;
+}
+
 /**
  * Calculate upgrade cost for next level
  * @param {Object} upgrade - Upgrade definition from upgrades.json
@@ -43,6 +59,9 @@ export function purchaseUpgrade(player, upgradeId, upgradesContent) {
     };
   }
 
+  const skillLock = getUpgradeSkillLock(player, upgrade);
+  if (skillLock) return { success: false, message: skillLock, cost: 0, newLevel: currentLevel };
+
   // Non-consumable requirements (e.g., reputation gates)
   const requirements = upgrade.requirements || {};
   const repRequirements = Array.isArray(requirements.rep)
@@ -67,6 +86,7 @@ export function purchaseUpgrade(player, upgradeId, upgradesContent) {
   if (player.coins < cost) {
     return { 
       success: false, 
+      reason: "insufficient_coins",
       message: `Not enough coins. Need ${cost}c.`, 
       cost, 
       newLevel: currentLevel 
@@ -256,7 +276,7 @@ export function rollIngredientSave(effects, rng) {
  * @returns {boolean} Whether double craft occurs
  */
 export function rollDoubleCraft(effects, rng) {
-  const chance = effects.double_craft_chance || 0;
+  const chance = Math.min(0.9, Math.max(0, effects.double_craft_chance || 0));
   return rng() < chance;
 }
 
@@ -319,7 +339,19 @@ export function getTotalBowlCapacity(baseCapacity, effects) {
  * @param {Object} effects - Combined effects object
  * @returns {number} Discounted price
  */
-export function applyMarketDiscount(basePrice, effects) {
-  const discount = effects.market_discount || 0;
-  return Math.floor(basePrice * (1 - discount));
+export function applyMarketDiscount(basePrice, effects, pityPrice = null) {
+  if (!Number.isSafeInteger(basePrice) || basePrice < 0) {
+    throw new Error("Invalid market base price");
+  }
+  if (pityPrice !== null && (!Number.isSafeInteger(pityPrice) || pityPrice < 0)) {
+    throw new Error("Invalid market help price");
+  }
+  const discount = Number(effects?.market_discount ?? 0);
+  if (!Number.isFinite(discount)) throw new Error("Invalid market discount");
+  const cappedDiscount = Math.min(0.75, Math.max(0, discount));
+  const discountedBase = Math.min(basePrice, pityPrice ?? basePrice);
+  const scale = 1_000_000_000_000n;
+  const discountUnits = BigInt(Math.round(cappedDiscount * Number(scale)));
+  const discountedPrice = (BigInt(discountedBase) * (scale - discountUnits) + scale - 1n) / scale;
+  return Math.max(Math.ceil(basePrice / 4), Number(discountedPrice));
 }

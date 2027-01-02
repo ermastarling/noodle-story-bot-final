@@ -1,7 +1,9 @@
 import { SlashCommandBuilder } from "@discordjs/builders";
+import { randomUUID } from "node:crypto";
 import discordPkg from "discord.js";
-import { openDb, getPlayer, upsertPlayer } from "../db/index.js";
+import { openDb, getPlayer, invalidatePlayerCache, upsertPlayer } from "../db/index.js";
 import { withLock } from "../infra/locks.js";
+import { sendComponentInteractionPayload, sendSlashInteractionPayload } from "../infra/slashInteractionResponse.js";
 import { makeIdempotencyKey, getIdempotentResult, putIdempotentResult } from "../infra/idempotency.js";
 import { newPlayerProfile, trackLastKitchen } from "../game/player.js";
 import { loadUpgradesContent, loadStaffContent } from "../content/index.js";
@@ -18,8 +20,8 @@ import {
   calculateUpgradeEffects
 } from "../game/upgrades.js";
 import { calculateStaffCost, levelUpStaff, getStaffUnlockStatus, filterUnlockedStaffEffects } from "../game/staff.js";
+import { compareNames } from "../util/compareNames.js";
 import { getIcon, getButtonEmoji, resolveIcon } from "../ui/icons.js";
-import { normalizeRawContainerPayload } from "../util/rawPayload.js";
 import {
   buildComponentsV2PayloadWithNoticeCards,
   MESSAGE_FLAG_IS_COMPONENTS_V2
@@ -44,8 +46,6 @@ const ButtonStyle = {
   Danger: Constants?.MessageButtonStyles?.DANGER ?? 4,
   Link: Constants?.MessageButtonStyles?.LINK ?? 5
 };
-const MESSAGE_FLAG_EPHEMERAL = Constants?.MessageFlags?.EPHEMERAL ?? (1 << 6);
-
 const db = openDb();
 const upgradesContent = loadUpgradesContent();
 const staffContent = loadStaffContent();
@@ -110,69 +110,7 @@ export function normalizePayloadForReply(interaction, payload = {}, _player = nu
   return convertPayloadToComponentsV2(interaction, payload, _player);
 }
 
-function isInvalidComponentTypeError(error) {
-  const message = String(error?.message ?? "");
-  return String(error?.code ?? "") === "INVALID_TYPE"
-    || message.includes("valid MessageComponentType");
-}
-
-async function rawWebhookEditOriginal(interaction, payload) {
-  const applicationId = interaction?.applicationId || interaction?.client?.user?.id;
-  const token = interaction?.token;
-  if (!interaction?.client?.api || !applicationId || !token) {
-    throw new Error("Raw webhook edit unavailable: missing client api/applicationId/token");
-  }
-  return interaction.client.api
-    .webhooks(applicationId, token)
-    .messages("@original")
-    .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
-}
-
-async function sendUpgradesPayload(interaction, payload = {}) {
-  const finalPayload = payload ?? {};
-  const isV2 = isComponentsV2Payload(finalPayload);
-
-  if (!isV2) {
-    if (interaction.deferred || interaction.replied) {
-      return interaction.editReply(finalPayload);
-    }
-    return interaction.reply(finalPayload);
-  }
-
-  if (interaction.deferred || interaction.replied) {
-    try {
-      return await rawWebhookEditOriginal(interaction, finalPayload);
-    } catch {
-      try {
-        return await interaction.editReply(finalPayload);
-      } catch (e) {
-        if (isInvalidComponentTypeError(e)) {
-          return rawWebhookEditOriginal(interaction, finalPayload);
-        }
-        throw e;
-      }
-    }
-  }
-
-  const isEphemeral = finalPayload.ephemeral === true
-    || ((Number(finalPayload.flags) & MESSAGE_FLAG_EPHEMERAL) !== 0);
-  try {
-    await interaction.deferReply({ ephemeral: isEphemeral });
-    return await rawWebhookEditOriginal(interaction, finalPayload);
-  } catch {
-    try {
-      return await interaction.reply(finalPayload);
-    } catch (e) {
-      if (isInvalidComponentTypeError(e)) {
-        if (!interaction.deferred && !interaction.replied) {
-          await interaction.deferReply({ ephemeral: isEphemeral });
-        }
-        return rawWebhookEditOriginal(interaction, finalPayload);
-      }
-      throw e;
-    }
-  }
-}
+export const sendUpgradesInteractionResult = sendComponentInteractionPayload;
 
 function formatEffects(effects) {
   const lines = [];
@@ -185,10 +123,10 @@ function formatEffects(effects) {
     else if (key === "bowl_storage_capacity") lines.push(`+${formatTwoDecimals(value)} bowl storage`);
     else if (key === "rep_bonus_flat") lines.push(`+${value.toFixed(1)} rep`);
     else if (key === "rep_bonus_percent") lines.push(`+${(value * 100).toFixed(2)}% rep`);
-    else if (key === "order_quality_bonus") lines.push(`+${(value * 100).toFixed(2)}% order quality`);
-    else if (key === "npc_variety_bonus") lines.push(`+${(value * 100).toFixed(2)}% bonus regulars variety`);
+    else if (key === "order_quality_bonus") lines.push(`+${(value * 100).toFixed(2)}% quality input and serve coins/REP`);
+    else if (key === "npc_variety_bonus") lines.push(`+${(value * 100).toFixed(2)}% relative variety input`);
     else if (key === "order_board_bonus") lines.push(`+${formatTwoDecimals(value)} daily orders`);
-    else if (key === "staff_capacity") lines.push(`+${value.toFixed(1)} staff capacity`);
+    else if (key === "staff_capacity") lines.push(`+${value.toFixed(1)} staff capacity (one slot per two levels)`);
     else if (key === "staff_effect_multiplier") lines.push(`+${(value * 100).toFixed(2)}% staff effects`);
     else if (key === "prep_batch_bonus") {
       const divisor = value > 0 ? Math.round(1 / value) : 0;
@@ -200,7 +138,7 @@ function formatEffects(effects) {
     else if (key === "kitchen_simmer_time_reduction") lines.push(`-${(value * 100).toFixed(2)}% simmer time`);
     else if (key === "cooldown_reduction") lines.push(`-${(value * 100).toFixed(2)}% cooldowns`);
     else if (key === "fishing_cooldown_reduction") lines.push(`-${(value * 100).toFixed(2)}% fishing cooldown`);
-    else if (key === "fishing_rare_weight_bonus") lines.push(`+${(value * 100).toFixed(2)}% rare catch weight`);
+    else if (key === "fishing_rare_weight_bonus") lines.push(`+${(value * 100).toFixed(2)}% relative rare catch weight (rounded)`);
     else if (key === "fishing_bonus_items") lines.push(`+${formatTwoDecimals(value)} bonus catch per trip`);
     else if (key === "harvest_cooldown_reduction") lines.push(`-${(value * 100).toFixed(2)}% harvest cooldown`);
   }
@@ -226,43 +164,53 @@ function composeUpgradesViewComponents({ title = "", description = "", sections 
 }
 
 function buildUpgradesPayload({ content = " ", ownerId, bodyComponents = [], actionRows = [], ephemeral = false } = {}) {
+  const message = String(content ?? "").trim();
   const mainComponents = [
+    ...(message ? [{ type: 10, content: message }] : []),
     ...(Array.isArray(bodyComponents) ? bodyComponents : []),
     ...normalizeLegacyComponentRows(actionRows)
   ];
 
-  return buildComponentsV2PayloadWithNoticeCards({
-    content,
+  const payload = buildComponentsV2PayloadWithNoticeCards({
     mainComponents,
     notices: [],
     ownerId: String(ownerId || "").trim() || undefined,
     ephemeral: Boolean(ephemeral)
   });
+  return ephemeral ? { ...payload, ephemeral: true } : payload;
 }
 
 function formatStaffPickerEffectValue(effectKey, perLevel) {
   if (effectKey === "ingredient_save_chance") return `+${(perLevel * 100).toFixed(0)}% ingredient save`;
-  if (effectKey === "double_craft_chance") return `+${(perLevel * 100).toFixed(0)}% double craft`;
+  if (effectKey === "double_craft_chance") return `+${(perLevel * 100).toFixed(3)}% double craft (90% cap)`;
   if (effectKey === "rep_bonus_flat") return `+${perLevel.toFixed(1)} rep per serve`;
   if (effectKey === "rep_bonus_percent") return `+${(perLevel * 100).toFixed(0)}% rep`;
   if (effectKey === "bowl_capacity_bonus") return `+${formatTwoDecimals(perLevel)} bowl capacity`;
   if (effectKey === "cooldown_reduction") return `-${(perLevel * 100).toFixed(2)}% cooldowns`;
   if (effectKey === "forage_bonus_items") return `+${formatTwoDecimals(perLevel)} forage items`;
   if (effectKey === "fishing_bonus_items") return `+${formatTwoDecimals(perLevel)} bonus catches per trip`;
+  if (effectKey === "courier_orders_per_trip") return `+${perLevel} orders per trip`;
   if (effectKey === "forage_seed_chance") return `+${(perLevel * 100).toFixed(2)}% seed find chance`;
   if (effectKey === "garden_autoharvest") return "Auto-harvest garden plots";
-  if (effectKey === "garden_harvest_seed_chance") return `+${(perLevel * 100).toFixed(0)}% seed chance on harvest`;
+  if (effectKey === "garden_harvest_seed_chance") return `+${(perLevel * 100).toFixed(3)} percentage points seed chance on harvest`;
   if (effectKey === "harvest_cooldown_reduction") return `-${(perLevel * 100).toFixed(2)}% harvest cooldown`;
-  if (effectKey === "market_discount") return `-${(perLevel * 100).toFixed(0)}% market prices`;
+  if (effectKey === "market_discount") return `-${(perLevel * 100).toFixed(5)}% market prices per level (75% combined cap)`;
   if (effectKey === "sxp_bonus_percent") return `+${(perLevel * 100).toFixed(0)}% SXP`;
-  if (effectKey === "rare_epic_quality_bonus") return `+${(perLevel * 100).toFixed(0)}% rare/epic quality`;
-  if (effectKey === "rare_epic_fail_reduction") return `-${(perLevel * 100).toFixed(0)}% rare/epic fail`;
-  if (effectKey === "order_quality_bonus") return `+${(perLevel * 100).toFixed(1)}% order quality`;
+  if (effectKey === "rare_epic_quality_bonus") return `+${(perLevel * 100).toFixed(3)}% rare/epic quality input`;
+  if (effectKey === "rare_epic_fail_reduction") return `-${(perLevel * 100).toFixed(4)} percentage points standard rare/epic failure`;
+  if (effectKey === "rare_epic_fail_rescue_chance") return `${(perLevel * 100).toFixed(3)}% minigame failure rescue`;
+  if (effectKey === "order_quality_bonus") return `+${(perLevel * 100).toFixed(4)}% quality input and serve coins/REP`;
   return null;
 }
 
 function buildStaffPickerEffectSummary(player, staff) {
   const visibleEffects = filterUnlockedStaffEffects(player, staff.effects_per_level ?? {});
+  if (staff.staff_id === "sommelier") {
+    const fail = Number(visibleEffects.rare_epic_fail_reduction ?? 0) * 100;
+    const rescue = Number(visibleEffects.rare_epic_fail_rescue_chance ?? 0) * 100;
+    const quality = Number(visibleEffects.rare_epic_quality_bonus ?? 0) * 100;
+    return `Rare/epic: -${fail.toFixed(4)} points standard fail, ${rescue.toFixed(3)}% rescue, +${quality.toFixed(3)}% quality`;
+  }
   const priority = {
     cooldown_reduction: 1,
     harvest_cooldown_reduction: 2
@@ -377,12 +325,7 @@ export async function noodleUpgradesHandler(interaction) {
   );
 
   if (interaction.guildId) {
-    let tutorialPlayer = getPlayer(db, serverId, userId);
-    if (!tutorialPlayer) {
-      tutorialPlayer = newPlayerProfile(userId);
-      const rev = upsertPlayer(db, serverId, userId, tutorialPlayer, null);
-      tutorialPlayer.state_rev = rev;
-    }
+    const tutorialPlayer = getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId);
 
     if (shouldForceTutorialCommand({
       player: tutorialPlayer,
@@ -403,22 +346,31 @@ export async function noodleUpgradesHandler(interaction) {
   const existing = getIdempotentResult(db, idempKey);
   if (existing) {
     const normalizedExisting = normalizePayloadForReply(interaction, existing);
-    return sendUpgradesPayload(interaction, normalizedExisting);
+    return sendSlashInteractionPayload(interaction, normalizedExisting);
   }
 
-  const lockKey = `user:${userId}`;
+  const lockKey = `lock:user:${userId}`;
+  const owner = `discord:${interaction.id}:${randomUUID()}`;
 
-  const lockedResult = await withLock(db, lockKey, `discord:${interaction.id}`, 8000, async () => {
-    let p = getPlayer(db, serverId, userId);
+  const lockedResult = await withLock(db, lockKey, owner, 8000, () => db.transaction(() => {
+    if (!db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?").get(lockKey, owner, Date.now())) {
+      throw new Error("Upgrade profile lock expired before persistence.");
+    }
+    const currentResult = getIdempotentResult(db, idempKey);
+    if (currentResult) return currentResult;
+    let p = getPlayer(db, serverId, userId, { fresh: true });
+    invalidatePlayerCache(serverId, userId);
     if (!p) {
       p = newPlayerProfile(userId);
       const rev = upsertPlayer(db, serverId, userId, p, null);
+      invalidatePlayerCache(serverId, userId);
       p.state_rev = rev;
     }
 
     const touched = trackLastKitchen(p, serverId, interaction.channelId);
     if (touched && db) {
       const rev = upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+      invalidatePlayerCache(serverId, userId);
       p.state_rev = rev;
     }
 
@@ -433,9 +385,9 @@ export async function noodleUpgradesHandler(interaction) {
 
     putIdempotentResult(db, { key: idempKey, userId, action: "noodle-upgrades", ttlSeconds: 900, result: normalizedResponse });
     return normalizedResponse;
-  });
+  }).immediate());
 
-  return sendUpgradesPayload(interaction, lockedResult);
+  return sendSlashInteractionPayload(interaction, lockedResult);
 }
 
 function buildUpgradesOverviewComponents(player) {
@@ -525,10 +477,10 @@ function buildUpgradesManagementComponents(player) {
     if (effectKey === "bowl_storage_capacity") return `+${formatTwoDecimals(total)} bowl storage`;
     if (effectKey === "rep_bonus_flat") return `+${total.toFixed(1)} rep per serve`;
     if (effectKey === "rep_bonus_percent") return `+${(total * 100).toFixed(2)}% rep`;
-    if (effectKey === "order_quality_bonus") return `+${(total * 100).toFixed(2)}% order quality`;
-    if (effectKey === "npc_variety_bonus") return `+${(total * 100).toFixed(2)}% bonus regulars variety`;
+    if (effectKey === "order_quality_bonus") return `+${(total * 100).toFixed(2)}% quality input and serve coins/REP (90% combined quality cap)`;
+    if (effectKey === "npc_variety_bonus") return `+${(total * 100).toFixed(2)}% relative variety input`;
     if (effectKey === "order_board_bonus") return `+${formatTwoDecimals(total)} daily orders`;
-    if (effectKey === "staff_capacity") return `+${total.toFixed(1)} staff capacity`;
+    if (effectKey === "staff_capacity") return `+${Math.floor(total)} usable staff slots${level < upgrade.max_level ? ` (next at Lv${Math.floor(level / 2) * 2 + 2})` : ""}`;
     if (effectKey === "staff_effect_multiplier") return `+${(total * 100).toFixed(2)}% staff effects`;
     if (effectKey === "prep_batch_bonus") {
       const divisor = perLevel > 0 ? Math.round(1 / perLevel) : 0;
@@ -540,7 +492,7 @@ function buildUpgradesManagementComponents(player) {
     if (effectKey === "kitchen_simmer_capacity") return `+${formatTwoDecimals(total)} kitchen slots`;
     if (effectKey === "kitchen_simmer_time_reduction") return `-${(total * 100).toFixed(2)}% simmer time`;
     if (effectKey === "fishing_cooldown_reduction") return `-${(total * 100).toFixed(2)}% fishing cooldown`;
-    if (effectKey === "fishing_rare_weight_bonus") return `+${(total * 100).toFixed(2)}% rare catch weight`;
+    if (effectKey === "fishing_rare_weight_bonus") return `+${(total * 100).toFixed(2)}% relative rare catch weight (rounded)`;
     if (effectKey === "fishing_bonus_items") return `+${formatTwoDecimals(total)} bonus catch per trip`;
     return null;
   };
@@ -722,7 +674,8 @@ function buildUpgradesComponents(userId, player, { categoryId = null, staffRarit
             emoji: getButtonEmoji(staffCategoryIconId(staff.category))
           };
         })
-        .filter(Boolean);
+        .filter(Boolean)
+        .sort((a, b) => compareNames(a.label, b.label));
 
       if (staffOptions.length > 0) {
         const staffMenu = new StringSelectMenuBuilder()
@@ -771,6 +724,7 @@ function buildUpgradesComponents(userId, player, { categoryId = null, staffRarit
   }
 
   if (allOptions.length > 0) {
+    allOptions.sort((a, b) => compareNames(a.label, b.label));
     // Split into multiple menus if more than 25 options
     const chunks = [];
     for (let i = 0; i < allOptions.length; i += 25) {
@@ -840,20 +794,27 @@ export async function noodleUpgradesInteractionHandler(interaction) {
   }
 
   const serverId = interaction.guild?.id ?? "DM";
-  const lockKey = `user:${userId}`;
+  const lockKey = `lock:user:${userId}`;
+  const owner = `discord:${interaction.id}:${randomUUID()}`;
 
   try {
-    return await withLock(db, lockKey, `discord:${interaction.id}`, 8000, async () => {
-      let p = getPlayer(db, serverId, userId);
+    return await withLock(db, lockKey, owner, 8000, () => db.transaction(() => {
+      if (!db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?").get(lockKey, owner, Date.now())) {
+        throw new Error("Upgrade profile lock expired before persistence.");
+      }
+      let p = getPlayer(db, serverId, userId, { fresh: true });
+      invalidatePlayerCache(serverId, userId);
       if (!p) {
         p = newPlayerProfile(userId);
         const rev = upsertPlayer(db, serverId, userId, p, null);
+        invalidatePlayerCache(serverId, userId);
         p.state_rev = rev;
       }
 
       const touched = trackLastKitchen(p, serverId, interaction.channelId);
       if (touched && db) {
         const rev = upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+        invalidatePlayerCache(serverId, userId);
         p.state_rev = rev;
       }
 
@@ -925,6 +886,7 @@ export async function noodleUpgradesInteractionHandler(interaction) {
       const result = purchaseUpgrade(p, upgradeId, upgradesContent);
       if (result.success) {
         const rev = upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+        invalidatePlayerCache(serverId, userId);
         p.state_rev = rev;
       }
 
@@ -940,8 +902,11 @@ export async function noodleUpgradesInteractionHandler(interaction) {
       });
 
       if (!result.success) {
+        const message = result.reason === "insufficient_coins"
+          ? `Not enough coins!\nThis upgrade costs **${result.cost}c**, but you have **${p.coins}c**. You need **${result.cost - p.coins}c** more to buy it.`
+          : result.message;
         return buildUpgradesPayload({
-          content: result.message,
+          content: message,
           ownerId: userId,
           bodyComponents: [],
           actionRows: [],
@@ -965,6 +930,7 @@ export async function noodleUpgradesInteractionHandler(interaction) {
       const result = levelUpStaff(p, staffId, staffContent);
       if (result.success) {
         const rev = upsertPlayer(db, serverId, userId, p, null, p.schema_version);
+        invalidatePlayerCache(serverId, userId);
         p.state_rev = rev;
       }
 
@@ -973,7 +939,7 @@ export async function noodleUpgradesInteractionHandler(interaction) {
         ownerId: userId,
         bodyComponents: buildUpgradesCategoryComponents(p, "staff", { staffRarity }),
         actionRows: buildUpgradesComponents(userId, p, { categoryId: "staff", staffRarity, source }),
-        ephemeral: !result.success
+        ephemeral: false
       });
     }
 
@@ -988,7 +954,7 @@ export async function noodleUpgradesInteractionHandler(interaction) {
     }
 
       return null;
-    });
+    }).immediate());
   } catch (e) {
     const code = e?.code ?? e?.message;
     if (code === "LOCK_BUSY" || code === "ERR_LOCK_BUSY") {

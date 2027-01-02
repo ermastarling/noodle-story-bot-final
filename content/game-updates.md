@@ -25,20 +25,57 @@ id: v0-6-0-first-update
 title: Noodle Story v0.6.0 Update
 rollout_summary: true
 ---
-A fresh batch of changes is now live in Noodle Story!
+**A fresh batch of changes is now live in Noodle Story!**
 
-• **Achievements** have arrived! Track 90 shop milestones across bowls served, gardening, fishing & foraging, blessings, quests, broth simmering, tipping, visitors, and more, then **claim your rewards** right from the Achievements menu (open it from your Stats menu or run `/noodle achievements`).
+• **Achievements** have arrived!
+> Track 90 shop milestones across bowls served, gardening, fishing & foraging, blessings, quests, broth simmering, tipping, visitors, and more, then **claim your rewards** right from the Achievements menu (open it from your Stats menu or run `/noodle achievements`).
 
-• **Badge Customization** lets you show off your journey: open Customize menu → **Badges** to equip up to 7 badges each for Milestones, Achievements, and Collections on your profile.
+• **Badge Customization** lets you show off your journey. 
+> Open Customize menu → **Badges** to equip up to 7 badges each for Badge Milestones, Achievements, and Collections on your profile.
 
-• **Daily Menu Customization** is here! Pick up to 10 learned recipes for your shop's order board menu from the new **Menu** button on the Orders Board. Select across multiple pages if you have a lot of recipes, then **Save Menu** (or cancel the draft). You can change your menu once per day after the daily reset.
+• **Daily Menu Customization** is here! 
+> Pick up to 10 learned recipes for your shop's order board menu from the new **Menu** button on the Orders Board. Select across multiple pages if you have a lot of recipes, then **Save Menu** (or cancel the draft). You can change your menu once per day after the daily reset.
 
-• **Weekly Giveaways** now run automatically in the Official Server every Wednesday: one to three contests, each open for a week, with prizes that include coins, coin packs, perks, and VALOR (official server xp). Tap **Enter Giveaway** for a chance to win, each player can win once per week.
+• **Weekly Giveaways** now run automatically in the Official Server every Wednesday.
+> From one to three contests, each open for a week, with prizes that include coins, coin packs, perks, and VALOR (official server xp). Tap **Enter Giveaway** for a chance to win, each player can win once per week.
 
-• A **Work Ping** now appears every two hours in the Official Server to remind you to use `/work` and earn VALOR (server xp).
+> • A **Work Ping** now appears every two hours in the Official Server to remind you to use `/work` and earn VALOR (server xp).
+> • Recipe wording updated, it now says **Discovered** to better match how you find new recipes.
 
-• The Official Server's **Counting Channel** is open: count with the community and reach special milestones to earn coins, REP, SXP, and recipe clues for your shop. A wrong number sends everyone back to 1, so count carefully!
+> • **Coming soon:** a **Counting Channel** in the Official Server where the community counts together and reaches milestones for coins, REP, SXP, and recipe clues. Stay tuned!
 
-• Adjustments were made to shared orders: Shared orders limit how much one party member can contribute, so everyone gets a fair chance to help your party finish together.
+---
+id: v0-7-1
+title: Noodle Story Update: More Ways to Cook, Grow, and Play
+rollout_summary: false
+---
+**A fresh batch of improvements is being served!**
 
-• Recipe wording updated, it now says **Discovered** to better match how you find new recipes.
+• **Introducing Noodle Story Specials!**
+> Eight themed weekend events bring fresh goals and rewards to your shop: **Moonlit Night Market, Forager’s Moon, Community Cook-Off, Golden Ladle Rush, Garden Bloom Festival, Brothmaker’s Weekend, Shared Table Relay, and Dockside Derby.** Visit the **Events** menu to learn more!
+
+• **Noodle Courier**
+> A new rare staff member is ready to help with the dinner rush! Send your Courier to serve cooked bowls that match available orders and earn your usual serving rewards. Level up your Courier to serve more orders per trip.
+
+• **Community Counting Channel**
+> Count together in the Official Server and reach milestones for coins, REP, SXP, and recipe clues for your shop.
+
+• **Quest progress**
+> Missing seasonal quest credit will be compensated to eligible shops. Blessing visits through slash commands count toward related quests and achievements, and both manual and automatic harvests count toward daily harvest quests.
+
+• **Upgrade and recovery flows**
+> Upgrade purchases tell you when you are short on coins, and rescue and sell menus offer more helpful guidance.
+
+• **Cooking menus** make planning easier!
+> Forage and fishing menus show ingredients needed for active orders, just like your market shopping list. Find broths in the Recipes menu, browse alphabetized dropdowns, and select all actionable orders on the current order-board page, up to your order limit.
+
+• **Shared orders**
+> You can now see which party members contributed each ingredient and how much in your current shared order details.
+
+• **Player Settings**
+> Set your in-game preferences from Customize, including reminders, optional menu buttons, and whether party members can start shared orders.
+
+• **Update gifts**
+> When Noodle Story receives a massive update like this one, expect a gift from the developer to claim in the **News** menu.
+
+Let's keep cooking! <:slurp:1490910776863621230>

@@ -1,24 +1,30 @@
 import { SlashCommandBuilder } from "@discordjs/builders";
 import { REST } from "@discordjs/rest";
+import { randomUUID } from "node:crypto";
+import { mutatePlayerWithLock } from "../infra/playerMutation.js";
+import { markPublicResponseResolved, resolvePublicDeferredPlaceholder } from "../infra/interactionErrorResponse.js";
 import discordPkg from "discord.js";
 import {
   openDb,
   getPlayer,
   upsertPlayer,
+  invalidatePlayerCache,
   getServer,
   upsertServer,
   getPlayerStorageServerId,
   getRecentSocialUserIds,
   recordRecentSocialInteraction
 } from "../db/index.js";
-import { withLock } from "../infra/locks.js";
-import { makeIdempotencyKey, getIdempotentResult, putIdempotentResult } from "../infra/idempotency.js";
+import { withLock, withPlayerLocks } from "../infra/locks.js";
+import { makeIdempotencyKey, getIdempotentResult } from "../infra/idempotency.js";
 import { newPlayerProfile, trackLastKitchen } from "../game/player.js";
 import { newServerState } from "../game/server.js";
 import { applySxpLevelUp } from "../game/serve.js";
-import { applyQuestProgress } from "../game/quests.js";
-import { loadAchievementsContent, loadBadgesContent, loadContentBundle, loadEventsContent, loadNewsContent, loadQuestsContent, loadSpecializationsContent } from "../content/index.js";
-import { noodleMainMenuRowNoProfile, displayItemName as _displayItemName, renderProfileEmbed, runNoodle } from "./noodle.js";
+import { applyQuestProgress, buildQuestOptions } from "../game/quests.js";
+import { catchUpTakeoutBeforeQuestCredit } from "../game/takeout.js";
+import { getLearnedRecipes } from "../game/resilience.js";
+import { loadAchievementsContent, loadBadgesContent, loadContentBundle, loadEventsContent, loadNewsContent, loadQuestsContent, loadSettingsCatalog } from "../content/index.js";
+import { displayItemName as _displayItemName, runNoodle } from "./noodle.js";
 import { shouldForceTutorialCommand } from "../game/tutorialRouting.js";
 import {
   grantBlessing,
@@ -28,6 +34,8 @@ import {
   inviteUserToParty,
   leaveParty,
   getParty as _getParty,
+  canStartSharedOrder,
+  canCancelSharedOrder,
   getUserActiveParty,
   renameParty,
   transferPartyLeadership,
@@ -47,24 +55,28 @@ import {
   BLESSING_TYPES,
   clearExpiredBlessings
 } from "../game/social.js";
-import { withEventRecipes } from "../game/events.js";
+import { getActiveEvent, withEventRecipes } from "../game/events.js";
+import { getActionPoints, getLiveSpecial, SCORE_SOURCES } from "../game/specials.js";
+import { creditSpecialPoints, takeSpecialNotices } from "../game/specialsNotices.js";
+import { specialsSchedule } from "../game/specialsSchedule.js";
+import { prepareSpecialTrial } from "../game/specialTrial.js";
+import { resolveEffectiveSeason } from "../game/seasons.js";
+import { buildSettingsMap } from "../settings/resolve.js";
 import { grantEventBadgesForKnownRecipes } from "../game/badges.js";
 import { evaluatePlayerAchievements, hasClaimableAchievementRewards } from "../game/achievements.js";
-import { hasNewShopLevelSpecialization } from "../game/specialization.js";
 import { isFishingIngredientLocked } from "../game/fishing.js";
-import { nowTs, dayKeyUTC, parseYYYYMMDD } from "../util/time.js";
+import { compareNames } from "../util/compareNames.js";
+import { nowTs } from "../util/time.js";
 import { hasUnreadNewsUpdate } from "../util/news.js";
-import { hasDailyRewardAvailable } from "../game/daily.js";
-import { getOrdersMeta } from "../game/orders.js";
 import { shouldRetainPersistentPartyNotice } from "../game/socialNoticeRouting.js";
 import { containsProfanity } from "../util/profanity.js";
 import { normalizeRawContainerPayload } from "../util/rawPayload.js";
-import { theme } from "../ui/theme.js";
 import { getIcon, getButtonEmoji } from "../ui/icons.js";
 import {
   buildComponentsV2PayloadWithNoticeCards,
   MESSAGE_FLAG_IS_COMPONENTS_V2
 } from "../ui/componentsV2.js";
+import { applyMenuPreference } from "../infra/menuPreference.js";
 
 const {
   MessageActionRow,
@@ -91,14 +103,20 @@ const MESSAGE_FLAG_EPHEMERAL = MessageFlags?.Ephemeral ?? (1 << 6);
 const db = openDb();
 const baseContent = loadContentBundle(1);
 const eventsContent = loadEventsContent();
+const settingsCatalog = loadSettingsCatalog();
 const newsContent = loadNewsContent();
 const content = withEventRecipes(baseContent, eventsContent);
-const specializationsContent = loadSpecializationsContent();
 const badgesContent = loadBadgesContent();
 const achievementsContent = loadAchievementsContent();
 const questsContent = loadQuestsContent();
 
 const SHARED_ORDER_MIN_SERVINGS = 5;
+const SHARED_ORDER_SERVING_OPTIONS = [
+  { label: "5 servings", value: "5", description: "Minimum for shared orders" },
+  { label: "10 servings", value: "10", description: "Good for medium parties" },
+  { label: "15 servings", value: "15", description: "Great for full parties" },
+  { label: "20 servings", value: "20", description: "Maximum team effort!" }
+];
 const SHARED_ORDER_REWARD = {
   coinsPerServing: 120,
   repPerServing: 6,
@@ -140,115 +158,19 @@ const LEADERBOARD_TYPES = [
 
 const LEADERBOARD_PAGE_SIZE = 10;
 const GLOBAL_LEADERBOARD_MAX_PLAYERS = 100;
-const CONTRIBUTOR_LOCK_CONCURRENCY = 3;
-const CONTRIBUTOR_LOCK_RETRY_DELAYS_MS = [25, 75, 150];
 const GLOBAL_LEADERBOARD_PROBE_SERVER_ID = "__leaderboard_probe__";
 
-function buildCardSpec() {
-  const embed = {
-    title: "",
-    description: "",
-    color: theme.colors.info,
-    fields: []
-  };
-
-  embed.setTitle = function setTitle(title = "") {
-    this.title = String(title ?? "").trim();
-    return this;
-  };
-  embed.setDescription = function setDescription(description = "") {
-    this.description = String(description ?? "").trim();
-    return this;
-  };
-  embed.setColor = function setColor(color = theme.colors.info) {
-    this.color = color;
-    return this;
-  };
-  embed.addFields = function addFields(...fields) {
-    this.fields = [...(Array.isArray(this.fields) ? this.fields : []), ...fields.flat().filter(Boolean)];
-    return this;
-  };
-  embed.setFields = function setFields(...fields) {
-    this.fields = fields.flat().filter(Boolean);
-    return this;
-  };
-  embed.setFooter = function setFooter(footer = {}) {
-    this.footer = { ...(this.footer ?? {}), ...(footer ?? {}) };
-    return this;
-  };
-  embed.setImage = function setImage(url = "") {
-    this.image = { ...(this.image ?? {}), url: String(url ?? "").trim() };
-    return this;
-  };
-  embed.setThumbnail = function setThumbnail(url = "") {
-    this.thumbnail = { ...(this.thumbnail ?? {}), url: String(url ?? "").trim() };
-    return this;
-  };
-  embed.setURL = function setURL(url = "") {
-    this.url = String(url ?? "").trim();
-    return this;
-  };
-  embed.setTimestamp = function setTimestamp(timestamp = Date.now()) {
-    const date = timestamp instanceof Date ? timestamp : new Date(timestamp);
-    this.timestamp = date.toISOString();
-    return this;
-  };
-
-  return embed;
-}
-
-function cardSpecToTextComponents(card = {}) {
-  const raw = card?.toJSON?.() ?? card ?? {};
+// Container text for one card: the heading, then the description, fields and footer as one text block.
+function buildSocialCard({ title, description, fields = [], footer } = {}) {
+  const clean = (value) => String(value ?? "").trim();
   const components = [];
-  const title = String(raw?.title ?? "").trim();
-  const description = String(raw?.description ?? "").trim();
-
-  if (title) {
-    components.push({ type: 10, content: `## ${title}` });
-  }
-
-  const textBlocks = [];
-  if (description) {
-    textBlocks.push(description);
-  }
-
-  const fields = Array.isArray(raw?.fields) ? raw.fields : [];
-  for (const field of fields) {
-    const name = String(field?.name ?? "").trim();
-    const value = String(field?.value ?? "").trim();
-    if (!name && !value) continue;
-    if (name && value) {
-      textBlocks.push(`**${name}**\n${value}`);
-    } else {
-      textBlocks.push(name || value);
-    }
-  }
-
-  const footerText = String(raw?.footer?.text ?? "").trim();
-  const sanitizedFooterText = footerText
-    .split("•")
-    .map((segment) => String(segment ?? "").trim())
-    .filter((segment) => segment && !/^owner\s*:/i.test(segment))
-    .join(" • ")
-    .trim();
-  if (sanitizedFooterText) {
-    textBlocks.push(sanitizedFooterText);
-  }
-
-  if (textBlocks.length > 0) {
-    components.push({ type: 10, content: textBlocks.join("\n\n") });
-  }
-
-  const imageUrl = String(raw?.image?.url ?? "").trim();
-  if (imageUrl) {
-    components.push({ type: 12, items: [{ media: { url: imageUrl } }] });
-  }
-
-  const thumbnailUrl = String(raw?.thumbnail?.url ?? "").trim();
-  if (thumbnailUrl) {
-    components.push({ type: 12, items: [{ media: { url: thumbnailUrl } }] });
-  }
-
+  if (clean(title)) components.push({ type: 10, content: `## ${clean(title)}` });
+  const blocks = [
+    clean(description),
+    ...fields.filter(Boolean).map(({ name, value }) => [clean(name) && `**${clean(name)}**`, clean(value)].filter(Boolean).join("\n")),
+    clean(footer)
+  ].filter(Boolean);
+  if (blocks.length) components.push({ type: 10, content: blocks.join("\n\n") });
   return components;
 }
 
@@ -458,18 +380,22 @@ function buildLeaderboardView({ leaderboardPage, userId, ownerUser: _ownerUser, 
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:leaderboard:${userId}:${getLeaderboardTypeIndex("bowls")}:${safePage}`)
       .setLabel("Bowls Served")
+      .setEmoji(getButtonEmoji("bowl"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("bowls") ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:leaderboard:${userId}:${getLeaderboardTypeIndex("coins")}:${safePage}`)
       .setLabel("Top Coin")
+      .setEmoji(getButtonEmoji("coins"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("coins") ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:leaderboard:${userId}:${getLeaderboardTypeIndex("rep")}:${safePage}`)
       .setLabel("Top Rep")
+      .setEmoji(getButtonEmoji("rep"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("rep") ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:leaderboard:${userId}:${getLeaderboardTypeIndex("shop_level")}:${safePage}`)
       .setLabel("Shop Level")
+      .setEmoji(getButtonEmoji("level_up"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("shop_level") ? ButtonStyle.Primary : ButtonStyle.Secondary)
   );
 
@@ -544,18 +470,22 @@ function buildGlobalLeaderboardView({ leaderboardPage, userId, ownerUser: _owner
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:global_leaderboard:${userId}:${getLeaderboardTypeIndex("bowls")}:${safePage}`)
       .setLabel("Bowls Served")
+      .setEmoji(getButtonEmoji("bowl"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("bowls") ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:global_leaderboard:${userId}:${getLeaderboardTypeIndex("coins")}:${safePage}`)
       .setLabel("Top Coin")
+      .setEmoji(getButtonEmoji("coins"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("coins") ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:global_leaderboard:${userId}:${getLeaderboardTypeIndex("rep")}:${safePage}`)
       .setLabel("Top Rep")
+      .setEmoji(getButtonEmoji("rep"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("rep") ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle-social:nav:global_leaderboard:${userId}:${getLeaderboardTypeIndex("shop_level")}:${safePage}`)
       .setLabel("Shop Level")
+      .setEmoji(getButtonEmoji("level_up"))
       .setStyle(safeIndex === getLeaderboardTypeIndex("shop_level") ? ButtonStyle.Primary : ButtonStyle.Secondary)
   );
 
@@ -577,88 +507,6 @@ function buildGlobalLeaderboardView({ leaderboardPage, userId, ownerUser: _owner
 /* ------------------------------------------------------------------ */
 /*  UI Button Helpers                                                  */
 /* ------------------------------------------------------------------ */
-
-function ownerFooterText(userOrMember) {
-  const member = userOrMember?.user ? userOrMember : null;
-  const fallbackUser = member?.user ?? userOrMember;
-  const displayName = member?.displayName ?? userOrMember?.displayName ?? userOrMember?.nickname ?? null;
-  const tag = fallbackUser?.tag ?? fallbackUser?.username ?? "Unknown";
-  const name = displayName ?? fallbackUser?.globalName ?? tag;
-  return `Owner: ${name}`;
-}
-
-function applyOwnerFooter(embed, user) {
-  if (embed && user) {
-    embed.setFooter({ text: ownerFooterText(user) });
-  }
-  return embed;
-}
-
-function hasGreenButton(components) {
-  const rows = Array.isArray(components) ? components : (components ? [components] : []);
-  for (const row of rows) {
-    const rowJson = row?.toJSON ? row.toJSON() : row;
-    const comps = row?.components ?? rowJson?.components ?? [];
-    for (const comp of comps) {
-      const style = comp?.style ?? comp?.data?.style;
-      if (style === ButtonStyle.Success || style === 3) return true;
-      if (typeof style === "string" && style.toLowerCase() === "success") return true;
-    }
-  }
-  return false;
-}
-
-function applyGreenButtonFooter(embeds, components) {
-  if (!Array.isArray(embeds) || embeds.length === 0) return embeds;
-  if (!hasGreenButton(components)) return embeds;
-
-  const note = "Tip: Tap the green button(s) to continue.";
-  return embeds.map((embed) => {
-    const footerText = embed?.footer?.text ?? embed?.data?.footer?.text ?? "";
-    if (footerText.includes("green button")) return embed;
-    const nextText = footerText ? `${footerText} • ${note}` : note;
-    if (typeof embed?.setFooter === "function") {
-      embed.setFooter({ text: nextText });
-    } else if (embed?.data) {
-      embed.data.footer = { ...(embed.data.footer ?? {}), text: nextText };
-    } else if (embed) {
-      embed.footer = { ...(embed.footer ?? {}), text: nextText };
-    }
-    return embed;
-  });
-}
-
-function buildMarketRefreshFooterText(existingFooterText, marketRestockMs, nowMs = Date.now()) {
-  if (!marketRestockMs) return existingFooterText;
-  if (existingFooterText?.toLowerCase?.().includes("market restock:")) return existingFooterText;
-
-  const locale = "en-US";
-  const dateText = new Date(marketRestockMs).toLocaleString(locale, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit"
-  });
-
-  const diffMs = marketRestockMs - nowMs;
-  const absMinutes = Math.round(Math.abs(diffMs) / 60000);
-  let _relativeText = "";
-  if (absMinutes === 0) {
-    _relativeText = "now";
-  } else if (absMinutes < 60) {
-    _relativeText = `${absMinutes} min ${diffMs >= 0 ? "from now" : "ago"}`;
-  } else {
-    const hours = Math.round(absMinutes / 60);
-    const mins = absMinutes % 60;
-    const hourPart = `${hours} hr${hours === 1 ? "" : "s"}`;
-    const minPart = mins ? ` ${mins} min` : "";
-    _relativeText = `${hourPart}${minPart} ${diffMs >= 0 ? "from now" : "ago"}`;
-  }
-
-  const marketText = `New Orders Arrive: ${dateText}`;
-  return existingFooterText ? `${existingFooterText} • ${marketText}` : marketText;
-}
 
 function hasProjectedAchievementRewards(player) {
   if (!player || typeof player !== "object") return false;
@@ -783,10 +631,15 @@ function formatRecentUserHandle(interaction, targetUserId) {
   return handle.length > 100 ? `${handle.slice(0, 97)}...` : handle;
 }
 
+function byRecentUserName(interaction) {
+  return (a, b) => compareNames(formatRecentUserOptionLabel(interaction, a), formatRecentUserOptionLabel(interaction, b));
+}
+
 function buildRecentUserOptions(interaction, targetUserIds, { descriptionPrefix = "Pick recent player" } = {}) {
   return targetUserIds
     .filter((id) => id && String(id).length > 0)
     .slice(0, RECENT_SOCIAL_PICKER_LIMIT)
+    .sort(byRecentUserName(interaction))
     .map((id) => ({
       label: formatRecentUserOptionLabel(interaction, id),
       value: String(id),
@@ -856,27 +709,21 @@ function buildRecentPickerPayload(interaction, {
   title,
   verb,
   sourceMessageId,
-  page = 0,
-  color = theme.colors.info
+  page = 0
 }) {
-  const targetIds = getRecentTargetIds(serverId, userId, { limit: RECENT_SOCIAL_PICKER_MAX_RESULTS });
+  const targetIds = getRecentTargetIds(serverId, userId, { limit: RECENT_SOCIAL_PICKER_MAX_RESULTS })
+    .sort(byRecentUserName(interaction));
   const { safePage, totalPages, pageIds } = getRecentPickerPage(targetIds, page);
   const options = buildRecentUserOptions(interaction, pageIds, { descriptionPrefix: `${verb} recent player` });
   const hasOptions = options.length > 0;
 
-  const embed = buildCardSpec()
-    .setTitle(title)
-    .setDescription(hasOptions
+  const card = buildSocialCard({
+    title,
+    description: hasOptions
       ? `Pick a recent player to ${verb.toLowerCase()}.`
-      : "No recent players yet.")
-    .setColor(color);
-  applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-  if (totalPages > 1) {
-    const footerText = embed?.footer?.text ?? embed?.data?.footer?.text ?? "";
-    const pageText = `Page ${safePage + 1}/${totalPages}`;
-    embed.setFooter({ text: footerText ? `${footerText} • ${pageText}` : pageText });
-  }
+      : "No recent players yet.",
+    footer: totalPages > 1 ? `Page ${safePage + 1}/${totalPages}` : ""
+  });
 
   const select = new StringSelectMenuBuilder()
     .setCustomId(`noodle-social:select:recent_target:${userId}:${mode}:${sourceMessageId ?? "none"}`)
@@ -895,16 +742,23 @@ function buildRecentPickerPayload(interaction, {
   components.push(socialMainMenuRow(userId, { serverId }));
 
   return {
-    mainComponents: cardSpecToTextComponents(embed),
+    mainComponents: card,
     notices: [],
     components
   };
 }
 
+function blessButton(userId) {
+  return new ButtonBuilder()
+    .setCustomId(`noodle-social:action:bless:${userId}`)
+    .setLabel("Bless").setEmoji(getButtonEmoji("bless"))
+    .setStyle(ButtonStyle.Secondary);
+}
+
 /**
  * Party action buttons (conditional based on party state)
  */
-function partyActionRow(userId, inParty, isPartyLeader, hasActiveSharedOrder = false) {
+function partyActionRow(userId, inParty, isPartyLeader, hasActiveSharedOrder = false, canStartOrder = isPartyLeader) {
   const components = [];
 
   // Tip + Bless buttons (always available from party menu)
@@ -913,14 +767,11 @@ function partyActionRow(userId, inParty, isPartyLeader, hasActiveSharedOrder = f
       .setCustomId(`noodle-social:action:tip:${userId}`)
       .setLabel("Tip").setEmoji(getButtonEmoji("tips"))
       .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(`noodle-social:action:bless:${userId}`)
-      .setLabel("Bless").setEmoji(getButtonEmoji("bless"))
-      .setStyle(ButtonStyle.Secondary)
+    blessButton(userId)
   );
   
-  // Shared Order button: leader always sees it, members only if active shared order exists
-  if (isPartyLeader || hasActiveSharedOrder) {
+  // Shared Order button: shown to everyone who can start an order, and to all members while one is active
+  if (canStartOrder || hasActiveSharedOrder) {
     components.push(
       new ButtonBuilder()
         .setCustomId(`noodle-social:action:shared_order:${userId}`)
@@ -952,10 +803,10 @@ function partyActionRow(userId, inParty, isPartyLeader, hasActiveSharedOrder = f
   return new ActionRowBuilder().addComponents(components);
 }
 
-function sharedOrderActionRow(userId, hasActiveOrder, isPartyLeader, canComplete = false) {
+function sharedOrderActionRow(userId, party, activeOrder, canComplete = false) {
   const components = [];
 
-  if (hasActiveOrder) {
+  if (activeOrder) {
     components.push(
       new ButtonBuilder()
         .setCustomId(`noodle-social:action:shared_order_contribute:${userId}`)
@@ -963,14 +814,16 @@ function sharedOrderActionRow(userId, hasActiveOrder, isPartyLeader, canComplete
         .setStyle(ButtonStyle.Secondary)
     );
 
-    if (isPartyLeader) {
+    if (canCancelSharedOrder(party, activeOrder, userId)) {
       components.push(
         new ButtonBuilder()
           .setCustomId(`noodle-social:action:shared_order_cancel:${userId}`)
           .setLabel("Cancel Order").setEmoji(getButtonEmoji("broom"))
           .setStyle(ButtonStyle.Danger)
       );
+    }
 
+    if (party.leader_user_id === userId) {
       components.push(
         new ButtonBuilder()
           .setCustomId(`noodle-social:action:shared_order_refresh:${userId}`)
@@ -988,7 +841,7 @@ function sharedOrderActionRow(userId, hasActiveOrder, isPartyLeader, canComplete
       }
     }
   } else {
-    if (isPartyLeader) {
+    if (canStartSharedOrder(party, userId)) {
       components.push(
         new ButtonBuilder()
           .setCustomId(`noodle-social:action:shared_order_create:${userId}`)
@@ -1024,19 +877,39 @@ function buildSharedOrderProgress({ recipe, servings, contributions }) {
   return { items, isComplete };
 }
 
-function getSharedOrderTotalRequiredUnits(recipe, servings) {
-  const normalizedServings = Math.max(0, Math.floor(Number(servings) || 0));
-  return (recipe?.ingredients ?? []).reduce((total, ingredient) => {
-    const quantity = Number(ingredient?.qty);
-    return total + (Number.isFinite(quantity) && quantity > 0 ? quantity * normalizedServings : 0);
-  }, 0);
+function formatSharedOrderContributionError(error) {
+  console.error("Shared order contribution failed:", error);
+  return `${getIcon("error")} Something went wrong. Please try again or return to the menu.`;
 }
 
-function formatSharedOrderContributionError(error) {
-  if (error?.code === "SHARED_ORDER_MEMBER_CAP") {
-    return `${getIcon("warning")} You've reached the maximum allowed contribution for one party member in this shared order, your party members can help with the rest!`;
-  }
-  return `${getIcon("error")} ${error?.message || "Unable to record contribution."}`;
+const SHARED_ORDER_PLAYER_ERRORS = new Set([
+  "Your shop is already busy. Try again in a moment.",
+  "The order isn’t complete yet. Add all required ingredients first."
+]);
+
+function sharedOrderActionErrorMessage(error, label) {
+  if (error?.code === "ERR_LOCK_BUSY") return cozyError(error);
+  if (SHARED_ORDER_PLAYER_ERRORS.has(error?.message)) return error.message;
+  console.error(label, error);
+  return "Something went wrong. Please try again or return to the menu.";
+}
+
+// Party rules the player can act on. Anything else is unexpected: log it and show the standard text.
+const PARTY_PLAYER_ERRORS = new Set([
+  "Party not found or inactive",
+  "Party is full",
+  "Already a party member",
+  "Not a member of this party",
+  "User is not an active party member",
+  "User is already a party member",
+  "Party ID is ambiguous. Provide more characters or include the server_id."
+]);
+
+function partyActionErrorMessage(error) {
+  if (error?.code === "ERR_LOCK_BUSY") return cozyError(error);
+  if (PARTY_PLAYER_ERRORS.has(error?.message)) return error.message;
+  console.error("Party action failed:", error);
+  return "Something went wrong. Please try again or return to the menu.";
 }
 
 function getSharedOrderVisibleIngredients(player, recipe) {
@@ -1051,51 +924,116 @@ function buildSharedOrderUiProgress({ player, recipe, servings, contributions })
   return { items, isComplete };
 }
 
-function getSharedOrderIngredientLimit(recipe, player = null) {
-  const ingredientCount = player
-    ? getSharedOrderVisibleIngredients(player, recipe).length
-    : (Array.isArray(recipe?.ingredients) ? recipe.ingredients.length : 0);
-  if (ingredientCount === 3) return 2;
-  if (ingredientCount === 2) return 1;
-  return Infinity;
-}
-
-function sleepMs(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function withLockRetry(dbRef, key, owner, ttlMs, fn) {
-  for (let attempt = 0; attempt <= CONTRIBUTOR_LOCK_RETRY_DELAYS_MS.length; attempt++) {
-    try {
-      return await withLock(dbRef, key, owner, ttlMs, fn);
-    } catch (err) {
-      const isBusy = err?.code === "ERR_LOCK_BUSY";
-      if (!isBusy || attempt >= CONTRIBUTOR_LOCK_RETRY_DELAYS_MS.length) throw err;
-      await sleepMs(CONTRIBUTOR_LOCK_RETRY_DELAYS_MS[attempt]);
-    }
-  }
-  throw new Error("ERR_LOCK_BUSY");
-}
-
-async function runWithConcurrency(taskFactories, maxConcurrent) {
-  if (!taskFactories.length) return;
-  const limit = Math.max(1, Number(maxConcurrent) || 1);
-  for (let i = 0; i < taskFactories.length; i += limit) {
-    const chunk = taskFactories.slice(i, i + limit).map((factory) => factory());
-    await Promise.all(chunk);
+function assertPlayerLocksHeld(userIds, owner, message = "Your shop is already busy. Try again in a moment.") {
+  const lockExists = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?");
+  for (const id of userIds) {
+    if (!lockExists.get(`lock:user:${id}`, owner, nowTs())) throw new Error(message);
   }
 }
 
-function getUserIngredientSlots(contributions, userId) {
-  return new Set(
-    (contributions ?? [])
-      .filter((c) => c?.user_id === userId && c?.ingredient_id)
-      .map((c) => c.ingredient_id)
-  );
+function contributionSignature(entries) {
+  return entries
+    .map((entry) => JSON.stringify([entry.user_id, entry.ingredient_id, entry.quantity]))
+    .sort()
+    .join("\n");
 }
 
 function hasNonLeaderContributor(contributions, leaderUserId) {
   return (contributions ?? []).some((c) => c?.user_id && c.user_id !== leaderUserId);
+}
+
+const SHARED_ORDER_NEEDS_CONTRIBUTOR_TEXT = "At least one other party member must contribute before the leader can complete this shared order.";
+
+function sharedOrderItemName(ingredientId) {
+  return content.items[ingredientId]?.name || `Item #${ingredientId}`;
+}
+
+// Party size caps the usual list; people who contributed and left can make it longer.
+const MAX_LISTED_CONTRIBUTORS = 8;
+
+function formatContributors(entries) {
+  const listed = entries.slice(0, MAX_LISTED_CONTRIBUTORS).map((entry) => `<@${entry.user_id}> **${entry.quantity}**`);
+  const rest = entries.slice(MAX_LISTED_CONTRIBUTORS);
+  if (rest.length) {
+    listed.push(`…and **${rest.length}** more (**${rest.reduce((sum, entry) => sum + entry.quantity, 0)}**)`);
+  }
+  return listed.join(" · ");
+}
+
+// Every party member sees every contribution, also of Fishing ingredients they have not unlocked.
+function buildSharedOrderCard({ recipe, sharedOrder, uiProgress, canComplete, contributions }) {
+  const servings = sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS;
+  const byIngredient = new Map();
+  for (const entry of contributions) {
+    byIngredient.set(entry.ingredient_id, [...(byIngredient.get(entry.ingredient_id) ?? []), entry]);
+  }
+  const visibleIds = new Set(uiProgress.items.map((item) => item.ingredientId));
+  const recipeItems = buildSharedOrderProgress({ recipe, servings, contributions }).items;
+  const ingredientLines = recipeItems
+    .filter((item) => visibleIds.has(item.ingredientId) || byIngredient.has(item.ingredientId))
+    .map((item) => {
+      const bar = item.remaining > 0
+        ? `[${item.contributed}/${item.required}]`
+        : `${getIcon("status_complete")} [${item.required}/${item.required}]`;
+      const contributors = byIngredient.get(item.ingredientId) ?? [];
+      return `${sharedOrderItemName(item.ingredientId)} ${bar}${contributors.length ? `\n-# ${formatContributors(contributors)}` : ""}`;
+    }).join("\n");
+  return buildSocialCard({
+    title: `${getIcon("serve")} Shared Order • ${recipe.name}`,
+    description: `**Recipe**: ${recipe.name}\n**Servings**: ${servings}`,
+    fields: [
+      { name: `${getIcon("ingredient_capacity")} Ingredients`, value: ingredientLines || "No ingredients" },
+      { name: "Status", value: sharedOrderStatusText({ isComplete: uiProgress.isComplete, canComplete }) }
+    ]
+  });
+}
+
+function buildSocialStatsCard({ userId, tipStats, party, blessing }) {
+  let partyText = "Not in a party";
+  if (party) {
+    const memberInfo = party.members.find((member) => member.user_id === userId);
+    partyText = `**${party.party_name}**\nYour contributions: ${memberInfo?.contribution_points || 0} points`;
+  }
+  let blessingText = "None";
+  if (blessing) {
+    const remainingHours = Math.max(0, Math.ceil((blessing.expires_at - nowTs()) / (60 * 60 * 1000)));
+    const blessingNames = {
+      discovery_chance_add: "Enhanced Discovery",
+      limited_time_window_add: "Extended Time Window",
+      quality_shift: "Quality Boost",
+      npc_weight_mult: "Customer Favor",
+      coin_bonus: "Coin Bonus",
+      rep_bonus: "Reputation Bonus"
+    };
+    blessingText = `**${blessingNames[blessing.type] || blessing.type}**\nExpires in: ${remainingHours} hour${remainingHours !== 1 ? "s" : ""}`;
+  }
+  return buildSocialCard({
+    title: `${getIcon("stats")} Your Social Stats`,
+    fields: [
+      {
+        name: `${getIcon("tips")} Tips`,
+        value: `Sent: ${tipStats.sent.count} tips (${tipStats.sent.total}c)\nReceived: ${tipStats.received.count} tips (${tipStats.received.total}c)`
+      },
+      { name: `${getIcon("party")} Party`, value: partyText },
+      { name: `${getIcon("bless")} Active Blessing`, value: blessingText }
+    ]
+  });
+}
+
+function sharedOrderStatusText({ isComplete, canComplete }) {
+  if (canComplete) return `${getIcon("status_complete")} Ready to complete!`;
+  if (isComplete) return `${getIcon("hourglass")} ${SHARED_ORDER_NEEDS_CONTRIBUTOR_TEXT}`;
+  return `${getIcon("hourglass")} In progress...`;
+}
+
+// Without this guard a leader could cover every ingredient alone, leaving no way for another member to contribute.
+function leaderWouldSoloCompleteOrder({ progress, ingredientId, quantity, userId, leaderUserId, contributions }) {
+  if (userId !== leaderUserId || hasNonLeaderContributor(contributions, leaderUserId)) return false;
+  return progress.items.every((item) => item.remaining - (item.ingredientId === ingredientId ? quantity : 0) <= 0);
+}
+
+function sharedOrderSoloLeaderMessage() {
+  return `${getIcon("warning")} Leave some of the ingredients for another party member. ${SHARED_ORDER_NEEDS_CONTRIBUTOR_TEXT}`;
 }
 
 function buildSharedOrderQuantityChoices(maxQuantity) {
@@ -1138,13 +1076,13 @@ function buildSharedOrderQuantityRow({ userId, ingredientId, maxQuantity }) {
   );
 }
 
-function getCommonPartyRecipes(db, serverId, party) {
+function getCommonPartyRecipes(db, serverId, party, { fresh = false } = {}) {
   const memberIds = Array.isArray(party?.members) ? party.members.map((m) => m.user_id) : [];
   let common = null;
 
   for (const memberId of memberIds) {
-    const memberPlayer = getPlayer(db, serverId, memberId);
-    const knownSet = new Set(Array.isArray(memberPlayer?.known_recipes) ? memberPlayer.known_recipes : []);
+    const memberPlayer = getPlayer(db, serverId, memberId, { fresh });
+    const knownSet = new Set(getLearnedRecipes(memberPlayer ?? {}));
 
     if (common === null) {
       common = new Set(knownSet);
@@ -1171,10 +1109,7 @@ function partyCreationRow(userId) {
       .setCustomId(`noodle-social:action:tip:${userId}`)
       .setLabel("Tip").setEmoji(getButtonEmoji("tips"))
       .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(`noodle-social:action:bless:${userId}`)
-      .setLabel("Bless").setEmoji(getButtonEmoji("bless"))
-      .setStyle(ButtonStyle.Secondary),
+    blessButton(userId),
     new ButtonBuilder()
       .setCustomId(`noodle-social:action:party_create:${userId}`)
       .setLabel("Create Party").setEmoji(getButtonEmoji("party"))
@@ -1290,15 +1225,12 @@ function convertPayloadToComponentsV2(interaction, payload = {}) {
   const hasSourceNativeComponents = Array.isArray(payload?.mainComponents) || Array.isArray(payload?.notices);
   const safeContent = String(payload?.content ?? "").trim();
   const contentComponent = safeContent ? [{ type: 10, content: safeContent }] : [];
-  const embedComponents = Array.isArray(payload?.embeds)
-    ? payload.embeds.flatMap((embed) => cardSpecToTextComponents(embed))
-    : [];
   if (hasSourceNativeComponents) {
     const explicitMainComponents = Array.isArray(payload?.mainComponents) ? payload.mainComponents : [];
     const normalizedRows = normalizeLegacyComponentRows(payload?.components);
     const isEphemeral = payload?.ephemeral === true || ((Number(payload?.flags) & (1 << 6)) !== 0);
     const built = buildComponentsV2PayloadWithNoticeCards({
-      mainComponents: [...contentComponent, ...embedComponents, ...explicitMainComponents, ...normalizedRows],
+      mainComponents: [...contentComponent, ...explicitMainComponents, ...normalizedRows],
       notices: Array.isArray(payload?.notices) ? payload.notices : [],
       ownerId: interaction?.user?.id ?? payload?.ownerId,
       ephemeral: isEphemeral
@@ -1312,7 +1244,7 @@ function convertPayloadToComponentsV2(interaction, payload = {}) {
   }
 
   const built = buildComponentsV2PayloadWithNoticeCards({
-    mainComponents: [...contentComponent, ...embedComponents, ...normalizeLegacyComponentRows(payload?.components)],
+    mainComponents: [...contentComponent, ...normalizeLegacyComponentRows(payload?.components)],
     notices: [],
     ownerId: interaction?.user?.id ?? payload.ownerId,
     ephemeral: payload.ephemeral === true || ((Number(payload.flags) & (1 << 6)) !== 0)
@@ -1326,28 +1258,61 @@ function convertPayloadToComponentsV2(interaction, payload = {}) {
 }
 
 export function normalizePayloadForReply(interaction, payload = {}) {
+  return applyMenuPreference(db, interaction, convertPayloadToComponentsV2(interaction, payload));
+}
+
+function catchUpTakeout(player, { userId, serverId, server, now = nowTs() }) {
+  catchUpTakeoutBeforeQuestCredit(player, {
+    userId, serverId, server, now, content, questsContent, eventsContent,
+    settings: buildSettingsMap(settingsCatalog, server.settings)
+  });
+}
+
+// Returns whether the profile changed, so that callers save it.
+function refreshSocialProfile(player) {
+  const hadBlessing = Boolean(player.social?.active_blessing);
+  clearExpiredBlessings(player);
+  const grantedBadges = grantEventBadgesForKnownRecipes(player, content, badgesContent);
+  return grantedBadges.length > 0 || (hadBlessing && !player.social.active_blessing);
+}
+
+async function prepareSocialPayload(interaction, payload = {}) {
   const serverId = interaction?.guildId;
   const userId = interaction?.user?.id;
   let sourcePayload = payload;
 
   if (db && serverId && userId) {
-    const player = ensurePlayer(serverId, userId);
-    const { notices, changed } = resolvePersistentV2NoticeCards(player, resolveSocialMenuKey(interaction));
-    if (notices.length > 0) {
-      sourcePayload = applyPersistentNoticeCards(sourcePayload, notices);
-    }
-    if (changed) {
-      upsertPlayer(db, serverId, userId, player, null, player.schema_version);
+    try {
+      const noticeState = await mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true }, (player, { isNew }) => {
+        const refreshed = refreshSocialProfile(player);
+        const specials = takeSpecialNotices(db, player, { serverId, userId, now: nowTs(), bundle: content });
+        for (const card of specials.cards) queuePersistentV2NoticeCard(player, card);
+        const result = resolvePersistentV2NoticeCards(player, resolveSocialMenuKey(interaction));
+        return { result, save: result.changed || refreshed || specials.changed || isNew };
+      });
+      if (noticeState.notices.length > 0) {
+        sourcePayload = applyPersistentNoticeCards(sourcePayload, noticeState.notices);
+      }
+    } catch (error) {
+      if (error?.code !== "ERR_LOCK_BUSY") throw error;
+      console.warn("Social notice delivery deferred: player profile is busy.", { serverId, userId });
     }
   }
 
-  return convertPayloadToComponentsV2(interaction, sourcePayload);
+  return normalizePayloadForReply(interaction, sourcePayload);
 }
 
 function isInvalidComponentTypeError(error) {
   const message = String(error?.message ?? "");
   return String(error?.code ?? "") === "INVALID_TYPE"
     || message.includes("valid MessageComponentType");
+}
+
+function isWebhookTokenUnavailableError(error) {
+  const message = String(error?.message ?? "").toLowerCase();
+  return Number(error?.code) === 500
+    && message.includes("token")
+    && message.includes("unavailable to the client");
 }
 
 function isUnknownWebhookError(error) {
@@ -1381,19 +1346,22 @@ async function rawWebhookEditOriginal(interaction, payload) {
     throw new Error("Raw webhook edit unavailable: missing client api/applicationId/token");
   }
   ensureInteractionClientToken(interaction, "socialRawWebhookEditOriginal");
+  let result;
   try {
-    return await interaction.client.api
+    result = await interaction.client.api
       .webhooks(applicationId, token)
       .messages("@original")
-      .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral }) });
+      .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
   } catch (error) {
     if (!isWebhookTokenUnavailableError(error)) throw error;
     if (!ensureInteractionClientToken(interaction, "socialRawWebhookEditOriginal:retry")) throw error;
-    return interaction.client.api
+    result = await interaction.client.api
       .webhooks(applicationId, token)
       .messages("@original")
-      .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral }) });
+      .patch({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
   }
+  markPublicResponseResolved(interaction);
+  return result;
 }
 
 async function rawWebhookFollowUp(interaction, payload) {
@@ -1406,14 +1374,37 @@ async function rawWebhookFollowUp(interaction, payload) {
   try {
     return await interaction.client.api
       .webhooks(applicationId, token)
-      .post({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral }) });
+      .post({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
   } catch (error) {
     if (!isWebhookTokenUnavailableError(error)) throw error;
     if (!ensureInteractionClientToken(interaction, "socialRawWebhookFollowUp:retry")) throw error;
     return interaction.client.api
       .webhooks(applicationId, token)
-      .post({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral }) });
+      .post({ data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL }) });
   }
+}
+
+// discord.js v13 rejects Components V2 types in reply(), so send the initial response as a raw interaction callback.
+async function rawInteractionReply(interaction, payload) {
+  ensureInteractionClientToken(interaction, "socialRawInteractionReply");
+  const result = await interaction.client.api
+    .interactions(interaction.id, interaction.token)
+    .callback.post({
+      data: {
+        type: 4,
+        data: normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL })
+      }
+    });
+  interaction.replied = true;
+  return result;
+}
+
+// Initial reply that is safe for both classic and Components V2 payloads.
+async function replyInitial(interaction, payload) {
+  if (isComponentsV2Payload(payload) && canUseRawWebhookResponse(interaction)) {
+    return rawInteractionReply(interaction, payload);
+  }
+  return interaction.reply(payload);
 }
 
 function canUseRawWebhookResponse(interaction) {
@@ -1422,7 +1413,7 @@ function canUseRawWebhookResponse(interaction) {
 }
 
 export async function sendEphemeralFollowUp(interaction, payload = {}) {
-  const followUpPayload = { ...payload, flags: MessageFlags.Ephemeral, ephemeral: true };
+  const followUpPayload = { ...payload, flags: Number(payload.flags || 0) | MESSAGE_FLAG_EPHEMERAL, ephemeral: true };
   const isV2FollowUpPayload = isComponentsV2Payload(followUpPayload);
 
   if (isV2FollowUpPayload && canUseRawWebhookResponse(interaction)) {
@@ -1430,7 +1421,7 @@ export async function sendEphemeralFollowUp(interaction, payload = {}) {
       return await rawWebhookFollowUp(interaction, followUpPayload);
     } catch (error) {
       if (isUnknownWebhookError(error) || isUnknownInteractionError(error)) {
-        return null;
+        throw error;
       }
       // Preserve prior behavior for non-webhook failures by falling back once.
     }
@@ -1440,27 +1431,30 @@ export async function sendEphemeralFollowUp(interaction, payload = {}) {
     return await interaction.followUp(followUpPayload);
   } catch (error) {
     if (isV2FollowUpPayload && isInvalidComponentTypeError(error) && canUseRawWebhookResponse(interaction)) {
-      try {
-        return await rawWebhookFollowUp(interaction, followUpPayload);
-      } catch (rawError) {
-        if (isUnknownWebhookError(rawError) || isUnknownInteractionError(rawError)) {
-          return null;
-        }
-        throw rawError;
-      }
-    }
-    if (isUnknownWebhookError(error) || isUnknownInteractionError(error)) {
-      return null;
+      return rawWebhookFollowUp(interaction, followUpPayload);
     }
     throw error;
   }
+}
+
+async function sendDeferredSocialPrivateResponse(interaction, payload) {
+  const isSlash = interaction.isChatInputCommand?.() || interaction.isCommand?.();
+  const isModal = interaction.isModalSubmit?.();
+  if ((isSlash || isModal) && interaction.deferred && !interaction.replied && interaction.ephemeral === true) {
+    return sendSocialPayload(interaction, payload);
+  }
+  // Only a slash or modal reply placeholder is dismissed; a component's source message is never deleted.
+  if ((isSlash || (isModal && interaction.ephemeral === false)) && interaction.deferred && !interaction.replied) {
+    await resolvePublicDeferredPlaceholder(interaction);
+  }
+  return sendEphemeralFollowUp(interaction, payload);
 }
 
 async function rawChannelEditMessage(interaction, channelId, messageId, payload) {
   if (!interaction?.client?.api || !channelId || !messageId) {
     throw new Error("Raw channel message edit unavailable: missing client api/channelId/messageId");
   }
-  const data = normalizeRawContainerPayload(payload, { ephemeralFlag: MessageFlags.Ephemeral });
+  const data = normalizeRawContainerPayload(payload, { ephemeralFlag: MESSAGE_FLAG_EPHEMERAL });
   ensureInteractionClientToken(interaction, "socialRawChannelEditMessage");
 
   try {
@@ -1498,7 +1492,8 @@ async function sendSocialPayload(interaction, payload = {}) {
   if (interaction.deferred || interaction.replied) {
     try {
       return await rawWebhookEditOriginal(interaction, finalPayload);
-    } catch {
+    } catch (error) {
+      if (isUnknownWebhookError(error) || isUnknownInteractionError(error)) throw error;
       try {
         return await interaction.editReply(finalPayload);
       } catch (e) {
@@ -1519,9 +1514,10 @@ async function sendSocialPayload(interaction, payload = {}) {
       await interaction.deferReply({ ephemeral: isEphemeral });
     }
     return await rawWebhookEditOriginal(interaction, finalPayload);
-  } catch {
+  } catch (error) {
+    if (isUnknownWebhookError(error) || isUnknownInteractionError(error)) throw error;
     try {
-      return await interaction.reply(finalPayload);
+      return await replyInitial(interaction, finalPayload);
     } catch (e) {
       if (isInvalidComponentTypeError(e)) {
         if (!interaction.deferred && !interaction.replied) {
@@ -1542,7 +1538,8 @@ async function sendSocialPayload(interaction, payload = {}) {
  * Commit a component interaction response
  */
 async function componentCommit(interaction, opts) {
-  const normalizedPayload = normalizePayloadForReply(interaction, opts ?? {});
+  const { reopenOnTargetFailure = false, ...inputPayload } = opts ?? {};
+  const normalizedPayload = await prepareSocialPayload(interaction, inputPayload);
   const { ephemeral, targetMessageId, targetChannelId, ...rest } = normalizedPayload ?? {};
   const isMessageComponent = (
     (typeof interaction.isMessageComponent === "function" && interaction.isMessageComponent())
@@ -1551,25 +1548,16 @@ async function componentCommit(interaction, opts) {
       || Boolean(interaction?.isSelectMenu?.())
   );
 
-  if (ephemeral) {
+  if (ephemeral || (Number(rest.flags || 0) & MESSAGE_FLAG_EPHEMERAL) !== 0) {
     if (interaction.deferred || interaction.replied) {
-      if (!isMessageComponent) {
-        try {
-          await interaction.deleteReply();
-        } catch (_e) {
-          // ignore if already deleted or not present
-        }
-      }
-      return sendEphemeralFollowUp(interaction, rest);
+      return sendDeferredSocialPrivateResponse(interaction, rest);
     }
-    try {
-      return await interaction.reply({ ...rest, flags: MessageFlags.Ephemeral, ephemeral: true });
-    } catch (_e) {
-      if (isUnknownWebhookError(_e) || isUnknownInteractionError(_e)) {
-        return null;
-      }
-      throw _e;
+    const ephemeralPayload = { ...rest, flags: Number(rest.flags || 0) | MESSAGE_FLAG_EPHEMERAL, ephemeral: true };
+    const isV2Reply = isComponentsV2Payload(ephemeralPayload);
+    if (isV2Reply && canUseRawWebhookResponse(interaction)) {
+      return rawInteractionReply(interaction, ephemeralPayload);
     }
+    return replyInitial(interaction, ephemeralPayload);
   }
 
   if (targetMessageId) {
@@ -1607,35 +1595,36 @@ async function componentCommit(interaction, opts) {
             )
           : await target.edit(targetPayload);
         if (interaction.deferred || interaction.replied) {
-          if (!isMessageComponent) {
+          if ((!isMessageComponent || interaction.isModalSubmit?.()) && interaction.ephemeral === true) {
             try {
               await interaction.deleteReply();
-            } catch (_e) {
-              // ignore if already deleted
+            } catch (error) {
+              console.error("Failed to dismiss social modal response:", error?.message ?? error);
             }
           }
         }
         return result;
       }
       throw new Error("target_message_not_found");
-    } catch (_e) {
-      if (interaction.deferred || interaction.replied) {
-        if (!isMessageComponent) {
-          try {
-            await interaction.deleteReply();
-          } catch {
-            // ignore if already deleted
-          }
+    } catch (error) {
+      console.error("Failed to update social target message:", error?.message ?? error);
+      if (reopenOnTargetFailure) {
+        const privatePayload = { ...rest, flags: Number(rest.flags || 0) | MESSAGE_FLAG_EPHEMERAL, ephemeral: true };
+        if (interaction.deferred || interaction.replied) {
+          return sendDeferredSocialPrivateResponse(interaction, privatePayload);
         }
+        return replyInitial(interaction, privatePayload);
+      }
+      if (interaction.deferred || interaction.replied) {
         return interaction.followUp({
           content: `${getIcon("warning")} Couldn't update the shared-order message. Please reopen Party > Shared Order and try again.`,
-          flags: MessageFlags.Ephemeral,
+          flags: MESSAGE_FLAG_EPHEMERAL,
           ephemeral: true
         });
       }
       return interaction.reply({
         content: `${getIcon("warning")} Couldn't update the shared-order message. Please reopen Party > Shared Order and try again.`,
-        flags: MessageFlags.Ephemeral,
+        flags: MESSAGE_FLAG_EPHEMERAL,
         ephemeral: true
       });
     }
@@ -1691,31 +1680,11 @@ async function componentCommit(interaction, opts) {
 }
 
 async function errorReply(interaction, content) {
-  const payload = { content, flags: MessageFlags.Ephemeral, ephemeral: true };
-  const isMessageComponent = (
-    (typeof interaction.isMessageComponent === "function" && interaction.isMessageComponent())
-      || Boolean(interaction?.message)
-      || Boolean(interaction?.isButton?.())
-      || Boolean(interaction?.isSelectMenu?.())
-  );
+  const payload = { content, flags: MESSAGE_FLAG_EPHEMERAL, ephemeral: true };
   if (interaction.deferred || interaction.replied) {
-    if (!isMessageComponent) {
-      try {
-        await interaction.deleteReply();
-      } catch (_e) {
-        // ignore if already deleted or not present
-      }
-    }
-    return sendEphemeralFollowUp(interaction, payload);
+    return sendDeferredSocialPrivateResponse(interaction, payload);
   }
-  try {
-    return await interaction.reply(payload);
-  } catch (e) {
-    if (isUnknownWebhookError(e) || isUnknownInteractionError(e)) {
-      return null;
-    }
-    throw e;
-  }
+  return interaction.reply(payload);
 }
 
 /**
@@ -1756,20 +1725,9 @@ function resolveJoinPartyServerId(serverId, partyIdPrefix) {
   return matches[0].server_id;
 }
 
-function ensureServer(serverId) {
-  if (!db) return newServerState(serverId);
-  let s = getServer(db, serverId);
-  if (!s) {
-    s = newServerState(serverId);
-    const rev = upsertServer(db, serverId, s, null);
-    s.state_rev = rev;
-  }
-  return s;
-}
-
-function ensurePlayer(serverId, userId) {
+function ensurePlayer(serverId, userId, { fresh = false } = {}) {
   if (!db) return newPlayerProfile(userId);
-  let p = getPlayer(db, serverId, userId);
+  let p = getPlayer(db, serverId, userId, { fresh });
   if (!p) {
     p = newPlayerProfile(userId);
     const rev = upsertPlayer(db, serverId, userId, p, null, p.schema_version);
@@ -1778,6 +1736,14 @@ function ensurePlayer(serverId, userId) {
   clearExpiredBlessings(p);
   grantEventBadgesForKnownRecipes(p, content, badgesContent);
   return p;
+}
+
+// Inside the contribution lock. A finished skill trial is paid out before its items can be spent.
+function loadContributor(serverId, userId) {
+  const player = ensurePlayer(serverId, userId, { fresh: true });
+  const now = nowTs();
+  prepareSpecialTrial(player, getLiveSpecial(specialsSchedule, now), { now, bundle: content });
+  return player;
 }
 
 const MAX_PENDING_V2_NOTICE_CARDS = 10;
@@ -1818,6 +1784,197 @@ function queuePersistentV2NoticeCard(player, { title, details, tone = "info" } =
   if (queue.length > MAX_PENDING_V2_NOTICE_CARDS) {
     queue.splice(0, queue.length - MAX_PENDING_V2_NOTICE_CARDS);
   }
+}
+
+const BLESSING_LABELS = {
+  discovery_chance_add: "Enhanced Discovery",
+  limited_time_window_add: "Extended Time Window",
+  quality_shift: "Quality Boost",
+  npc_weight_mult: "Customer Favor",
+  coin_bonus: "Coin Bonus",
+  rep_bonus: "Reputation Bonus"
+};
+
+async function commitTip({ serverId, userId, targetId, interactionId, amount, message = null, channelId = null, trackKitchen = false }) {
+  if (!interactionId || !serverId || !userId || !targetId || userId === targetId || !Number.isSafeInteger(amount)) {
+    throw new Error("Unable to send tip.");
+  }
+  const owner = `discord:${interactionId}:${randomUUID()}`;
+  const userIds = [userId, targetId].sort();
+  const result = await withPlayerLocks(db, userIds, owner, () => {
+    const tx = db.transaction(() => {
+      const prior = db.prepare("SELECT * FROM tip_actions WHERE interaction_id=?").get(interactionId);
+      if (prior) {
+        if (prior.server_id !== serverId || prior.sender_user_id !== userId
+          || prior.recipient_user_id !== targetId || prior.amount !== amount || prior.message !== message) {
+          throw new Error("Tip action does not match the previous request.");
+        }
+        return JSON.parse(prior.result_json);
+      }
+
+      assertPlayerLocksHeld(userIds, owner);
+      const sender = getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId);
+      const receiver = getPlayer(db, serverId, targetId, { fresh: true }) ?? newPlayerProfile(targetId);
+      if (!Number.isSafeInteger(sender.coins) || sender.coins < 0
+        || !Number.isSafeInteger(receiver.coins) || receiver.coins < 0
+        || !Number.isSafeInteger(receiver.coins + amount)) {
+        throw Object.assign(new Error("Invalid stored tip balance."), { code: "ERR_TIP_BALANCE_INVALID" });
+      }
+      clearExpiredBlessings(sender);
+      clearExpiredBlessings(receiver);
+      grantEventBadgesForKnownRecipes(sender, content, badgesContent);
+      grantEventBadgesForKnownRecipes(receiver, content, badgesContent);
+      if (trackKitchen) trackLastKitchen(sender, serverId, channelId);
+      transferTip(db, serverId, sender, receiver, amount, message);
+      queuePersistentV2NoticeCard(receiver, {
+        title: `${getIcon("tips")} Tip Received`,
+        details: [
+          `<@${userId}> tipped you **${amount}c**.`,
+          message ? `Message: ${message}` : "Open your social menu to send a tip back."
+        ],
+        tone: "success"
+      });
+      catchUpTakeout(sender, {
+        userId, serverId, server: getServer(db, serverId, { fresh: true }) ?? newServerState(serverId)
+      });
+      applyQuestProgress(sender, questsContent, userId, { type: "tip_player", amount: 1 }, nowTs());
+      upsertPlayer(db, serverId, userId, sender, null, sender.schema_version);
+      upsertPlayer(db, serverId, targetId, receiver, null, receiver.schema_version);
+      recordRecentSocialInteraction(db, serverId, targetId);
+      const receipt = { senderCoins: sender.coins, receiverCoins: receiver.coins };
+      db.prepare(`INSERT INTO tip_actions
+        (interaction_id, server_id, sender_user_id, recipient_user_id, amount, message, result_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(interactionId, serverId, userId, targetId, amount, message, JSON.stringify(receipt), nowTs());
+      return receipt;
+    });
+    return tx.immediate();
+  });
+  for (const id of userIds) invalidatePlayerCache(serverId, id);
+  return result;
+}
+
+function tipErrorMessage(error) {
+  if (error?.code === "ERR_LOCK_BUSY") return "Your shop is already busy. Try again in a moment.";
+  if (typeof error?.message === "string"
+    && (error.message.startsWith("Tip amount must be between ") || error.message.startsWith("Insufficient coins."))) {
+    return error.message;
+  }
+  console.error("Failed to send social tip.", { code: error?.code ?? null });
+  return "Something went wrong. Please try again or return to the menu.";
+}
+
+async function commitBlessing({ serverId, userId, targetId, interactionId, channelId = null, trackKitchen = false }) {
+  if (!interactionId || !serverId || !userId || !targetId || userId === targetId) {
+    throw new Error("Unable to grant blessing.");
+  }
+  const owner = `discord:${interactionId}:${randomUUID()}`;
+  const userIds = [userId, targetId].sort();
+  const blessing = await withPlayerLocks(db, userIds, owner, () => {
+    const tx = db.transaction(() => {
+      const prior = db.prepare("SELECT * FROM blessing_actions WHERE interaction_id=?").get(interactionId);
+      if (prior) {
+        if (prior.server_id !== serverId || prior.giver_user_id !== userId || prior.recipient_user_id !== targetId) {
+          throw new Error("Unable to grant blessing.");
+        }
+        return JSON.parse(prior.blessing_json);
+      }
+
+      assertPlayerLocksHeld(userIds, owner);
+
+      const visitor = getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId);
+      const recipient = getPlayer(db, serverId, targetId, { fresh: true }) ?? newPlayerProfile(targetId);
+      const server = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
+      const blessingType = BLESSING_TYPES[Math.floor(Math.random() * BLESSING_TYPES.length)];
+      grantBlessing(recipient, userId, blessingType);
+
+      clearExpiredBlessings(visitor);
+      grantEventBadgesForKnownRecipes(visitor, content, badgesContent);
+      grantEventBadgesForKnownRecipes(recipient, content, badgesContent);
+      if (trackKitchen) trackLastKitchen(visitor, serverId, channelId);
+      visitor.lifetime ??= {};
+      visitor.lifetime.blessings_given = (Number(visitor.lifetime.blessings_given) || 0) + 1;
+      catchUpTakeout(visitor, { userId, serverId, server });
+      applyQuestProgress(visitor, questsContent, userId, { type: "bless_player", amount: 1 }, nowTs());
+      evaluatePlayerAchievements(visitor, achievementsContent);
+      evaluatePlayerAchievements(recipient, achievementsContent);
+      queuePersistentV2NoticeCard(recipient, {
+        title: `${getIcon("bless")} Blessing Received`,
+        details: [
+          `<@${userId}> blessed your shop.`,
+          `Effect: **${BLESSING_LABELS[blessingType] || blessingType}** for **${BLESSING_DURATION_HOURS}h**.`
+        ],
+        tone: "success"
+      });
+      logVisitActivity(server, userId, targetId);
+      upsertPlayer(db, serverId, userId, visitor, null, visitor.schema_version);
+      upsertPlayer(db, serverId, targetId, recipient, null, recipient.schema_version);
+      upsertServer(db, serverId, server, null);
+      recordRecentSocialInteraction(db, serverId, targetId);
+      const granted = recipient.social.active_blessing;
+      db.prepare(`INSERT INTO blessing_actions
+        (interaction_id, server_id, giver_user_id, recipient_user_id, blessing_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(interactionId, serverId, userId, targetId, JSON.stringify(granted), nowTs());
+      return granted;
+    });
+    return tx.immediate();
+  });
+  for (const id of userIds) invalidatePlayerCache(serverId, id);
+  return blessing;
+}
+
+// The cooldown runs from the grant (last_blessing_at), not from the blessing's expiry.
+function blessingCooldownEnds(blessing) {
+  const grantedAt = blessing.granted_at ?? (blessing.expires_at - (BLESSING_DURATION_HOURS * 60 * 60 * 1000));
+  return grantedAt + (BLESSING_COOLDOWN_HOURS * 60 * 60 * 1000);
+}
+
+function blessingErrorMessage(err) {
+  if (err?.code === "BLESSING_ACTIVE") return "This chef already has an active blessing. Try blessing another chef!";
+  if (err?.code === "BLESSING_COOLDOWN" && err?.cooldownEnds) {
+    return `Blessing cooldown active. Try again <t:${Math.floor(err.cooldownEnds / 1000)}:F>.`;
+  }
+  if (err?.code === "ERR_LOCK_BUSY") return "Your shop is already busy. Try again in a moment.";
+  console.error("Failed to grant social blessing.");
+  return "Unable to grant blessing.";
+}
+
+async function grantBlessingComponent(interaction, targetId, sourceMessageId) {
+  const serverId = interaction.guildId;
+  const userId = interaction.user.id;
+  if (!db) {
+    return componentCommit(interaction, { content: "Database unavailable in this environment.", ephemeral: true });
+  }
+  let blessing;
+  try {
+    blessing = await commitBlessing({ serverId, userId, targetId, interactionId: interaction.id });
+  } catch (err) {
+    return componentCommit(interaction, {
+      content: `${getIcon("error")} ${blessingErrorMessage(err)}`,
+      ephemeral: true
+    });
+  }
+  const expiresInHours = Math.max(0, Math.round((blessing.expires_at - nowTs()) / (60 * 60 * 1000)));
+  const cooldownEnds = blessingCooldownEnds(blessing);
+  const party = getUserActivePartyBridge(serverId, userId);
+  const isLeader = party?.leader_user_id === userId;
+  const existingOrder = party ? getActiveSharedOrderByParty(db, party.party_id) : null;
+  const partyRow = party ? partyActionRow(userId, true, isLeader, !!existingOrder, canStartSharedOrder(party, userId)) : partyCreationRow(userId);
+  const card = buildSocialCard({
+    title: `${getIcon("star")} Blessing Granted!`,
+    description: `<@${userId}> blessed <@${targetId}>!\n\n` +
+      `${getIcon("effect")} **Effect**: ${BLESSING_LABELS[blessing.type] || blessing.type}\n` +
+      `${getIcon("time")} **Duration**: ${expiresInHours} hours\n` +
+      `${getIcon("cooldown")} **Cooldown ends**: <t:${Math.floor(cooldownEnds / 1000)}:F>`
+  });
+  return componentCommit(interaction, {
+    mainComponents: card,
+    notices: [],
+    components: [partyRow, socialMainMenuRow(userId, { serverId })],
+    targetMessageId: sourceMessageId,
+    reopenOnTargetFailure: true
+  });
 }
 
 function normalizePersistentV2NoticeCard(card) {
@@ -1940,12 +2097,13 @@ function applyPersistentNoticeCards(payload = {}, notices = []) {
   return updated;
 }
 
-function touchLastKitchen(player, serverId, channelId, userId) {
-  const touched = trackLastKitchen(player, serverId, channelId);
-  if (touched && db) {
-    const rev = upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-    player.state_rev = rev;
-  }
+async function prepareSocialProfile(serverId, userId, channelId) {
+  if (!db) return newPlayerProfile(userId);
+  return mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true, retryBusy: true }, (player, { isNew }) => {
+    const refreshed = refreshSocialProfile(player);
+    const touched = trackLastKitchen(player, serverId, channelId);
+    return { result: player, save: isNew || refreshed || touched };
+  });
 }
 
 function cozyError(errOrCode) {
@@ -1989,9 +2147,7 @@ async function handleParty(interaction) {
   const action = interaction.options.getString("action");
   const partyName = interaction.options.getString("name");
   const partyId = interaction.options.getString("party_id");
-  const ownerLock = `discord:${interaction.id}`;
-
-  noteRecentSocialUser(serverId, userId);
+  const ownerLock = `discord:${interaction.id}:${randomUUID()}`;
 
   const ensurePublicReply = async () => {
     if (!interaction.deferred && !interaction.replied) {
@@ -2002,10 +2158,10 @@ async function handleParty(interaction) {
   if (!db) {
     return errorReply(interaction, "Database unavailable in this environment.");
   }
+  await ensurePublicReply();
+  noteRecentSocialUser(serverId, userId);
+  await prepareSocialProfile(serverId, userId, channelId);
   const lockedResult = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, async () => {
-    const player = ensurePlayer(serverId, userId);
-    touchLastKitchen(player, serverId, channelId, userId);
-
     if (action === "create") {
       if (!partyName) {
         return { ok: false, error: `${getIcon("error")} Please provide a party name.` };
@@ -2026,21 +2182,19 @@ async function handleParty(interaction) {
 
       const result = createParty(db, serverId, userId, cleanedName);
 
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("party")} Party Created!`)
-        .setDescription(`You've created the party **${result.partyName}**`)
-        .addFields(
-          { name: "Party ID", value: formatPartyIdDisplay(result.partyId), inline: true },
-          { name: "Leader", value: `<@${userId}>`, inline: true }
-        )
-        .setColor(theme.colors.success);
-
-      applyOwnerFooter(embed, interaction.member ?? interaction.user);
+      const card = buildSocialCard({
+        title: `${getIcon("party")} Party Created!`,
+        description: `You've created the party **${result.partyName}**`,
+        fields: [
+          { name: "Party ID", value: formatPartyIdDisplay(result.partyId) },
+          { name: "Leader", value: `<@${userId}>` }
+        ]
+      });
 
       return {
         ok: true,
         response: {
-          mainComponents: cardSpecToTextComponents(embed),
+          mainComponents: card,
           notices: [],
           components: [partyActionRow(userId, true, true, false), socialMainMenuRow(userId, { serverId })]
         }
@@ -2056,23 +2210,21 @@ async function handleParty(interaction) {
         const joinServerId = resolveJoinPartyServerId(serverId, partyId);
         const result = joinParty(db, joinServerId, partyId, userId);
         
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("party")} Joined Party!`)
-          .setDescription(`You've joined the party **${result.partyName}**`)
-          .setColor(theme.colors.success);
-
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        const card = buildSocialCard({
+          title: `${getIcon("party")} Joined Party!`,
+          description: `You've joined the party **${result.partyName}**`
+        });
 
         return {
           ok: true,
           response: {
-            mainComponents: cardSpecToTextComponents(embed),
+            mainComponents: card,
             notices: [],
             components: [partyActionRow(userId, true, false, false), socialMainMenuRow(userId, { serverId })]
           }
         };
       } catch (err) {
-        return { ok: false, error: `${getIcon("error")} ${err.message}` };
+        return { ok: false, error: `${getIcon("error")} ${partyActionErrorMessage(err)}` };
       }
     }
 
@@ -2085,14 +2237,13 @@ async function handleParty(interaction) {
       try {
         leaveParty(db, currentParty.party_id, userId);
 
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("party")} Party`)
-          .setDescription(`${getIcon("status_complete")} You've left the party **${currentParty.party_name}**.`)
-          .setColor(theme.colors.info);
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        const card = buildSocialCard({
+          title: `${getIcon("party")} Party`,
+          description: `${getIcon("status_complete")} You've left the party **${currentParty.party_name}**.`
+        });
 
         const replyObj = {
-          mainComponents: cardSpecToTextComponents(embed),
+          mainComponents: card,
           notices: [],
           components: [partyCreationRow(userId), socialMainMenuRow(userId, { serverId })]
         };
@@ -2103,7 +2254,7 @@ async function handleParty(interaction) {
           targetMessageId: interaction.message?.id ?? null
         };
       } catch (err) {
-        return { ok: false, error: `${getIcon("error")} ${err.message}` };
+        return { ok: false, error: `${getIcon("error")} ${partyActionErrorMessage(err)}` };
       }
     }
 
@@ -2117,26 +2268,24 @@ async function handleParty(interaction) {
         .map((m, i) => `${i + 1}. <@${m.user_id}> (${m.contribution_points} points)`)
         .join("\n");
 
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("party")} Party • ${currentParty.party_name}`)
-        .setDescription(`Party ID:\n${formatPartyIdDisplay(currentParty.party_id)}`)
-        .addFields(
-          { name: "Leader", value: `<@${currentParty.leader_user_id}>`, inline: true },
-          { name: "Members", value: `${currentParty.members.length}/${currentParty.max_members}`, inline: true },
-          { name: "Member List", value: memberList || "No members", inline: false }
-        )
-        .setColor(theme.colors.info);
-
-      applyOwnerFooter(embed, interaction.member ?? interaction.user);
+      const card = buildSocialCard({
+        title: `${getIcon("party")} Party • ${currentParty.party_name}`,
+        description: `Party ID:\n${formatPartyIdDisplay(currentParty.party_id)}`,
+        fields: [
+          { name: "Leader", value: `<@${currentParty.leader_user_id}>` },
+          { name: "Members", value: `${currentParty.members.length}/${currentParty.max_members}` },
+          { name: "Member List", value: memberList || "No members" }
+        ]
+      });
 
       const isLeader = currentParty.leader_user_id === userId;
       const existingOrder = getActiveSharedOrderByParty(db, currentParty.party_id);
       return {
         ok: true,
         response: {
-          mainComponents: cardSpecToTextComponents(embed),
+          mainComponents: card,
           notices: [],
-          components: [partyActionRow(userId, true, isLeader, !!existingOrder), socialMainMenuRow(userId, { serverId })]
+          components: [partyActionRow(userId, true, isLeader, !!existingOrder, canStartSharedOrder(currentParty, userId)), socialMainMenuRow(userId, { serverId })]
         }
       };
     }
@@ -2166,7 +2315,7 @@ async function handleParty(interaction) {
           }
         };
       } catch (err) {
-        return { ok: false, error: `${getIcon("error")} ${err.message}` };
+        return { ok: false, error: `${getIcon("error")} ${partyActionErrorMessage(err)}` };
       }
     }
 
@@ -2190,11 +2339,10 @@ async function handleParty(interaction) {
           return { ok: false, error: `${getIcon("error")} No eligible party members found to transfer leadership.` };
         }
 
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("party")} Transfer Leadership`)
-          .setDescription("Pick a party member from recent players.")
-          .setColor(theme.colors.info);
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        const card = buildSocialCard({
+          title: `${getIcon("party")} Transfer Leadership`,
+          description: "Pick a party member from recent players."
+        });
 
         const menu = new StringSelectMenuBuilder()
           .setCustomId(`noodle-social:select:recent_target:${userId}:transfer`)
@@ -2206,7 +2354,7 @@ async function handleParty(interaction) {
         return {
           ok: true,
           response: {
-            mainComponents: cardSpecToTextComponents(embed),
+            mainComponents: card,
             notices: [],
             components: [new ActionRowBuilder().addComponents(menu), socialMainMenuRow(userId, { serverId })]
           }
@@ -2233,7 +2381,7 @@ async function handleParty(interaction) {
           }
         };
       } catch (err) {
-        return { ok: false, error: `${getIcon("error")} ${err.message}` };
+        return { ok: false, error: `${getIcon("error")} ${partyActionErrorMessage(err)}` };
       }
     }
 
@@ -2257,11 +2405,10 @@ async function handleParty(interaction) {
           return { ok: false, error: `${getIcon("error")} No kick-eligible party members found.` };
         }
 
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("party")} Kick Party Member`)
-          .setDescription("Pick a party member from recent players.")
-          .setColor(theme.colors.warning);
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        const card = buildSocialCard({
+          title: `${getIcon("party")} Kick Party Member`,
+          description: "Pick a party member from recent players."
+        });
 
         const menu = new StringSelectMenuBuilder()
           .setCustomId(`noodle-social:select:recent_target:${userId}:kick`)
@@ -2273,7 +2420,7 @@ async function handleParty(interaction) {
         return {
           ok: true,
           response: {
-            mainComponents: cardSpecToTextComponents(embed),
+            mainComponents: card,
             notices: [],
             components: [new ActionRowBuilder().addComponents(menu), socialMainMenuRow(userId, { serverId })]
           }
@@ -2299,7 +2446,7 @@ async function handleParty(interaction) {
           }
         };
       } catch (err) {
-        return { ok: false, error: `${getIcon("error")} ${err.message}` };
+        return { ok: false, error: `${getIcon("error")} ${partyActionErrorMessage(err)}` };
       }
     }
 
@@ -2311,32 +2458,36 @@ async function handleParty(interaction) {
   }
 
   if (lockedResult.ephemeral) {
-    const payload = normalizePayloadForReply(interaction, {
+    const payload = await prepareSocialPayload(interaction, {
       ...(lockedResult.response ?? {}),
-      flags: MessageFlags.Ephemeral,
+      flags: MESSAGE_FLAG_EPHEMERAL,
       ephemeral: true
     });
     if (interaction.deferred || interaction.replied) {
-      return sendEphemeralFollowUp(interaction, payload);
+      return sendDeferredSocialPrivateResponse(interaction, payload);
     }
-    return interaction.reply(payload);
+    return replyInitial(interaction, payload);
   }
 
   if (lockedResult.targetMessageId && interaction.channel?.messages) {
     try {
       const msg = await interaction.channel.messages.fetch(lockedResult.targetMessageId);
-      await msg.edit(normalizePayloadForReply(interaction, lockedResult.response ?? {}));
-      if (interaction.deferred || interaction.replied) {
-        await interaction.deleteReply().catch(() => {});
+      await msg.edit(await prepareSocialPayload(interaction, lockedResult.response ?? {}));
+      if (interaction.isModalSubmit?.() && interaction.ephemeral === true && (interaction.deferred || interaction.replied)) {
+        try {
+          await interaction.deleteReply();
+        } catch (error) {
+          console.error("Failed to dismiss social party modal response:", error?.message ?? error);
+        }
       }
       return;
-    } catch {
-      // fallback to interaction reply
+    } catch (error) {
+      console.error("Failed to update social party target message:", error?.message ?? error);
     }
   }
 
   await ensurePublicReply();
-  return sendSocialPayload(interaction, normalizePayloadForReply(interaction, lockedResult.response ?? {}));
+  return sendSocialPayload(interaction, await prepareSocialPayload(interaction, lockedResult.response ?? {}));
 }
 
 async function handleTip(interaction) {
@@ -2347,8 +2498,6 @@ async function handleTip(interaction) {
   const amount = interaction.options.getInteger("amount");
   const message = interaction.options.getString("message");
 
-  noteRecentSocialUser(serverId, userId);
-
   if (!targetUser) {
     return interaction.reply({ content: `${getIcon("error")} Please specify a user to tip.`, ephemeral: true });
   }
@@ -2358,79 +2507,37 @@ async function handleTip(interaction) {
   }
 
   await interaction.deferReply({ ephemeral: false });
-
-  const action = "tip";
-  const idemKey = makeIdempotencyKey({ serverId, userId, action, interactionId: interaction.id });
-  const cached = db ? getIdempotentResult(db, idemKey) : null;
-  if (cached) return sendSocialPayload(interaction, normalizePayloadForReply(interaction, cached));
-
-  const ownerLock = `discord:${interaction.id}`;
+  noteRecentSocialUser(serverId, userId);
 
   if (!db) {
     return errorReply(interaction, "Database unavailable in this environment.");
   }
-  const lockedResult = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, async () => {
-    return await withLock(db, `lock:user:${targetUser.id}`, ownerLock, 8000, async () => {
-      let sender = ensurePlayer(serverId, userId);
-      let receiver = ensurePlayer(serverId, targetUser.id);
-      touchLastKitchen(sender, serverId, channelId, userId);
-
-      try {
-        const result = transferTip(db, serverId, sender, receiver, amount, message);
-
-        queuePersistentV2NoticeCard(result.receiver, {
-          title: `${getIcon("tips")} Tip Received`,
-          details: [
-            `<@${userId}> tipped you **${amount}c**.`,
-            message ? `Message: ${message}` : "Open your social menu to send a tip back."
-          ],
-          tone: "success"
-        });
-
-        applyQuestProgress(result.sender, questsContent, userId, { type: "tip_player", amount: 1 }, nowTs());
-
-        // Save both players
-        if (db) {
-          upsertPlayer(db, serverId, userId, result.sender, null, result.sender.schema_version);
-          upsertPlayer(db, serverId, targetUser.id, result.receiver, null, result.receiver.schema_version);
-        }
-        noteRecentSocialUser(serverId, targetUser.id);
-
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("tips")} Tip Sent!`)
-          .setDescription(`<@${userId}> tipped <@${targetUser.id}> **${amount}c**!`)
-          .setColor(theme.colors.highlight);
-
-        if (message) {
-          embed.addFields({ name: "Message", value: message, inline: false });
-        }
-
-        embed.addFields(
-          { name: "Your Balance", value: `${result.sender.coins}c`, inline: true },
-          { name: "Their Balance", value: `${result.receiver.coins}c`, inline: true }
-        );
-
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-        const replyObj = { 
-          mainComponents: cardSpecToTextComponents(embed),
-          notices: [], 
-          components: [socialMainMenuRow(userId, { serverId })]
-        };
-        if (db) {
-          putIdempotentResult(db, { key: idemKey, userId, action, ttlSeconds: 900, result: replyObj });
-        }
-        return { ok: true, response: replyObj };
-      } catch (err) {
-        return { ok: false, error: `${getIcon("error")} ${err.message}` };
-      }
+  const legacyKey = makeIdempotencyKey({ serverId, userId, action: "tip", interactionId: interaction.id });
+  const legacyResult = getIdempotentResult(db, legacyKey);
+  if (legacyResult) return sendSocialPayload(interaction, await prepareSocialPayload(interaction, legacyResult));
+  let result;
+  try {
+    result = await commitTip({
+      serverId, userId, targetId: targetUser.id, interactionId: interaction.id,
+      amount, message, channelId, trackKitchen: true
     });
-  });
-
-  if (!lockedResult?.ok) {
-    return errorReply(interaction, lockedResult?.error || `${getIcon("error")} Unable to process tip.`);
+  } catch (err) {
+    return errorReply(interaction, `${getIcon("error")} ${tipErrorMessage(err)}`);
   }
-  return sendSocialPayload(interaction, normalizePayloadForReply(interaction, lockedResult.response));
+  const card = buildSocialCard({
+    title: `${getIcon("tips")} Tip Sent!`,
+    description: `<@${userId}> tipped <@${targetUser.id}> **${amount}c**!`,
+    fields: [
+      message ? { name: "Message", value: message } : null,
+      { name: "Your Balance", value: `${result.senderCoins}c` },
+      { name: "Their Balance", value: `${result.receiverCoins}c` }
+    ]
+  });
+  return sendSocialPayload(interaction, await prepareSocialPayload(interaction, {
+    mainComponents: card,
+    notices: [],
+    components: [socialMainMenuRow(userId, { serverId })]
+  }));
 }
 
 async function handleVisit(interaction) {
@@ -2438,8 +2545,6 @@ async function handleVisit(interaction) {
   const userId = interaction.user.id;
   const channelId = interaction.channelId ?? interaction.channel?.id;
   const targetUser = interaction.options.getUser("user");
-
-  noteRecentSocialUser(serverId, userId);
 
   if (!targetUser) {
     return interaction.reply({ content: `${getIcon("error")} Please specify a user to visit.`, ephemeral: true });
@@ -2450,110 +2555,35 @@ async function handleVisit(interaction) {
   }
 
   await interaction.deferReply({ ephemeral: false });
-
-  const action = "visit";
-  const idemKey = makeIdempotencyKey({ serverId, userId, action, interactionId: interaction.id });
-  const cached = db ? getIdempotentResult(db, idemKey) : null;
-  if (cached) return sendSocialPayload(interaction, normalizePayloadForReply(interaction, cached));
-
-  const ownerLock = `discord:${interaction.id}`;
+  noteRecentSocialUser(serverId, userId);
 
   if (!db) {
     return errorReply(interaction, "Database unavailable in this environment.");
   }
-  const lockedResult = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, async () => {
-    return await withLock(db, `lock:user:${targetUser.id}`, ownerLock, 8000, async () => {
-       let serverState = ensureServer(serverId);
-       let visitor = ensurePlayer(serverId, userId);
-       let targetPlayer = ensurePlayer(serverId, targetUser.id);
-       touchLastKitchen(visitor, serverId, channelId, userId);
-
-      try {
-        // Grant a random blessing
-        const blessingType = BLESSING_TYPES[Math.floor(Math.random() * BLESSING_TYPES.length)];
-        targetPlayer = grantBlessing(targetPlayer, userId, blessingType);
-        visitor.lifetime ??= {};
-        visitor.lifetime.blessings_given = (Number(visitor.lifetime.blessings_given) || 0) + 1;
-
-        const blessingLabels = {
-          discovery_chance_add: "Enhanced Discovery",
-          limited_time_window_add: "Extended Time Window",
-          quality_shift: "Quality Boost",
-          npc_weight_mult: "Customer Favor",
-          coin_bonus: "Coin Bonus",
-          rep_bonus: "Reputation Bonus"
-        };
-        queuePersistentV2NoticeCard(targetPlayer, {
-          title: `${getIcon("bless")} Blessing Received`,
-          details: [
-            `<@${userId}> blessed your shop.`,
-            `Effect: **${blessingLabels[blessingType] || blessingType}** for **${BLESSING_DURATION_HOURS}h**.`
-          ],
-          tone: "success"
-        });
-
-        // Log visit for analytics (D6)
-        serverState = logVisitActivity(serverState, userId, targetUser.id);
-
-        // Save state
-        if (db) {
-          upsertPlayer(db, serverId, targetUser.id, targetPlayer, null, targetPlayer.schema_version);
-          upsertServer(db, serverId, serverState, null);
-        }
-        noteRecentSocialUser(serverId, targetUser.id);
-
-        const blessing = getActiveBlessing(targetPlayer);
-        const expiresInHours = blessing ? Math.round((blessing.expires_at - nowTs()) / (60 * 60 * 1000)) : BLESSING_DURATION_HOURS;
-        const cooldownEnds = (blessing?.expires_at ?? nowTs()) + (BLESSING_COOLDOWN_HOURS * 60 * 60 * 1000);
-
-        const blessingNames = {
-          discovery_chance_add: "Enhanced Discovery",
-          limited_time_window_add: "Extended Time Window",
-          quality_shift: "Quality Boost",
-          npc_weight_mult: "Customer Favor",
-          coin_bonus: "Coin Bonus",
-          rep_bonus: "Reputation Bonus"
-        };
-        const blessingName = blessingNames[blessingType] || blessingType;
-
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("star")} Shop Visit!`)
-          .setDescription(
-            `<@${userId}> visited <@${targetUser.id}>'s shop and granted them a **Blessing**!\n\n` +
-            `${getIcon("effect")} **Effect**: ${blessingName}\n` +
-            `${getIcon("time")} **Duration**: ${expiresInHours} hours\n` +
-            `${getIcon("cooldown")} **Cooldown ends**: <t:${Math.floor(cooldownEnds / 1000)}:F>`
-          )
-          .setColor(theme.colors.warning);
-
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-      const replyObj = { 
-        mainComponents: cardSpecToTextComponents(embed),
-        notices: [], 
-        components: [socialMainMenuRow(userId, { serverId })]
-      };
-        if (db) {
-          putIdempotentResult(db, { key: idemKey, userId, action, ttlSeconds: 900, result: replyObj });
-        }
-       return { ok: true, response: replyObj };
-    } catch (err) {
-      if (err?.code === "BLESSING_ACTIVE") {
-        return { ok: false, error: `${getIcon("error")} They already have an active blessing.` };
-      }
-      if (err?.code === "BLESSING_COOLDOWN" && err?.cooldownEnds) {
-        const ts = Math.floor(err.cooldownEnds / 1000);
-        return { ok: false, error: `${getIcon("error")} Blessing cooldown active. Try again <t:${ts}:F>.` };
-      }
-      return { ok: false, error: `${getIcon("error")} ${err.message}` };
-    }
+  let blessing;
+  try {
+    blessing = await commitBlessing({
+      serverId, userId, targetId: targetUser.id, interactionId: interaction.id, channelId, trackKitchen: true
     });
-  });
-
-  if (!lockedResult?.ok) {
-    return errorReply(interaction, lockedResult?.error || `${getIcon("error")} Unable to process visit.`);
+  } catch (err) {
+    return errorReply(interaction, `${getIcon("error")} ${blessingErrorMessage(err)}`);
   }
-  return sendSocialPayload(interaction, normalizePayloadForReply(interaction, lockedResult.response));
+  const expiresInHours = Math.max(0, Math.round((blessing.expires_at - nowTs()) / (60 * 60 * 1000)));
+  const cooldownEnds = blessingCooldownEnds(blessing);
+  const blessingName = BLESSING_LABELS[blessing.type] || blessing.type;
+  const card = buildSocialCard({
+    title: `${getIcon("star")} Shop Visit!`,
+    description: `<@${userId}> visited <@${targetUser.id}>'s shop and granted them a **Blessing**!\n\n` +
+      `${getIcon("effect")} **Effect**: ${blessingName}\n` +
+      `${getIcon("time")} **Duration**: ${expiresInHours} hours\n` +
+      `${getIcon("cooldown")} **Cooldown ends**: <t:${Math.floor(cooldownEnds / 1000)}:F>`
+  });
+  const replyObj = {
+    mainComponents: card,
+    notices: [],
+    components: [socialMainMenuRow(userId, { serverId })]
+  };
+  return sendSocialPayload(interaction, await prepareSocialPayload(interaction, replyObj));
 }
 
 async function handleLeaderboard(interaction) {
@@ -2563,12 +2593,10 @@ async function handleLeaderboard(interaction) {
   const type = interaction.options.getString("type") || "coins";
   const typeIndex = getLeaderboardTypeIndex(type);
 
-  const player = ensurePlayer(serverId, userId);
-  touchLastKitchen(player, serverId, channelId, userId);
-
   await interaction.deferReply({ ephemeral: false });
 
   try {
+    await prepareSocialProfile(serverId, userId, channelId);
     const leaderboardPage = getLeaderboardPage(serverId, typeIndex, 0);
     if (leaderboardPage.totalPlayers === 0) {
       return errorReply(interaction, `${getIcon("error")} No players found in this server yet.`);
@@ -2581,10 +2609,12 @@ async function handleLeaderboard(interaction) {
       serverId
     });
 
-    return sendSocialPayload(interaction, normalizePayloadForReply(interaction, view));
+    return sendSocialPayload(interaction, await prepareSocialPayload(interaction, view));
   } catch (err) {
     console.error("Leaderboard error:", err);
-    return errorReply(interaction, `${getIcon("error")} Error loading leaderboard: ${err.message}`);
+    return errorReply(interaction, err?.code === "ERR_LOCK_BUSY"
+      ? cozyError(err)
+      : "Something went wrong. Please try again or return to the menu.");
   }
 }
 
@@ -2595,12 +2625,10 @@ async function handleGlobalLeaderboard(interaction) {
   const type = interaction.options.getString("type") || "coins";
   const typeIndex = getLeaderboardTypeIndex(type);
 
-  const player = ensurePlayer(serverId, userId);
-  touchLastKitchen(player, serverId, channelId, userId);
-
   await interaction.deferReply({ ephemeral: false });
 
   try {
+    await prepareSocialProfile(serverId, userId, channelId);
     const leaderboardPage = getGlobalLeaderboardPage(typeIndex, 0);
     if (leaderboardPage.totalPlayers === 0) {
       return errorReply(interaction, `${getIcon("error")} No players found yet.`);
@@ -2612,10 +2640,12 @@ async function handleGlobalLeaderboard(interaction) {
       ownerUser: interaction.member ?? interaction.user
     });
 
-    return sendSocialPayload(interaction, normalizePayloadForReply(interaction, view));
+    return sendSocialPayload(interaction, await prepareSocialPayload(interaction, view));
   } catch (err) {
     console.error("Global leaderboard error:", err);
-    return errorReply(interaction, `${getIcon("error")} Error loading global leaderboard: ${err.message}`);
+    return errorReply(interaction, err?.code === "ERR_LOCK_BUSY"
+      ? cozyError(err)
+      : "Something went wrong. Please try again or return to the menu.");
   }
 }
 
@@ -2624,81 +2654,28 @@ async function handleStats(interaction) {
   const userId = interaction.user.id;
   const channelId = interaction.channelId ?? interaction.channel?.id;
 
+  await interaction.deferReply({ ephemeral: false });
   noteRecentSocialUser(serverId, userId);
 
-  await interaction.deferReply({ ephemeral: false });
-
   try {
-    const player = ensurePlayer(serverId, userId);
+    const player = await prepareSocialProfile(serverId, userId, channelId);
     const achievementRewardsAvailable = hasProjectedAchievementRewards(player);
-    touchLastKitchen(player, serverId, channelId, userId);
     const tipStats = getUserTipStats(db, serverId, userId);
     const party = getUserActivePartyBridge(serverId, userId);
     const blessing = getActiveBlessing(player);
 
-    const embed = buildCardSpec()
-      .setTitle(`${getIcon("stats")} Your Social Stats`)
-      .setColor(theme.colors.success);
+    const card = buildSocialStatsCard({ userId, tipStats, party, blessing });
 
-    applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-    // Tips
-    embed.addFields({
-      name: `${getIcon("tips")} Tips`,
-      value: `Sent: ${tipStats.sent.count} tips (${tipStats.sent.total}c)\nReceived: ${tipStats.received.count} tips (${tipStats.received.total}c)`,
-      inline: false
-    });
-
-    // Party
-    if (party) {
-      const memberInfo = party.members.find(m => m.user_id === userId);
-      embed.addFields({
-        name: `${getIcon("party")} Party`,
-        value: `**${party.party_name}**\nYour contributions: ${memberInfo?.contribution_points || 0} points`,
-        inline: false
-      });
-    } else {
-      embed.addFields({
-        name: `${getIcon("party")} Party`,
-        value: "Not in a party",
-        inline: false
-      });
-    }
-
-    // Blessing
-    if (blessing) {
-      const remainingMs = blessing.expires_at - nowTs();
-      const remainingHours = Math.max(0, Math.ceil(remainingMs / (60 * 60 * 1000)));
-      const blessingNames = {
-          discovery_chance_add: "Enhanced Discovery",
-          limited_time_window_add: "Extended Time Window",
-          quality_shift: "Quality Boost",
-          npc_weight_mult: "Customer Favor",
-        coin_bonus: "Coin Bonus",
-        rep_bonus: "Reputation Bonus"
-      };
-      const blessingName = blessingNames[blessing.type] || blessing.type;
-      embed.addFields({
-        name: `${getIcon("bless")} Active Blessing`,
-        value: `**${blessingName}**\nExpires in: ${remainingHours} hour${remainingHours !== 1 ? 's' : ''}`,
-        inline: false
-      });
-    } else {
-      embed.addFields({
-        name: `${getIcon("bless")} Active Blessing`,
-        value: "None",
-        inline: false
-      });
-    }
-
-    return sendSocialPayload(interaction, normalizePayloadForReply(interaction, { 
-      mainComponents: cardSpecToTextComponents(embed),
+    return sendSocialPayload(interaction, await prepareSocialPayload(interaction, {
+      mainComponents: card,
       notices: [], 
       components: [socialMainMenuRow(userId, { serverId, achievementRewardsAvailable })]
     }));
   } catch (err) {
     console.error("Stats error:", err);
-    return errorReply(interaction, `${getIcon("error")} Couldn't load your social stats right now. Please try again.`);
+    return errorReply(interaction, err?.code === "ERR_LOCK_BUSY"
+      ? cozyError(err)
+      : `${getIcon("error")} Couldn't load your social stats right now. Please try again.`);
   }
 }
 
@@ -2718,17 +2695,25 @@ async function handleComponent(interaction) {
   }
 
   const userId = interaction.user.id;
-  noteRecentSocialUser(serverId, userId);
+  const delayedRecentUser = (customId.startsWith("noodle-social:select:shared_order_confirm:")
+    || customId.startsWith("noodle-social:action:shared_order_contribute_qty:")
+    || customId.startsWith("noodle-social:action:shared_order_confirm_complete:")
+    || customId.startsWith("noodle-social:action:shared_order_confirm_cancel:"))
+    && !interaction.deferred && !interaction.replied;
+  if (!interaction.isModalSubmit?.() && !delayedRecentUser) noteRecentSocialUser(serverId, userId);
 
   /* ---------------- MODAL HANDLERS (checked first) ---------------- */
   if (interaction.isModalSubmit?.()) {
     if (!interaction.deferred && !interaction.replied) {
       try {
         await interaction.deferReply({ ephemeral: true });
-      } catch (_err) {
-        // If defer fails, fall through and let reply errors surface
+      } catch (err) {
+        if (isUnknownWebhookError(err) || isUnknownInteractionError(err)) throw err;
+        console.error("Failed to acknowledge social modal.", { code: err?.code ?? null });
+        return errorReply(interaction, "Something went wrong. Please try again or return to the menu.");
       }
     }
+    noteRecentSocialUser(serverId, userId);
     if (customId.startsWith("noodle-social:modal:create_party:")) {
       const parts = customId.split(":");
       const sourceMessageId = parts[4] && parts[4] !== "none" ? parts[4] : null;
@@ -2754,24 +2739,23 @@ async function handleComponent(interaction) {
         try {
           const result = createParty(db, serverId, userId, cleanedName);
 
-          const embed = buildCardSpec()
-            .setTitle(`${getIcon("party")} Party Created!`)
-            .setDescription(`You've created the party **${result.partyName}**`)
-            .addFields(
-              { name: "Party ID", value: formatPartyIdDisplay(result.partyId), inline: true },
-              { name: "Leader", value: `<@${userId}>`, inline: true }
-            )
-            .setColor(theme.colors.success);
+          const card = buildSocialCard({
+            title: `${getIcon("party")} Party Created!`,
+            description: `You've created the party **${result.partyName}**`,
+            fields: [
+              { name: "Party ID", value: formatPartyIdDisplay(result.partyId) },
+              { name: "Leader", value: `<@${userId}>` }
+            ]
+          });
 
-          applyOwnerFooter(embed, interaction.member ?? interaction.user);
           const replyObj = {
-            mainComponents: cardSpecToTextComponents(embed),
+            mainComponents: card,
             notices: [],
             components: [partyActionRow(userId, true, true, false), socialMainMenuRow(userId, { serverId })]
           };
           return { ok: true, response: replyObj, targetMessageId: sourceMessageId };
         } catch (err) {
-          return { ok: false, error: `${getIcon("error")} ${err.message}` };
+          return { ok: false, error: `${getIcon("error")} ${partyActionErrorMessage(err)}` };
         }
       });
 
@@ -2814,24 +2798,22 @@ async function handleComponent(interaction) {
           const joinServerId = resolveJoinPartyServerId(serverId, partyId);
           const result = joinParty(db, joinServerId, partyId, userId);
           
-          const embed = buildCardSpec()
-            .setTitle(`${getIcon("confetti")} Joined Party!`)
-            .setDescription(`You've joined the party **${result.partyName}**`)
-            .setColor(theme.colors.success);
-
-          applyOwnerFooter(embed, interaction.member ?? interaction.user);
+          const card = buildSocialCard({
+            title: `${getIcon("confetti")} Joined Party!`,
+            description: `You've joined the party **${result.partyName}**`
+          });
 
           return {
             ok: true,
             response: {
-              mainComponents: cardSpecToTextComponents(embed),
+              mainComponents: card,
               notices: [],
               components: [partyActionRow(userId, true, false, false), socialMainMenuRow(userId, { serverId })]
             },
             targetMessageId: sourceMessageId
           };
         } catch (err) {
-          return { ok: false, error: `${getIcon("error")} ${err.message}` };
+          return { ok: false, error: `${getIcon("error")} ${partyActionErrorMessage(err)}` };
         }
       });
 
@@ -2874,226 +2856,99 @@ async function handleComponent(interaction) {
             const inviteResult = inviteUserToParty(db, currentParty.server_id, currentParty.party_id, targetId);
             noteRecentSocialUser(serverId, targetId);
             
-            const embed = buildCardSpec()
-              .setTitle(`${getIcon("status_complete")} User Invited!`)
-              .setDescription(`<@${targetId}> has been invited to **${inviteResult.partyName}**`)
-              .setColor(theme.colors.success);
-
-            applyOwnerFooter(embed, interaction.member ?? interaction.user);
+            const card = buildSocialCard({
+              title: `${getIcon("status_complete")} User Invited!`,
+              description: `<@${targetId}> has been invited to **${inviteResult.partyName}**`
+            });
 
             const existingOrder = getActiveSharedOrderByParty(db, currentParty.party_id);
             return {
               ok: true,
               response: {
-                mainComponents: cardSpecToTextComponents(embed),
+                mainComponents: card,
                 notices: [],
                 components: [partyActionRow(userId, true, true, !!existingOrder), socialMainMenuRow(userId, { serverId })]
               }
             };
           } catch (err) {
-            console.error(`${getIcon("error")} Error in invite handler:`, err);
-            return { ok: false, error: `${getIcon("error")} ${err.message}` };
+            return { ok: false, error: `${getIcon("error")} ${partyActionErrorMessage(err)}` };
           }
         });
 
         if (!lockedResult?.ok) {
           return errorReply(interaction, lockedResult?.error || `${getIcon("error")} Unable to invite user.`);
         }
-        return sendSocialPayload(interaction, normalizePayloadForReply(interaction, lockedResult.response));
+        return sendSocialPayload(interaction, await prepareSocialPayload(interaction, lockedResult.response));
       } catch (err) {
-        console.error(`${getIcon("error")} withLock failed:`, err);
         try {
-          return errorReply(interaction, `${getIcon("error")} ${err.message}`);
+          return errorReply(interaction, `${getIcon("error")} ${partyActionErrorMessage(err)}`);
         } catch (e) {
           console.log(`⚠️ editReply also failed:`, e?.message);
         }
       }
     }
 
-    if (customId.startsWith("noodle-social:modal:tip:")) {
+    if (customId.startsWith("noodle-social:modal:tip:")
+      || customId.startsWith("noodle-social:modal:tip_amount:")) {
       const parts = customId.split(":");
-      const sourceMessageId = parts[4] && parts[4] !== "none" ? parts[4] : null;
-      const targetInput = interaction.fields.getTextInputValue("target_user");
+      if (parts[3] !== userId) return errorReply(interaction, "That menu isn't for you.");
+      const isAmountOnly = parts[2] === "tip_amount";
+      const targetId = isAmountOnly
+        ? String(parts[4] ?? "")
+        : await resolveUserIdFromInput(interaction.fields.getTextInputValue("target_user"), interaction);
+      const sourcePart = parts[isAmountOnly ? 5 : 4];
+      const sourceMessageId = sourcePart && sourcePart !== "none" ? sourcePart : null;
       const amountInput = interaction.fields.getTextInputValue("amount");
-
-      const targetId = await resolveUserIdFromInput(targetInput, interaction);
       if (!targetId) {
-        return errorReply(interaction, `${getIcon("error")} Could not resolve that player. Use the recent player picker from the menu.`);
+        return errorReply(interaction, isAmountOnly
+          ? `${getIcon("error")} Invalid target.`
+          : `${getIcon("error")} Could not resolve that player. Use the recent player picker from the menu.`);
       }
       if (targetId === userId) {
         return errorReply(interaction, `${getIcon("error")} You cannot tip yourself!`);
       }
-
       const amount = Number.parseInt(String(amountInput ?? "").trim(), 10);
       if (!Number.isFinite(amount)) {
         return errorReply(interaction, `${getIcon("error")} Enter a valid amount.`);
       }
-
       const targetUser = await interaction.client.users.fetch(targetId).catch(() => null);
       if (!targetUser) {
         return errorReply(interaction, `${getIcon("error")} User not found.`);
       }
-
-      const ownerLock = `discord:${interaction.id}`;
-
       if (!db) {
         return errorReply(interaction, "Database unavailable in this environment.");
       }
-      const lockedResult = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, async () => {
-        return await withLock(db, `lock:user:${targetId}`, ownerLock, 8000, async () => {
-          let sender = ensurePlayer(serverId, userId);
-          let receiver = ensurePlayer(serverId, targetId);
-
-          try {
-            const result = transferTip(db, serverId, sender, receiver, amount, null);
-
-            queuePersistentV2NoticeCard(result.receiver, {
-              title: `${getIcon("tips")} Tip Received`,
-              details: [
-                `<@${userId}> tipped you **${amount}c**.`,
-                "Open your social menu to send a tip back."
-              ],
-              tone: "success"
-            });
-
-            applyQuestProgress(result.sender, questsContent, userId, { type: "tip_player", amount: 1 }, nowTs());
-
-            if (db) {
-              upsertPlayer(db, serverId, userId, result.sender, null, result.sender.schema_version);
-              upsertPlayer(db, serverId, targetId, result.receiver, null, result.receiver.schema_version);
-            }
-            noteRecentSocialUser(serverId, targetId);
-
-            const party = getUserActivePartyBridge(serverId, userId);
-            const isLeader = party?.leader_user_id === userId;
-            const existingOrder = party ? getActiveSharedOrderByParty(db, party.party_id) : null;
-            const partyRow = party ? partyActionRow(userId, true, isLeader, !!existingOrder) : partyCreationRow(userId);
-
-            const embed = buildCardSpec()
-              .setTitle(`${getIcon("tips")} Tip Sent!`)
-              .setDescription(`<@${userId}> tipped <@${targetId}> **${amount}c**!`)
-              .setColor(theme.colors.highlight);
-
-            embed.addFields(
-              { name: "Your Balance", value: `${result.sender.coins}c`, inline: true },
-              { name: "Their Balance", value: `${result.receiver.coins}c`, inline: true }
-            );
-
-            applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-            return {
-              ok: true,
-              payload: {
-                mainComponents: cardSpecToTextComponents(embed),
-                notices: [],
-                components: [partyRow, socialMainMenuRow(userId, { serverId })],
-                targetMessageId: sourceMessageId
-              }
-            };
-          } catch (err) {
-            return { ok: false, error: `${getIcon("error")} ${err.message}` };
-          }
-        });
+      let result;
+      try {
+        result = await commitTip({ serverId, userId, targetId, interactionId: interaction.id, amount });
+      } catch (err) {
+        return errorReply(interaction, `${getIcon("error")} ${tipErrorMessage(err)}`);
+      }
+      const party = getUserActivePartyBridge(serverId, userId);
+      const isLeader = party?.leader_user_id === userId;
+      const existingOrder = party ? getActiveSharedOrderByParty(db, party.party_id) : null;
+      const partyRow = party ? partyActionRow(userId, true, isLeader, !!existingOrder, canStartSharedOrder(party, userId)) : partyCreationRow(userId);
+      const card = buildSocialCard({
+        title: `${getIcon("tips")} Tip Sent!`,
+        description: `<@${userId}> tipped <@${targetId}> **${amount}c**!`,
+        fields: [
+          { name: "Your Balance", value: `${result.senderCoins}c` },
+          { name: "Their Balance", value: `${result.receiverCoins}c` }
+        ]
       });
-
-      if (!lockedResult?.ok) {
-        return errorReply(interaction, lockedResult?.error || `${getIcon("error")} Unable to send tip.`);
-      }
-      return componentCommit(interaction, lockedResult.payload);
-    }
-
-    if (customId.startsWith("noodle-social:modal:tip_amount:")) {
-      const parts = customId.split(":");
-      const targetId = String(parts[4] ?? "");
-      const sourceMessageId = parts[5] && parts[5] !== "none" ? parts[5] : null;
-      const amountInput = interaction.fields.getTextInputValue("amount");
-
-      if (!targetId) {
-        return errorReply(interaction, `${getIcon("error")} Invalid target.`);
-      }
-      if (targetId === userId) {
-        return errorReply(interaction, `${getIcon("error")} You cannot tip yourself!`);
-      }
-
-      const amount = Number.parseInt(String(amountInput ?? "").trim(), 10);
-      if (!Number.isFinite(amount)) {
-        return errorReply(interaction, `${getIcon("error")} Enter a valid amount.`);
-      }
-
-      const targetUser = await interaction.client.users.fetch(targetId).catch(() => null);
-      if (!targetUser) {
-        return errorReply(interaction, `${getIcon("error")} User not found.`);
-      }
-
-      const ownerLock = `discord:${interaction.id}`;
-
-      if (!db) {
-        return errorReply(interaction, "Database unavailable in this environment.");
-      }
-      const lockedResult = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, async () => {
-        return await withLock(db, `lock:user:${targetId}`, ownerLock, 8000, async () => {
-          let sender = ensurePlayer(serverId, userId);
-          let receiver = ensurePlayer(serverId, targetId);
-
-          try {
-            const result = transferTip(db, serverId, sender, receiver, amount, null);
-
-            queuePersistentV2NoticeCard(result.receiver, {
-              title: `${getIcon("tips")} Tip Received`,
-              details: [
-                `<@${userId}> tipped you **${amount}c**.`,
-                "Open your social menu to send a tip back."
-              ],
-              tone: "success"
-            });
-            applyQuestProgress(result.sender, questsContent, userId, { type: "tip_player", amount: 1 }, nowTs());
-
-            if (db) {
-              upsertPlayer(db, serverId, userId, result.sender, null, result.sender.schema_version);
-              upsertPlayer(db, serverId, targetId, result.receiver, null, result.receiver.schema_version);
-            }
-            noteRecentSocialUser(serverId, targetId);
-
-            const party = getUserActivePartyBridge(serverId, userId);
-            const isLeader = party?.leader_user_id === userId;
-            const existingOrder = party ? getActiveSharedOrderByParty(db, party.party_id) : null;
-            const partyRow = party ? partyActionRow(userId, true, isLeader, !!existingOrder) : partyCreationRow(userId);
-
-            const embed = buildCardSpec()
-              .setTitle(`${getIcon("tips")} Tip Sent!`)
-              .setDescription(`<@${userId}> tipped <@${targetId}> **${amount}c**!`)
-              .setColor(theme.colors.highlight);
-
-            embed.addFields(
-              { name: "Your Balance", value: `${result.sender.coins}c`, inline: true },
-              { name: "Their Balance", value: `${result.receiver.coins}c`, inline: true }
-            );
-
-            applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-            return {
-              ok: true,
-              payload: {
-                mainComponents: cardSpecToTextComponents(embed),
-                notices: [],
-                components: [partyRow, socialMainMenuRow(userId, { serverId })],
-                targetMessageId: sourceMessageId
-              }
-            };
-          } catch (err) {
-            return { ok: false, error: `${getIcon("error")} ${err.message}` };
-          }
-        });
+      return componentCommit(interaction, {
+        mainComponents: card,
+        notices: [],
+        components: [partyRow, socialMainMenuRow(userId, { serverId })],
+        targetMessageId: sourceMessageId
       });
-
-      if (!lockedResult?.ok) {
-        return errorReply(interaction, lockedResult?.error || `${getIcon("error")} Unable to send tip.`);
-      }
-      return componentCommit(interaction, lockedResult.payload);
     }
 
     if (customId.startsWith("noodle-social:modal:bless:")) {
       const parts = customId.split(":");
+      if (parts[3] !== userId) {
+        return errorReply(interaction, "That menu isn't for you.");
+      }
       const sourceMessageId = parts[4] && parts[4] !== "none" ? parts[4] : null;
       const targetInput = interaction.fields.getTextInputValue("target_user");
       const targetId = await resolveUserIdFromInput(targetInput, interaction);
@@ -3109,107 +2964,7 @@ async function handleComponent(interaction) {
         return componentCommit(interaction, { content: `${getIcon("error")} User not found.`, ephemeral: true });
       }
 
-      const ownerLock = `discord:${interaction.id}`;
-      if (!db) {
-        return componentCommit(interaction, { content: "Database unavailable in this environment.", ephemeral: true });
-      }
-      const lockedResult = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, async () => {
-        return await withLock(db, `lock:user:${targetId}`, ownerLock, 8000, async () => {
-          let serverState = ensureServer(serverId);
-          let targetPlayer = ensurePlayer(serverId, targetId);
-          let visitor = ensurePlayer(serverId, userId);
-
-          try {
-            const blessingType = BLESSING_TYPES[Math.floor(Math.random() * BLESSING_TYPES.length)];
-            targetPlayer = grantBlessing(targetPlayer, userId, blessingType);
-            visitor.lifetime ??= {};
-            visitor.lifetime.blessings_given = (Number(visitor.lifetime.blessings_given) || 0) + 1;
-
-            const blessingLabels = {
-              discovery_chance_add: "Enhanced Discovery",
-              limited_time_window_add: "Extended Time Window",
-              quality_shift: "Quality Boost",
-              npc_weight_mult: "Customer Favor",
-              coin_bonus: "Coin Bonus",
-              rep_bonus: "Reputation Bonus"
-            };
-            queuePersistentV2NoticeCard(targetPlayer, {
-              title: `${getIcon("bless")} Blessing Received`,
-              details: [
-                `<@${userId}> blessed your shop.`,
-                `Effect: **${blessingLabels[blessingType] || blessingType}** for **${BLESSING_DURATION_HOURS}h**.`
-              ],
-              tone: "success"
-            });
-
-            serverState = logVisitActivity(serverState, userId, targetId);
-
-            applyQuestProgress(visitor, questsContent, userId, { type: "bless_player", amount: 1 }, nowTs());
-
-            if (db) {
-              upsertPlayer(db, serverId, userId, visitor, null, visitor.schema_version);
-              upsertPlayer(db, serverId, targetId, targetPlayer, null, targetPlayer.schema_version);
-              upsertServer(db, serverId, serverState, null);
-            }
-            noteRecentSocialUser(serverId, targetId);
-
-            const blessing = getActiveBlessing(targetPlayer);
-            const expiresInHours = blessing ? Math.round((blessing.expires_at - nowTs()) / (60 * 60 * 1000)) : BLESSING_DURATION_HOURS;
-            const cooldownEnds = (blessing?.expires_at ?? nowTs()) + (BLESSING_COOLDOWN_HOURS * 60 * 60 * 1000);
-            const blessingNames = {
-              discovery_chance_add: "Enhanced Discovery",
-              limited_time_window_add: "Extended Time Window",
-              quality_shift: "Quality Boost",
-              npc_weight_mult: "Customer Favor",
-              coin_bonus: "Coin Bonus",
-              rep_bonus: "Reputation Bonus"
-            };
-            const blessingName = blessingNames[blessingType] || blessingType;
-
-            const party = getUserActivePartyBridge(serverId, userId);
-            const isLeader = party?.leader_user_id === userId;
-            const existingOrder = party ? getActiveSharedOrderByParty(db, party.party_id) : null;
-            const partyRow = party ? partyActionRow(userId, true, isLeader, !!existingOrder) : partyCreationRow(userId);
-
-            const embed = buildCardSpec()
-              .setTitle(`${getIcon("star")} Blessing Granted!`)
-              .setDescription(
-                `<@${userId}> blessed <@${targetId}>!\n\n` +
-                `${getIcon("effect")} **Effect**: ${blessingName}\n` +
-                `${getIcon("time")} **Duration**: ${expiresInHours} hours\n` +
-                `${getIcon("cooldown")} **Cooldown ends**: <t:${Math.floor(cooldownEnds / 1000)}:F>`
-              )
-              .setColor(theme.colors.warning);
-
-            applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-            return {
-              ok: true,
-              payload: {
-                mainComponents: cardSpecToTextComponents(embed),
-                notices: [],
-                components: [partyRow, socialMainMenuRow(userId, { serverId })],
-                targetMessageId: sourceMessageId
-              }
-            };
-          } catch (err) {
-            if (err?.code === "BLESSING_ACTIVE") {
-              return { ok: false, payload: { content: `${getIcon("error")} They already have an active blessing.`, ephemeral: true } };
-            }
-            if (err?.code === "BLESSING_COOLDOWN" && err?.cooldownEnds) {
-              const ts = Math.floor(err.cooldownEnds / 1000);
-              return { ok: false, payload: { content: `${getIcon("error")} Blessing cooldown active. Try again <t:${ts}:F>.`, ephemeral: true } };
-            }
-            return { ok: false, payload: { content: `${getIcon("error")} ${err.message}`, ephemeral: true } };
-          }
-        });
-      });
-
-      if (!lockedResult?.ok) {
-        if (lockedResult?.payload) return componentCommit(interaction, lockedResult.payload);
-        return componentCommit(interaction, { content: `${getIcon("error")} Unable to grant blessing.`, ephemeral: true });
-      }
-      return componentCommit(interaction, lockedResult.payload);
+      return grantBlessingComponent(interaction, targetId, sourceMessageId);
     }
 
     // Removed old modal handler - now using select menus for shared orders
@@ -3254,109 +3009,94 @@ async function handleComponent(interaction) {
         return componentCommit(interaction, { content: `${getIcon("error")} Ingredient not found.`, ephemeral: true });
       }
 
-      const ownerLock = `discord:${interaction.id}`;
+      const ownerLock = `discord:${interaction.id}:${randomUUID()}`;
       if (!db) {
         return componentCommit(interaction, { content: "Database unavailable in this environment.", ephemeral: true });
       }
-      const lockedResult = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, async () => {
+      const lockedResult = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, () => {
         try {
-          const party = getUserActivePartyBridge(serverId, userId);
-          if (!party) {
-            return { ok: false, payload: { content: `${getIcon("error")} You're not in a party.`, ephemeral: true } };
-          }
+          const contribute = db.transaction(() => {
+            assertPlayerLocksHeld([userId], ownerLock, "Shared order contribution lock expired.");
+            const party = getUserActivePartyBridge(serverId, userId);
+            if (!party) {
+              return { ok: false, payload: { content: `${getIcon("error")} You're not in a party.`, ephemeral: true } };
+            }
 
-          const sharedOrder = getActiveSharedOrderByParty(db, party.party_id);
-          if (!sharedOrder) {
-            return { ok: false, payload: { content: `${getIcon("error")} No active shared order.`, ephemeral: true } };
-          }
+            const sharedOrder = getActiveSharedOrderByParty(db, party.party_id);
+            if (!sharedOrder) {
+              return { ok: false, payload: { content: `${getIcon("error")} No active shared order.`, ephemeral: true } };
+            }
 
-          const recipe = content.recipes[sharedOrder.order_id];
-          if (!recipe) {
-            return { ok: false, payload: { content: `${getIcon("error")} Recipe not found.`, ephemeral: true } };
-          }
+            const recipe = content.recipes[sharedOrder.order_id];
+            if (!recipe) {
+              return { ok: false, payload: { content: `${getIcon("error")} Recipe not found.`, ephemeral: true } };
+            }
 
-          const contributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
-          const viewer = ensurePlayer(serverId, userId);
-          const progress = buildSharedOrderUiProgress({
-            player: viewer,
-            recipe,
-            servings: sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS,
-            contributions
-          });
+            const contributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
+            const viewer = loadContributor(serverId, userId);
+            const progress = buildSharedOrderUiProgress({
+              player: viewer,
+              recipe,
+              servings: sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS,
+              contributions
+            });
 
-          const maxSlots = getSharedOrderIngredientLimit(recipe, viewer);
-          const userIngredientSlots = getUserIngredientSlots(contributions, userId);
-          const userSlotsUsed = userIngredientSlots.size;
+            const selected = progress.items.find((i) => i.ingredientId === ingredientId);
+            if (!selected || selected.remaining <= 0) {
+              return { ok: false, payload: { content: `${getIcon("status_complete")} That ingredient is already covered.`, ephemeral: true } };
+            }
 
-          const selected = progress.items.find((i) => i.ingredientId === ingredientId);
-          if (!selected || selected.remaining <= 0) {
-            return { ok: false, payload: { content: `${getIcon("status_complete")} That ingredient is already covered.`, ephemeral: true } };
-          }
+            if (quantity > selected.remaining) {
+              return { ok: false, payload: { content: `${getIcon("error")} This ingredient only needs ${selected.remaining} more. Pick ${selected.remaining} or fewer.`, ephemeral: true } };
+            }
 
-          if (!userIngredientSlots.has(ingredientId) && Number.isFinite(maxSlots) && userSlotsUsed >= maxSlots) {
-            return {
-              ok: false,
-              payload: {
-                content: `${getIcon("warning")} You've reached your max ingredient slots for this shared order. Ask teammates to cover another ingredient.`,
-                ephemeral: true
-              }
-            };
-          }
+            if (leaderWouldSoloCompleteOrder({ progress, ingredientId, quantity, userId, leaderUserId: party.leader_user_id, contributions })) {
+              return { ok: false, payload: { content: sharedOrderSoloLeaderMessage(), ephemeral: true } };
+            }
 
-          if (quantity > selected.remaining) {
-            return { ok: false, payload: { content: `${getIcon("error")} Max remaining is ${selected.remaining}.`, ephemeral: true } };
-          }
+            const player = viewer;
+            const owned = player.inv_ingredients?.[ingredientId] ?? 0;
+            if (owned < quantity) {
+              return { ok: false, payload: { content: `${getIcon("error")} You only have ${owned}.`, ephemeral: true } };
+            }
 
-          const player = ensurePlayer(serverId, userId);
-          const owned = player.inv_ingredients?.[ingredientId] ?? 0;
-          if (owned < quantity) {
-            return { ok: false, payload: { content: `${getIcon("error")} You only have ${owned}.`, ephemeral: true } };
-          }
-
-          const servings = sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS;
-          db.transaction(() => {
             player.inv_ingredients[ingredientId] = owned - quantity;
             player.lifetime ??= {};
             player.lifetime.shared_order_ids ??= {};
             player.lifetime.shared_order_ids[sharedOrder.shared_order_id] = true;
             upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-            contributeToSharedOrder(db, sharedOrder.shared_order_id, userId, ingredientId, quantity, {
-              maxIngredientSlots: maxSlots,
-              totalRequiredUnits: getSharedOrderTotalRequiredUnits(recipe, servings)
+            contributeToSharedOrder(db, sharedOrder.shared_order_id, userId, ingredientId, quantity);
+
+            const card = buildSocialCard({
+              title: `${getIcon("status_complete")} Shared Order • Contribution Recorded`,
+              description: `You contributed **${quantity}× ${ingredient.name}** to the shared order.\n\n` +
+                `Thank you for helping the party! ${getIcon("party")}`
             });
-          })();
 
-          const embed = buildCardSpec()
-            .setTitle(`${getIcon("status_complete")} Shared Order • Contribution Recorded`)
-            .setDescription(
-              `You contributed **${quantity}× ${ingredient.name}** to the shared order.\n\n` +
-              `Thank you for helping the party! ${getIcon("party")}`
-            )
-            .setColor(theme.colors.success);
+            const updatedContributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
+            const updatedProgress = buildSharedOrderUiProgress({
+              player,
+              recipe,
+              servings: sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS,
+              contributions: updatedContributions
+            });
+            const hasOtherContributor = hasNonLeaderContributor(updatedContributions, party.leader_user_id);
+            const canComplete = updatedProgress.isComplete && hasOtherContributor;
 
-          applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-          const isLeader = party.leader_user_id === userId;
-          const updatedContributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
-          const updatedProgress = buildSharedOrderUiProgress({
-            player,
-            recipe,
-            servings: sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS,
-            contributions: updatedContributions
+            return {
+              ok: true,
+              payload: {
+                mainComponents: card,
+                notices: [],
+                components: [sharedOrderActionRow(userId, party, sharedOrder, canComplete), socialMainMenuRow(userId, { serverId })],
+                targetMessageId: sourceMessageId,
+                targetChannelId: sourceChannelId
+              }
+            };
           });
-          const hasOtherContributor = hasNonLeaderContributor(updatedContributions, party.leader_user_id);
-          const canComplete = updatedProgress.isComplete && hasOtherContributor;
-
-          return {
-            ok: true,
-            payload: {
-              mainComponents: cardSpecToTextComponents(embed),
-              notices: [],
-              components: [sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })],
-              targetMessageId: sourceMessageId,
-              targetChannelId: sourceChannelId
-            }
-          };
+          const result = contribute.immediate();
+          invalidatePlayerCache(serverId, userId);
+          return result;
         } catch (err) {
           return { ok: false, payload: { content: formatSharedOrderContributionError(err), ephemeral: true } };
         }
@@ -3462,24 +3202,23 @@ async function handleComponent(interaction) {
             const inviteResult = inviteUserToParty(db, currentParty.server_id, currentParty.party_id, targetId);
             noteRecentSocialUser(serverId, targetId);
 
-            const embed = buildCardSpec()
-              .setTitle(`${getIcon("status_complete")} User Invited!`)
-              .setDescription(`<@${targetId}> has been invited to **${inviteResult.partyName}**`)
-              .setColor(theme.colors.success);
-            applyOwnerFooter(embed, interaction.member ?? interaction.user);
+            const card = buildSocialCard({
+              title: `${getIcon("status_complete")} User Invited!`,
+              description: `<@${targetId}> has been invited to **${inviteResult.partyName}**`
+            });
 
             const existingOrder = getActiveSharedOrderByParty(db, currentParty.party_id);
             return {
               ok: true,
               payload: {
-                mainComponents: cardSpecToTextComponents(embed),
+                mainComponents: card,
                 notices: [],
                 components: [partyActionRow(userId, true, true, !!existingOrder), socialMainMenuRow(userId, { serverId })],
                 targetMessageId: sourceMessageId
               }
             };
           } catch (err) {
-            return { ok: false, payload: { content: `${getIcon("error")} ${err.message}`, ephemeral: true } };
+            return { ok: false, payload: { content: `${getIcon("error")} ${partyActionErrorMessage(err)}`, ephemeral: true } };
           }
         });
 
@@ -3487,98 +3226,10 @@ async function handleComponent(interaction) {
       }
 
       if (mode === "bless") {
-        const ownerLock = `discord:${interaction.id}`;
-        const lockedResult = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, async () => {
-          return await withLock(db, `lock:user:${targetId}`, ownerLock, 8000, async () => {
-            let serverState = ensureServer(serverId);
-            let targetPlayer = ensurePlayer(serverId, targetId);
-            let visitor = ensurePlayer(serverId, userId);
-
-            try {
-              const blessingType = BLESSING_TYPES[Math.floor(Math.random() * BLESSING_TYPES.length)];
-              targetPlayer = grantBlessing(targetPlayer, userId, blessingType);
-              visitor.lifetime ??= {};
-              visitor.lifetime.blessings_given = (Number(visitor.lifetime.blessings_given) || 0) + 1;
-
-              const blessingLabels = {
-                discovery_chance_add: "Enhanced Discovery",
-                limited_time_window_add: "Extended Time Window",
-                quality_shift: "Quality Boost",
-                npc_weight_mult: "Customer Favor",
-                coin_bonus: "Coin Bonus",
-                rep_bonus: "Reputation Bonus"
-              };
-              queuePersistentV2NoticeCard(targetPlayer, {
-                title: `${getIcon("bless")} Blessing Received`,
-                details: [
-                  `<@${userId}> blessed your shop.`,
-                  `Effect: **${blessingLabels[blessingType] || blessingType}** for **${BLESSING_DURATION_HOURS}h**.`
-                ],
-                tone: "success"
-              });
-
-              serverState = logVisitActivity(serverState, userId, targetId);
-              applyQuestProgress(visitor, questsContent, userId, { type: "bless_player", amount: 1 }, nowTs());
-
-              if (db) {
-                upsertPlayer(db, serverId, userId, visitor, null, visitor.schema_version);
-                upsertPlayer(db, serverId, targetId, targetPlayer, null, targetPlayer.schema_version);
-                upsertServer(db, serverId, serverState, null);
-              }
-              noteRecentSocialUser(serverId, targetId);
-
-              const blessing = getActiveBlessing(targetPlayer);
-              const expiresInHours = blessing ? Math.round((blessing.expires_at - nowTs()) / (60 * 60 * 1000)) : BLESSING_DURATION_HOURS;
-              const cooldownEnds = (blessing?.expires_at ?? nowTs()) + (BLESSING_COOLDOWN_HOURS * 60 * 60 * 1000);
-              const blessingNames = {
-                discovery_chance_add: "Enhanced Discovery",
-                limited_time_window_add: "Extended Time Window",
-                quality_shift: "Quality Boost",
-                npc_weight_mult: "Customer Favor",
-                coin_bonus: "Coin Bonus",
-                rep_bonus: "Reputation Bonus"
-              };
-              const blessingName = blessingNames[blessingType] || blessingType;
-
-              const party = getUserActivePartyBridge(serverId, userId);
-              const isLeader = party?.leader_user_id === userId;
-              const existingOrder = party ? getActiveSharedOrderByParty(db, party.party_id) : null;
-              const partyRow = party ? partyActionRow(userId, true, isLeader, !!existingOrder) : partyCreationRow(userId);
-
-              const embed = buildCardSpec()
-                .setTitle(`${getIcon("star")} Blessing Granted!`)
-                .setDescription(
-                  `<@${userId}> blessed <@${targetId}>!\n\n` +
-                  `${getIcon("effect")} **Effect**: ${blessingName}\n` +
-                  `${getIcon("time")} **Duration**: ${expiresInHours} hours\n` +
-                  `${getIcon("cooldown")} **Cooldown ends**: <t:${Math.floor(cooldownEnds / 1000)}:F>`
-                )
-                .setColor(theme.colors.warning);
-              applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-              return {
-                ok: true,
-                payload: {
-                  mainComponents: cardSpecToTextComponents(embed),
-                  notices: [],
-                  components: [partyRow, socialMainMenuRow(userId, { serverId })],
-                  targetMessageId: sourceMessageId
-                }
-              };
-            } catch (err) {
-              if (err?.code === "BLESSING_ACTIVE") {
-                return { ok: false, payload: { content: `${getIcon("error")} They already have an active blessing.`, ephemeral: true } };
-              }
-              if (err?.code === "BLESSING_COOLDOWN" && err?.cooldownEnds) {
-                const ts = Math.floor(err.cooldownEnds / 1000);
-                return { ok: false, payload: { content: `${getIcon("error")} Blessing cooldown active. Try again <t:${ts}:F>.`, ephemeral: true } };
-              }
-              return { ok: false, payload: { content: `${getIcon("error")} ${err.message}`, ephemeral: true } };
-            }
-          });
-        });
-
-        return componentCommit(interaction, lockedResult?.payload ?? { content: `${getIcon("error")} Unable to grant blessing.`, ephemeral: true });
+        if (!interaction.deferred && !interaction.replied) {
+          await interaction.deferUpdate();
+        }
+        return grantBlessingComponent(interaction, targetId, sourceMessageId);
       }
 
       if (mode === "transfer" || mode === "kick") {
@@ -3623,7 +3274,7 @@ async function handleComponent(interaction) {
               }
             };
           } catch (err) {
-            return { ok: false, payload: { content: `${getIcon("error")} ${err.message}`, ephemeral: true } };
+            return { ok: false, payload: { content: `${getIcon("error")} ${partyActionErrorMessage(err)}`, ephemeral: true } };
           }
         });
 
@@ -3645,7 +3296,7 @@ async function handleComponent(interaction) {
         });
       }
 
-      if (party.leader_user_id !== userId) {
+      if (!canStartSharedOrder(party, userId)) {
         return componentCommit(interaction, {
           content: `${getIcon("error")} Only the party leader can choose a shared order recipe.`,
           ephemeral: true
@@ -3669,148 +3320,160 @@ async function handleComponent(interaction) {
       }
 
       // Show servings picker
-      const servingOptions = [
-        { label: "5 servings", value: "5", description: "Minimum for shared orders" },
-        { label: "10 servings", value: "10", description: "Good for medium parties" },
-        { label: "15 servings", value: "15", description: "Great for full parties" },
-        { label: "20 servings", value: "20", description: "Maximum team effort!" }
-      ];
-
       const menu = new StringSelectMenuBuilder()
         .setCustomId(`noodle-social:select:shared_order_confirm:${userId}:${selectedRecipe}`)
         .setPlaceholder("Choose how many servings to make")
-        .addOptions(servingOptions);
+        .addOptions(SHARED_ORDER_SERVING_OPTIONS);
 
       const recipe = content.recipes[selectedRecipe];
       const backRow = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
           .setCustomId(`noodle-social:action:shared_order:${userId}`)
           .setLabel("Back")
+          .setEmoji(getButtonEmoji("back"))
           .setStyle(ButtonStyle.Secondary)
       );
 
-      const servingsEmbed = buildCardSpec()
-        .setTitle(`${getIcon("serve")} Create Shared Order`)
-        .setDescription(`**Recipe**: ${recipe.name}\n\nStep 2: How many servings should your party make?`)
-        .setColor(theme.colors.info);
-
-      applyOwnerFooter(servingsEmbed, interaction.member ?? interaction.user);
+      const servingsCard = buildSocialCard({
+        title: `${getIcon("serve")} Create Shared Order`,
+        description: `**Recipe**: ${recipe.name}\n\nStep 2: How many servings should your party make?`
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(servingsEmbed),
+        mainComponents: servingsCard,
         notices: [],
         components: [new ActionRowBuilder().addComponents(menu), backRow]
       });
     }
 
     if (action === "shared_order_confirm") {
+      if (!interaction.deferred && !interaction.replied) {
+        try {
+          await interaction.deferUpdate();
+        } catch (error) {
+          if (isUnknownWebhookError(error) || isUnknownInteractionError(error)) throw error;
+          console.error("Failed to acknowledge shared order creation.", { code: error?.code ?? null });
+          return errorReply(interaction, "Something went wrong. Please try again or return to the menu.");
+        }
+      }
+      if (delayedRecentUser) noteRecentSocialUser(serverId, userId);
       const recipeId = parts[4];
       const selectedServings = interaction.values?.[0];
       const servings = Number.parseInt(selectedServings, 10);
 
-      if (!recipeId || !content.recipes[recipeId] || !Number.isFinite(servings)) {
+      if (!recipeId || !content.recipes[recipeId]
+        || !SHARED_ORDER_SERVING_OPTIONS.some((option) => option.value === selectedServings)) {
         return componentCommit(interaction, {
           content: `${getIcon("error")} Invalid selection.`,
           ephemeral: true
         });
       }
 
+      if (!db) {
+        return componentCommit(interaction, { content: "Database unavailable in this environment.", ephemeral: true });
+      }
       const recipe = content.recipes[recipeId];
-      const ownerLock = `discord:${interaction.id}`;
+      const party = getUserActivePartyBridge(serverId, userId);
+      if (!party) {
+        return componentCommit(interaction, { content: `${getIcon("error")} You're not in a party.`, ephemeral: true });
+      }
+      if (!canStartSharedOrder(party, userId)) {
+        return componentCommit(interaction, { content: `${getIcon("error")} Only the party leader can create shared orders.`, ephemeral: true });
+      }
+      const memberIds = [...new Set((party.members ?? []).map((member) => String(member.user_id)))].sort();
+      const ownerLock = `discord:${interaction.id}:${randomUUID()}`;
 
-      const lockedResult = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, async () => {
-        try {
-          const party = getUserActivePartyBridge(serverId, userId);
-          if (!party) {
-            return { ok: false, payload: { content: `${getIcon("error")} You're not in a party.`, ephemeral: true } };
-          }
+      try {
+        const lockedResult = await withPlayerLocks(db, memberIds, ownerLock, () => {
+          const create = db.transaction(() => {
+            const currentParty = getUserActivePartyBridge(serverId, userId);
+            const currentIds = [...new Set((currentParty?.members ?? []).map((member) => String(member.user_id)))].sort();
+            if (!currentParty || currentParty.party_id !== party.party_id || !canStartSharedOrder(currentParty, userId)
+              || JSON.stringify(currentIds) !== JSON.stringify(memberIds)) {
+              throw new Error("Party membership changed during shared order creation.");
+            }
+            assertPlayerLocksHeld(memberIds, ownerLock, "Shared order creation lock expired.");
+            // Check if there's already an active shared order
+            const existingOrder = getActiveSharedOrderByParty(db, currentParty.party_id);
+            if (existingOrder) {
+              return {
+                ok: false,
+                payload: {
+                  content: `${getIcon("error")} Your party already has an active shared order. Complete it first.`,
+                  ephemeral: true
+                }
+              };
+            }
 
-          if (party.leader_user_id !== userId) {
-            return { ok: false, payload: { content: `${getIcon("error")} Only the party leader can create shared orders.`, ephemeral: true } };
-          }
+            const commonRecipeIds = getCommonPartyRecipes(db, serverId, currentParty, { fresh: true });
+            if (!commonRecipeIds.has(recipeId)) {
+              return {
+                ok: false,
+                payload: {
+                  content: `${getIcon("error")} All party members must know this recipe to start a shared order.`,
+                  ephemeral: true
+                }
+              };
+            }
 
-          // Check if there's already an active shared order
-          const existingOrder = getActiveSharedOrderByParty(db, party.party_id);
-          if (existingOrder) {
-            return {
-              ok: false,
-              payload: {
-                content: `${getIcon("error")} Your party already has an active shared order. Complete it first.`,
-                ephemeral: true
-              }
-            };
-          }
+            // Create the shared order
+            createSharedOrder(db, currentParty.party_id, recipeId, serverId, servings, userId);
+            const viewer = ensurePlayer(serverId, userId, { fresh: true });
 
-          const commonRecipeIds = getCommonPartyRecipes(db, serverId, party);
-          if (!commonRecipeIds.has(recipeId)) {
-            return {
-              ok: false,
-              payload: {
-                content: `${getIcon("error")} All party members must know this recipe to start a shared order.`,
-                ephemeral: true
-              }
-            };
-          }
-
-          // Create the shared order
-          const _result = createSharedOrder(db, party.party_id, recipeId, serverId, servings);
-          const viewer = ensurePlayer(serverId, userId);
-
-          for (const member of party.members ?? []) {
-            const memberId = String(member?.user_id || "").trim();
-            if (!memberId || memberId === String(userId)) continue;
-            const memberPlayer = ensurePlayer(serverId, memberId);
-            queuePersistentV2NoticeCard(memberPlayer, {
-              title: `${getIcon("serve")} Party Shared Order Started`,
-              details: [
-                `Your party started **${recipe.name}** (${servings} servings).`,
-                "Open your party menu & contribute ingredients to help complete it and earn rewards!"
-              ],
-              tone: "info"
-            });
-            if (db) {
+            for (const member of currentParty.members ?? []) {
+              const memberId = String(member?.user_id || "").trim();
+              if (!memberId || memberId === String(userId)) continue;
+              const memberPlayer = ensurePlayer(serverId, memberId, { fresh: true });
+              queuePersistentV2NoticeCard(memberPlayer, {
+                title: `${getIcon("serve")} Party Shared Order Started`,
+                details: [
+                  `Your party started **${recipe.name}** (${servings} servings).`,
+                  "Open your party menu & contribute ingredients to help complete it and earn rewards!"
+                ],
+                tone: "info"
+              });
               upsertPlayer(db, serverId, memberId, memberPlayer, null, memberPlayer.schema_version);
             }
-          }
 
-          const ingredientList = getSharedOrderVisibleIngredients(viewer, recipe)
-            .map(ing => `• ${content.items[ing.item_id]?.name || ing.item_id} × ${ing.qty * servings}`)
-            .join("\n");
-          const ingredientBlock = ingredientList || "_No visible ingredients required before your current fishing unlock._";
+            const ingredientList = getSharedOrderVisibleIngredients(viewer, recipe)
+              .map(ing => `• ${content.items[ing.item_id]?.name || ing.item_id} × ${ing.qty * servings}`)
+              .join("\n");
+            const ingredientBlock = ingredientList || "_No visible ingredients required before your current fishing unlock._";
 
             const totalReward = servings * SHARED_ORDER_REWARD.coinsPerServing;
-          const embed = buildCardSpec()
-            .setTitle(`${getIcon("serve")} Shared Order Created!`)
-            .setDescription(
-              `**${recipe.name}**\n\n` +
-              `${getIcon("ingredient_capacity")} **Servings**: ${servings}\n` +
-              `${getIcon("coins")} **Reward**: ${totalReward}c (${SHARED_ORDER_REWARD.coinsPerServing}c per serving)\n` +
-              `${getIcon("group")} **Ingredients Needed**:\n${ingredientBlock}`
-            )
-            .addFields({
-              name: `${getIcon("idea")} How It Works`,
-              value: "All party members must already know the selected recipe. Party members tap **Contribute** to add ingredients. When complete, everyone who helped gets rewarded!",
-              inline: false
-            })
-            .setColor(theme.colors.success);
+            const card = buildSocialCard({
+              title: `${getIcon("serve")} Shared Order Created!`,
+              description: `**${recipe.name}**\n\n` +
+                `${getIcon("ingredient_capacity")} **Servings**: ${servings}\n` +
+                `${getIcon("coins")} **Reward**: ${totalReward}c (${SHARED_ORDER_REWARD.coinsPerServing}c per serving)\n` +
+                `${getIcon("group")} **Ingredients Needed**:\n${ingredientBlock}`,
+              fields: [
+                { name: `${getIcon("idea")} How It Works`, value: "All party members must already know the selected recipe. Any party member can tap **Contribute** to add any amount of any ingredient the order still needs. Once every ingredient is covered, the party leader taps **Complete Order**, but at least one other party member must have contributed first, so leaders should leave some for the party. When complete, everyone who helped gets rewarded!" }
+              ]
+            });
 
-          applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-          const isLeader = party.leader_user_id === userId;
-          return {
-            ok: true,
-            payload: {
-              mainComponents: cardSpecToTextComponents(embed),
-              notices: [],
-              components: [partyActionRow(userId, true, isLeader, true), socialMainMenuRow(userId, { serverId })]
-            }
-          };
-        } catch (err) {
-          return { ok: false, payload: { content: `${getIcon("error")} ${err.message}`, ephemeral: true } };
-        }
-      });
-
-      return componentCommit(interaction, lockedResult?.payload ?? { content: `${getIcon("error")} Unable to create shared order.`, ephemeral: true });
+            const isLeader = currentParty.leader_user_id === userId;
+            return {
+              ok: true,
+              payload: {
+                mainComponents: card,
+                notices: [],
+                components: [partyActionRow(userId, true, isLeader, true), socialMainMenuRow(userId, { serverId })]
+              }
+            };
+          });
+          const result = create.immediate();
+          for (const memberId of memberIds) invalidatePlayerCache(serverId, memberId);
+          return result;
+        });
+        return componentCommit(interaction, lockedResult?.payload ?? { content: `${getIcon("error")} Unable to create shared order.`, ephemeral: true });
+      } catch (err) {
+        console.error("Shared order creation failed:", err);
+        return componentCommit(interaction, {
+          content: err?.code === "ERR_LOCK_BUSY" ? cozyError(err) : "Something went wrong. Please try again or return to the menu.",
+          ephemeral: true
+        });
+      }
     }
 
     if (action === "shared_order_ingredient") {
@@ -3836,7 +3499,7 @@ async function handleComponent(interaction) {
       }
 
       const contributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
-      const viewer = ensurePlayer(serverId, userId);
+      const viewer = await prepareSocialProfile(serverId, userId);
       const progress = buildSharedOrderUiProgress({
         player: viewer,
         recipe,
@@ -3844,20 +3507,9 @@ async function handleComponent(interaction) {
         contributions
       });
 
-      const maxSlots = getSharedOrderIngredientLimit(recipe, viewer);
-      const userIngredientSlots = getUserIngredientSlots(contributions, userId);
-      const userSlotsUsed = userIngredientSlots.size;
-
       const selected = progress.items.find((i) => i.ingredientId === ingredientId);
       if (!selected || selected.remaining <= 0) {
         return componentCommit(interaction, { content: `${getIcon("status_complete")} That ingredient is already covered.`, ephemeral: true });
-      }
-
-      if (!userIngredientSlots.has(ingredientId) && Number.isFinite(maxSlots) && userSlotsUsed >= maxSlots) {
-        return componentCommit(interaction, {
-          content: `${getIcon("warning")} You've reached your max ingredient slots for this shared order. Ask teammates to cover another ingredient.`,
-          ephemeral: true
-        });
       }
 
       const ingredient = content.items?.[ingredientId];
@@ -3880,25 +3532,21 @@ async function handleComponent(interaction) {
           ephemeral: true
         });
       }
-      const isLeader = party.leader_user_id === userId;
       const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
       const canComplete = progress.isComplete && hasOtherContributor;
 
-      const qtyEmbed = buildCardSpec()
-        .setTitle(`${getIcon("contribute")} Shared Order • Contribute Ingredient`)
-        .setDescription(
-          `Ingredient: **${ingredient.name}**\n` +
+      const qtyCard = buildSocialCard({
+        title: `${getIcon("contribute")} Shared Order • Contribute Ingredient`,
+        description: `Ingredient: **${ingredient.name}**\n` +
           `Remaining needed: **${selected.remaining}**\n` +
-          `You have: **${availableQty}**\n\n` +
-          "Choose quantity:"
-        )
-        .setColor(theme.colors.info);
-      applyOwnerFooter(qtyEmbed, interaction.member ?? interaction.user);
+          `You have: **${availableQty}**\n` +
+          "\nChoose quantity:"
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(qtyEmbed),
+        mainComponents: qtyCard,
         notices: [],
-        components: [qtyRow, sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
+        components: [qtyRow, sharedOrderActionRow(userId, party, sharedOrder, canComplete), socialMainMenuRow(userId, { serverId })]
       });
     }
   }
@@ -3912,14 +3560,13 @@ async function handleComponent(interaction) {
       }
       const party = getUserActivePartyBridge(serverId, userId);
       if (!party) {
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("party")} Party`)
-          .setDescription("You're not in any party. Create or join one!")
-          .setColor(theme.colors.info);
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        const card = buildSocialCard({
+          title: `${getIcon("party")} Party`,
+          description: "You're not in any party. Create or join one!"
+        });
         return componentCommit(interaction, {
           content: " ",
-          mainComponents: cardSpecToTextComponents(embed),
+          mainComponents: card,
           notices: [],
           components: [partyCreationRow(userId), socialMainMenuRow(userId, { serverId })],
           ephemeral: false
@@ -3930,107 +3577,44 @@ async function handleComponent(interaction) {
         .map((m, i) => `${i + 1}. <@${m.user_id}> (${m.contribution_points} points)`)
         .join("\n");
 
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("party")} Party • ${party.party_name}`)
-        .setDescription(`**Party Name**: ${party.party_name}\nParty ID:\n${formatPartyIdDisplay(party.party_id)}`)
-        .addFields(
-          { name: "Leader", value: `<@${party.leader_user_id}>`, inline: true },
-          { name: "Members", value: `${party.members.length}/${party.max_members}`, inline: true },
-          { name: "Member List", value: memberList || "No members", inline: false }
-        )
-        .setColor(theme.colors.info);
-
-      applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-      applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
       const isLeader = party.leader_user_id === userId;
       const existingOrder = getActiveSharedOrderByParty(db, party.party_id);
+      let sharedOrderText = "None active.";
       if (existingOrder) {
-        const recipe = content.recipes?.[existingOrder.order_id];
-        const recipeName = recipe?.name ?? existingOrder.order_id;
+        const recipeName = content.recipes?.[existingOrder.order_id]?.name ?? existingOrder.order_id;
         const servings = existingOrder.servings ?? SHARED_ORDER_MIN_SERVINGS;
-        embed.addFields({
-          name: `\n${getIcon("serve")} Shared Order`,
-          value: `Active — **${recipeName}** (${servings} servings)`,
-          inline: false
-        });
-      } else {
-        embed.addFields({
-          name: `\n${getIcon("serve")} Shared Order`,
-          value: "None active.",
-          inline: false
-        });
+        sharedOrderText = `Active — **${recipeName}** (${servings} servings)`;
       }
+
+      const card = buildSocialCard({
+        title: `${getIcon("party")} Party • ${party.party_name}`,
+        description: `**Party Name**: ${party.party_name}\nParty ID:\n${formatPartyIdDisplay(party.party_id)}`,
+        fields: [
+          { name: "Leader", value: `<@${party.leader_user_id}>` },
+          { name: "Members", value: `${party.members.length}/${party.max_members}` },
+          { name: "Member List", value: memberList || "No members" },
+          { name: `${getIcon("serve")} Shared Order`, value: sharedOrderText }
+        ]
+      });
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(embed),
+        mainComponents: card,
         notices: [],
-        components: [partyActionRow(userId, true, isLeader, !!existingOrder), socialMainMenuRow(userId, { serverId })]
+        components: [partyActionRow(userId, true, isLeader, !!existingOrder, canStartSharedOrder(party, userId)), socialMainMenuRow(userId, { serverId })]
       });
     }
 
     if (action === "stats") {
-      const player = ensurePlayer(serverId, userId);
+      const player = await prepareSocialProfile(serverId, userId);
       const achievementRewardsAvailable = hasProjectedAchievementRewards(player);
       const newsAvailable = hasUnreadNewsUpdate(player, newsContent);
       const tipStats = getUserTipStats(db, serverId, userId);
       const party = getUserActivePartyBridge(serverId, userId);
       const blessing = getActiveBlessing(player);
 
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("stats")} Your Social Stats`)
-        .setColor(theme.colors.success);
-
-      applyOwnerFooter(embed, interaction.member ?? interaction.user);
-
-      embed.addFields({
-        name: `${getIcon("tips")} Tips`,
-        value: `Sent: ${tipStats.sent.count} tips (${tipStats.sent.total}c)\nReceived: ${tipStats.received.count} tips (${tipStats.received.total}c)`,
-        inline: false
-      });
-
-      if (party) {
-        const memberInfo = party.members.find(m => m.user_id === userId);
-        embed.addFields({
-          name: `${getIcon("party")} Party`,
-          value: `**${party.party_name}**\nYour contributions: ${memberInfo?.contribution_points || 0} points`,
-          inline: false
-        });
-      } else {
-        embed.addFields({
-          name: `${getIcon("party")} Party`,
-          value: "Not in a party",
-          inline: false
-        });
-      }
-
-      if (blessing) {
-        const remainingMs = blessing.expires_at - nowTs();
-        const remainingHours = Math.max(0, Math.ceil(remainingMs / (60 * 60 * 1000)));
-        const blessingNames = {
-          discovery_chance_add: "Enhanced Discovery",
-          limited_time_window_add: "Extended Time Window",
-          quality_shift: "Quality Boost",
-          npc_weight_mult: "Customer Favor",
-          coin_bonus: "Coin Bonus",
-          rep_bonus: "Reputation Bonus"
-        };
-        const blessingName = blessingNames[blessing.type] || blessing.type;
-        embed.addFields({
-          name: `${getIcon("bless")} Active Blessing`,
-          value: `**${blessingName}**\nExpires in: ${remainingHours} hour${remainingHours !== 1 ? "s" : ""}`,
-          inline: false
-        });
-      } else {
-        embed.addFields({
-          name: `${getIcon("bless")} Active Blessing`,
-          value: "None",
-          inline: false
-        });
-      }
+      const card = buildSocialStatsCard({ userId, tipStats, party, blessing });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(embed),
+        mainComponents: card,
         notices: [],
         components: statsViewButtons(userId, { newsAvailable, achievementRewardsAvailable })
       });
@@ -4091,45 +3675,10 @@ async function handleComponent(interaction) {
       return componentCommit(interaction, view);
     }
 
+    // Only buttons on very old messages still lead here.
     if (action === "profile") {
-      const player = ensurePlayer(serverId, userId);
-      const server = ensureServer(serverId);
-      const party = getUserActivePartyBridge(serverId, userId);
-      const activeSharedOrder = (party?.party_id && db) ? getActiveSharedOrderByParty(db, party.party_id) : null;
-      const partyHasActiveOrder = Boolean(activeSharedOrder);
-      const questsAvailable = hasDailyRewardAvailable(player, nowTs())
-        || Object.values(player?.quests?.active ?? {}).some((quest) => quest?.completed_at && !quest?.claimed_at);
-      const specializationsAvailable = hasNewShopLevelSpecialization(player, specializationsContent);
-
-      const embed = renderProfileEmbed(
-        player,
-        interaction.member?.displayName ?? interaction.user?.username,
-        party?.party_name,
-        interaction.member ?? interaction.user
-      );
-      const marketStockKnown = player.market_stock && Object.keys(player.market_stock).length > 0;
-      const hasMarketStock = marketStockKnown && Object.values(player.market_stock ?? {}).some((qty) => Number(qty) > 0);
-      const { availableCount, totalCount } = getOrdersMeta(player);
-      const ordersKnown = totalCount > 0;
-      const remainingOrders = ordersKnown ? availableCount : null;
-      if ((ordersKnown && remainingOrders === 0) || (marketStockKnown && !hasMarketStock)) {
-        const marketRestockDay = player.market_stock_day ?? server.market_day ?? dayKeyUTC();
-        const marketRestockMs = parseYYYYMMDD(marketRestockDay) + (24 * 60 * 60 * 1000);
-        const existingFooter = embed?.footer?.text ?? embed?.data?.footer?.text ?? "";
-        const footerText = buildMarketRefreshFooterText(existingFooter, marketRestockMs);
-        embed.setFooter({ text: footerText });
-      }
-      const profileComponents = [
-        noodleMainMenuRowNoProfile(userId),
-        socialMainMenuRowNoProfile(userId, { questsAvailable, specializationsAvailable, partyHasActiveOrder })
-      ];
-      applyGreenButtonFooter([embed], profileComponents);
-
-      return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(embed),
-        notices: [],
-        components: profileComponents
-      });
+      await prepareSocialProfile(serverId, userId); // Waits out a brief lock on the shop.
+      return runNoodle(interaction, { sub: "profile" });
     }
   }
 
@@ -4144,8 +3693,7 @@ async function handleComponent(interaction) {
         title: `${getIcon("tips")} Tip`,
         verb: "Tip",
         sourceMessageId,
-        page: 0,
-        color: theme.colors.info
+        page: 0
       });
       return componentCommit(interaction, payload);
     }
@@ -4159,8 +3707,7 @@ async function handleComponent(interaction) {
         title: `${getIcon("bless")} Bless`,
         verb: "Bless",
         sourceMessageId,
-        page: 0,
-        color: theme.colors.info
+        page: 0
       });
       return componentCommit(interaction, payload);
     }
@@ -4175,9 +3722,9 @@ async function handleComponent(interaction) {
       }
 
       const configByMode = {
-        tip: { title: `${getIcon("tips")} Tip`, verb: "Tip", color: theme.colors.info },
-        bless: { title: `${getIcon("bless")} Bless`, verb: "Bless", color: theme.colors.info },
-        invite: { title: `${getIcon("party")} Invite User`, verb: "Invite", color: theme.colors.info }
+        tip: { title: `${getIcon("tips")} Tip`, verb: "Tip" },
+        bless: { title: `${getIcon("bless")} Bless`, verb: "Bless" },
+        invite: { title: `${getIcon("party")} Invite User`, verb: "Invite" }
       };
 
       const cfg = configByMode[mode];
@@ -4188,8 +3735,7 @@ async function handleComponent(interaction) {
         title: cfg.title,
         verb: cfg.verb,
         sourceMessageId,
-        page: Number.isFinite(requestedPage) ? requestedPage : 0,
-        color: cfg.color
+        page: Number.isFinite(requestedPage) ? requestedPage : 0
       });
       return componentCommit(interaction, payload);
     }
@@ -4204,16 +3750,14 @@ async function handleComponent(interaction) {
       }
 
       const existingOrder = getActiveSharedOrderByParty(db, party.party_id);
-      const hasActiveOrder = !!existingOrder;
-      const isLeader = party.leader_user_id === userId;
       let canComplete = false;
-      let embed = null;
+      let card = null;
 
       if (existingOrder) {
         const recipe = content.recipes[existingOrder.order_id];
         if (recipe) {
           const contributions = getSharedOrderContributions(db, existingOrder.shared_order_id);
-          const viewer = ensurePlayer(serverId, userId);
+          const viewer = await prepareSocialProfile(serverId, userId);
           const uiProgress = buildSharedOrderUiProgress({
             player: viewer,
             recipe,
@@ -4223,58 +3767,22 @@ async function handleComponent(interaction) {
           const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
           canComplete = uiProgress.isComplete && hasOtherContributor;
 
-          // Build ingredient progress display
-          const ingredientLines = uiProgress.items.map(item => {
-            const itemData = content.items[item.ingredientId];
-            const itemName = itemData?.name || `Item #${item.ingredientId}`;
-            const bar = item.remaining > 0 
-              ? `[${item.contributed}/${item.required}]` 
-              : `${getIcon("status_complete")} [${item.required}/${item.required}]`;
-            return `${itemName} ${bar}`;
-          }).join('\n');
-
-          embed = buildCardSpec()
-            .setTitle(`${getIcon("serve")} Shared Order • ${recipe.name}`)
-            .setDescription(`**Recipe**: ${recipe.name}\n**Servings**: ${existingOrder.servings ?? SHARED_ORDER_MIN_SERVINGS}`)
-            .addFields(
-              {
-                name: `${getIcon("ingredient_capacity")} Ingredients`,
-                value: ingredientLines || "No ingredients",
-                inline: false
-              },
-              {
-                name: "Status",
-                value: canComplete ? `${getIcon("status_complete")} Ready to complete!` : `${getIcon("hourglass")} In progress...`,
-                inline: false
-              }
-            )
-            .setColor(canComplete ? theme.colors.success : theme.colors.warning)
-            .setFooter({ text: ownerFooterText(interaction.member ?? interaction.user) });
+          card = buildSharedOrderCard({ recipe, sharedOrder: existingOrder, uiProgress, canComplete, contributions });
         }
       }
 
-      const replyObj = {
-        components: [sharedOrderActionRow(userId, hasActiveOrder, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
-      };
+      card ??= buildSocialCard({
+        title: `${getIcon("serve")} Shared Order`,
+        description: canStartSharedOrder(party, userId)
+          ? "No active order. Click **Create Shared Order** to start one."
+          : "No active order yet. Ask your party leader to create one!"
+      });
 
-      if (embed) {
-        replyObj.embeds = [embed];
-      } else {
-        const emptyEmbed = buildCardSpec()
-          .setTitle(`${getIcon("serve")} Shared Order`)
-          .setDescription(
-            isLeader
-              ? "No active order. Click **Create Shared Order** to start one."
-              : "No active order yet. Ask your party leader to create one!"
-          )
-          .setColor(theme.colors.warning);
-
-        applyOwnerFooter(emptyEmbed, interaction.member ?? interaction.user);
-
-        replyObj.embeds = [emptyEmbed];
-      }
-
-      return componentCommit(interaction, replyObj);
+      return componentCommit(interaction, {
+        mainComponents: card,
+        notices: [],
+        components: [sharedOrderActionRow(userId, party, existingOrder, canComplete), socialMainMenuRow(userId, { serverId })]
+      });
     }
 
     if (action === "shared_order_refresh") {
@@ -4310,7 +3818,7 @@ async function handleComponent(interaction) {
       }
 
       const contributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
-      const viewer = ensurePlayer(serverId, userId);
+      const viewer = await prepareSocialProfile(serverId, userId);
       const uiProgress = buildSharedOrderUiProgress({
         player: viewer,
         recipe,
@@ -4320,39 +3828,13 @@ async function handleComponent(interaction) {
       const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
       const canComplete = uiProgress.isComplete && hasOtherContributor;
 
-      const ingredientLines = uiProgress.items.map((item) => {
-        const itemData = content.items[item.ingredientId];
-        const itemName = itemData?.name || `Item #${item.ingredientId}`;
-        const bar = item.remaining > 0
-          ? `[${item.contributed}/${item.required}]`
-          : `${getIcon("status_complete")} [${item.required}/${item.required}]`;
-        return `${itemName} ${bar}`;
-      }).join("\n");
-
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("serve")} Shared Order • ${recipe.name}`)
-        .setDescription(`**Recipe**: ${recipe.name}\n**Servings**: ${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS}`)
-        .addFields(
-          {
-            name: `${getIcon("ingredient_capacity")} Ingredients`,
-            value: ingredientLines || "No ingredients",
-            inline: false
-          },
-          {
-            name: "Status",
-            value: canComplete ? `${getIcon("status_complete")} Ready to complete!` : `${getIcon("hourglass")} In progress...`,
-            inline: false
-          }
-        )
-        .setColor(canComplete ? theme.colors.success : theme.colors.warning)
-        .setFooter({ text: ownerFooterText(interaction.member ?? interaction.user) });
-
+      const card = buildSharedOrderCard({ recipe, sharedOrder, uiProgress, canComplete, contributions });
       const targetMessageId = interaction.message?.id ?? null;
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(embed),
+        mainComponents: card,
         notices: [],
-        components: [sharedOrderActionRow(userId, true, true, canComplete), socialMainMenuRow(userId, { serverId })],
+        components: [sharedOrderActionRow(userId, party, sharedOrder, canComplete), socialMainMenuRow(userId, { serverId })],
         targetMessageId
       });
     }
@@ -4366,7 +3848,7 @@ async function handleComponent(interaction) {
         });
       }
 
-      if (party.leader_user_id !== userId) {
+      if (!canStartSharedOrder(party, userId)) {
         return componentCommit(interaction, {
           content: `${getIcon("error")} Only the party leader can create shared orders.`,
           ephemeral: true
@@ -4384,13 +3866,19 @@ async function handleComponent(interaction) {
       // Show recipe picker (only recipes known by all party members)
       const commonRecipeIds = getCommonPartyRecipes(db, serverId, party);
 
-      const recipeOptions = Object.entries(content.recipes)
+      const recipes = Object.entries(content.recipes)
         .filter(([id]) => commonRecipeIds.has(id))
-        .slice(0, 25) // Discord limit
+        .sort(([, a], [, b]) => compareNames(a.name, b.name));
+      const pageSize = 25; // Discord limit
+      const totalPages = Math.max(1, Math.ceil(recipes.length / pageSize));
+      const page = Math.min(Math.max(Math.floor(Number(parts[4]) || 0), 0), totalPages - 1);
+      const viewer = recipes.length ? await prepareSocialProfile(serverId, userId) : null;
+      const recipeOptions = recipes
+        .slice(page * pageSize, (page + 1) * pageSize)
         .map(([id, recipe]) => ({
           label: recipe.name.length > 100 ? recipe.name.slice(0, 97) + "..." : recipe.name,
           value: id,
-          description: `${getSharedOrderVisibleIngredients(ensurePlayer(serverId, userId), recipe).length} ingredients`
+          description: `${getSharedOrderVisibleIngredients(viewer, recipe).length} ingredients`
         }));
 
       if (!recipeOptions.length) {
@@ -4409,20 +3897,32 @@ async function handleComponent(interaction) {
         new ButtonBuilder()
           .setCustomId(`noodle-social:action:shared_order:${userId}`)
           .setLabel("Back")
+          .setEmoji(getButtonEmoji("back"))
           .setStyle(ButtonStyle.Secondary)
       );
 
-      const createEmbed = buildCardSpec()
-        .setTitle(`${getIcon("serve")} Create Shared Order`)
-        .setDescription("Step 1: Pick a recipe that your party members know.")
-        .setColor(theme.colors.info);
+      const pageButton = (label, icon, target) => new ButtonBuilder()
+        .setCustomId(`noodle-social:action:shared_order_create:${userId}:${target}`)
+        .setLabel(label)
+        .setEmoji(getButtonEmoji(icon))
+        .setStyle(ButtonStyle.Secondary);
+      const pageRow = totalPages > 1
+        ? new ActionRowBuilder().addComponents(
+            pageButton("Prev", "back", (page - 1 + totalPages) % totalPages),
+            pageButton("Next", "next", (page + 1) % totalPages)
+          )
+        : null;
 
-      applyOwnerFooter(createEmbed, interaction.member ?? interaction.user);
+      const createCard = buildSocialCard({
+        title: `${getIcon("serve")} Create Shared Order`,
+        description: "Step 1: Pick a recipe that your party members know.",
+        footer: totalPages > 1 ? `Page ${page + 1}/${totalPages}` : ""
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(createEmbed),
+        mainComponents: createCard,
         notices: [],
-        components: [new ActionRowBuilder().addComponents(menu), backRow]
+        components: [new ActionRowBuilder().addComponents(menu), ...(pageRow ? [pageRow] : []), backRow]
       });
     }
 
@@ -4441,18 +3941,18 @@ async function handleComponent(interaction) {
         .map((m, i) => `${i + 1}. <@${m.user_id}> (${m.contribution_points} points)`)
         .join("\n");
 
-      const embed = buildCardSpec()
-        .setTitle(`${getIcon("party")} Party • ${party.party_name}`)
-        .setDescription(`**Party Name**: ${party.party_name}\nParty ID:\n${formatPartyIdDisplay(party.party_id)}`)
-        .addFields(
-          { name: "Leader", value: `<@${party.leader_user_id}>`, inline: true },
-          { name: "Members", value: `${party.members.length}/${party.max_members}`, inline: true },
-          { name: "Member List", value: memberList || "No members", inline: false }
-        )
-        .setColor(theme.colors.info);
+      const card = buildSocialCard({
+        title: `${getIcon("party")} Party • ${party.party_name}`,
+        description: `**Party Name**: ${party.party_name}\nParty ID:\n${formatPartyIdDisplay(party.party_id)}`,
+        fields: [
+          { name: "Leader", value: `<@${party.leader_user_id}>` },
+          { name: "Members", value: `${party.members.length}/${party.max_members}` },
+          { name: "Member List", value: memberList || "No members" }
+        ]
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(embed),
+        mainComponents: card,
         notices: [],
         components: [socialMainMenuRow(userId, { serverId })]
       });
@@ -4470,21 +3970,19 @@ async function handleComponent(interaction) {
       try {
         leaveParty(db, currentParty.party_id, userId);
 
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("party")} Party`)
-          .setDescription(`${getIcon("status_complete")} You've left the party **${currentParty.party_name}**.`)
-          .setColor(theme.colors.info);
-
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        const card = buildSocialCard({
+          title: `${getIcon("party")} Party`,
+          description: `${getIcon("status_complete")} You've left the party **${currentParty.party_name}**.`
+        });
 
         return componentCommit(interaction, {
-          mainComponents: cardSpecToTextComponents(embed),
+          mainComponents: card,
           notices: [],
           components: [socialMainMenuRow(userId, { serverId })]
         });
       } catch (err) {
         return componentCommit(interaction, {
-          content: `${getIcon("error")} ${err.message}`,
+          content: `${getIcon("error")} ${partyActionErrorMessage(err)}`,
           ephemeral: true
         });
       }
@@ -4514,8 +4012,7 @@ async function handleComponent(interaction) {
         title: `${getIcon("party")} Invite User`,
         verb: "Invite",
         sourceMessageId,
-        page: 0,
-        color: theme.colors.info
+        page: 0
       });
       return componentCommit(interaction, payload);
     }
@@ -4546,7 +4043,7 @@ async function handleComponent(interaction) {
       }
 
       const contributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
-      const viewer = ensurePlayer(serverId, userId);
+      const viewer = await prepareSocialProfile(serverId, userId);
       const progress = buildSharedOrderUiProgress({
         player: viewer,
         recipe,
@@ -4554,22 +4051,13 @@ async function handleComponent(interaction) {
         contributions
       });
 
-      const maxSlots = getSharedOrderIngredientLimit(recipe, viewer);
-      const userIngredientSlots = getUserIngredientSlots(contributions, userId);
-      const userSlotsUsed = userIngredientSlots.size;
-
       const ingredientOptions = progress.items
-        .filter((i) => {
-          if (i.remaining <= 0) return false;
-          const alreadyContributed = userIngredientSlots.has(i.ingredientId);
-          if (alreadyContributed) return true;
-          if (!Number.isFinite(maxSlots)) return true;
-          return userSlotsUsed < maxSlots;
-        })
+        .filter((i) => i.remaining > 0)
+        .sort((a, b) => compareNames(sharedOrderItemName(a.ingredientId), sharedOrderItemName(b.ingredientId)))
         .slice(0, 25)
         .map((i) => {
           const name = content.items?.[i.ingredientId]?.name ?? i.ingredientId;
-          const owned = ensurePlayer(serverId, userId).inv_ingredients?.[i.ingredientId] ?? 0;
+          const owned = viewer.inv_ingredients?.[i.ingredientId] ?? 0;
           const labelRaw = `${name} — need ${i.remaining}`;
           return {
             label: labelRaw.length > 100 ? labelRaw.slice(0, 97) + "..." : labelRaw,
@@ -4579,11 +4067,8 @@ async function handleComponent(interaction) {
         });
 
       if (!ingredientOptions.length) {
-        const reason = Number.isFinite(maxSlots) && userSlotsUsed >= maxSlots
-          ? `${getIcon("warning")} You've reached your max ingredient slots for this shared order. Ask teammates to cover the rest.`
-          : `${getIcon("status_complete")} All ingredients are already covered!`;
         return componentCommit(interaction, {
-          content: reason,
+          content: `${getIcon("status_complete")} All ingredients are already covered!`,
           ephemeral: true
         });
       }
@@ -4595,25 +4080,32 @@ async function handleComponent(interaction) {
         .setMaxValues(1)
         .addOptions(ingredientOptions);
 
-      const isLeader = party.leader_user_id === userId;
-      const contributeEmbed = buildCardSpec()
-        .setTitle(`${getIcon("contribute")} Shared Order • Contribute Ingredients`)
-        .setDescription(`**Recipe**: ${recipe.name}\nPick an ingredient to add:`)
-        .setColor(theme.colors.info);
-
-      applyOwnerFooter(contributeEmbed, interaction.member ?? interaction.user);
+      const contributeCard = buildSocialCard({
+        title: `${getIcon("contribute")} Shared Order • Contribute Ingredients`,
+        description: `**Recipe**: ${recipe.name}\nPick an ingredient to add. You can add any amount, up to what the order still needs and what you have.`
+      });
 
       const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
       const canComplete = progress.isComplete && hasOtherContributor;
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(contributeEmbed),
+        mainComponents: contributeCard,
         notices: [],
-        components: [new ActionRowBuilder().addComponents(menu), sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
+        components: [new ActionRowBuilder().addComponents(menu), sharedOrderActionRow(userId, party, sharedOrder, canComplete), socialMainMenuRow(userId, { serverId })]
       });
     }
 
     if (action === "shared_order_contribute_qty") {
+      if (!interaction.deferred && !interaction.replied) {
+        try {
+          await interaction.deferUpdate();
+        } catch (error) {
+          if (isUnknownWebhookError(error) || isUnknownInteractionError(error)) throw error;
+          console.error("Failed to acknowledge shared order contribution.", { code: error?.code ?? null });
+          return errorReply(interaction, "Something went wrong. Please try again or return to the menu.");
+        }
+      }
+      if (delayedRecentUser) noteRecentSocialUser(serverId, userId);
       const ingredientId = String(parts[4] ?? "");
       const qtyRaw = Number.parseInt(String(parts[5] ?? "0"), 10);
       const quantity = Number.isFinite(qtyRaw) ? qtyRaw : 0;
@@ -4624,137 +4116,126 @@ async function handleComponent(interaction) {
         return componentCommit(interaction, { content: `${getIcon("error")} Invalid quantity.`, ephemeral: true });
       }
 
-      const ownerLock = `discord:${interaction.id}`;
+      const ownerLock = `discord:${interaction.id}:${randomUUID()}`;
       if (!db) {
         return componentCommit(interaction, { content: "Database unavailable in this environment.", ephemeral: true });
       }
 
-      const lockedResult = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, async () => {
+      const lockedResult = await withLock(db, `lock:user:${userId}`, ownerLock, 8000, () => {
         try {
-          const party = getUserActivePartyBridge(serverId, userId);
-          if (!party) {
-            return { ok: false, payload: { content: `${getIcon("error")} You're not in a party.`, ephemeral: true } };
-          }
-
-          const sharedOrder = getActiveSharedOrderByParty(db, party.party_id);
-          if (!sharedOrder) {
-            return { ok: false, payload: { content: `${getIcon("error")} No active shared order.`, ephemeral: true } };
-          }
-
-          const recipe = content.recipes[sharedOrder.order_id];
-          if (!recipe) {
-            return { ok: false, payload: { content: `${getIcon("error")} Recipe not found.`, ephemeral: true } };
-          }
-
-          const contributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
-          const player = ensurePlayer(serverId, userId);
-          const progress = buildSharedOrderUiProgress({
-            player,
-            recipe,
-            servings: sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS,
-            contributions
-          });
-
-          const maxSlots = getSharedOrderIngredientLimit(recipe, player);
-          const userIngredientSlots = getUserIngredientSlots(contributions, userId);
-          const userSlotsUsed = userIngredientSlots.size;
-
-          const selected = progress.items.find((i) => i.ingredientId === ingredientId);
-          if (!selected || selected.remaining <= 0) {
-            return { ok: false, payload: { content: `${getIcon("status_complete")} That ingredient is already covered.`, ephemeral: true } };
-          }
-
-          if (!userIngredientSlots.has(ingredientId) && Number.isFinite(maxSlots) && userSlotsUsed >= maxSlots) {
-            return {
-              ok: false,
-              payload: {
-                content: `${getIcon("warning")} You've reached your max ingredient slots for this shared order. Ask teammates to cover another ingredient.`,
-                ephemeral: true
-              }
+          const contribute = db.transaction(() => {
+            assertPlayerLocksHeld([userId], ownerLock, "Shared order contribution lock expired.");
+            const prior = db.prepare(`SELECT result_json FROM quest_producer_actions
+              WHERE server_id=? AND user_id=? AND interaction_id=? AND action='shared_order_contribute' AND step=''`)
+              .get(serverId, userId, interaction.id);
+            if (prior) return JSON.parse(prior.result_json);
+            const record = (payload) => {
+              const result = { ok: true, payload };
+              db.prepare(`INSERT INTO quest_producer_actions
+                (server_id,user_id,interaction_id,action,step,result_json,created_at)
+                VALUES (?,?,?,'shared_order_contribute','',?,?)`)
+                .run(serverId, userId, interaction.id, JSON.stringify(result), nowTs());
+              return result;
             };
-          }
+            const party = getUserActivePartyBridge(serverId, userId);
+            if (!party) {
+              return { ok: false, payload: { content: `${getIcon("error")} You're not in a party.`, ephemeral: true } };
+            }
 
-          if (quantity > selected.remaining) {
-            return { ok: false, payload: { content: `${getIcon("error")} Max remaining is ${selected.remaining}.`, ephemeral: true } };
-          }
+            const sharedOrder = getActiveSharedOrderByParty(db, party.party_id);
+            if (!sharedOrder) {
+              return { ok: false, payload: { content: `${getIcon("error")} No active shared order.`, ephemeral: true } };
+            }
 
-          const ingredient = content.items[ingredientId];
-          if (!ingredient) {
-            return { ok: false, payload: { content: `${getIcon("error")} Ingredient not found.`, ephemeral: true } };
-          }
+            const recipe = content.recipes[sharedOrder.order_id];
+            if (!recipe) {
+              return { ok: false, payload: { content: `${getIcon("error")} Recipe not found.`, ephemeral: true } };
+            }
 
-          const owned = player.inv_ingredients?.[ingredientId] ?? 0;
-          if (owned < quantity) {
-            return { ok: false, payload: { content: `${getIcon("error")} You only have ${owned}.`, ephemeral: true } };
-          }
+            const contributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
+            const player = loadContributor(serverId, userId);
+            const progress = buildSharedOrderUiProgress({
+              player,
+              recipe,
+              servings: sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS,
+              contributions
+            });
 
-          const servings = sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS;
-          db.transaction(() => {
+            const selected = progress.items.find((i) => i.ingredientId === ingredientId);
+            if (!selected || selected.remaining <= 0) {
+              return { ok: false, payload: { content: `${getIcon("status_complete")} That ingredient is already covered.`, ephemeral: true } };
+            }
+
+            if (quantity > selected.remaining) {
+              return { ok: false, payload: { content: `${getIcon("error")} This ingredient only needs ${selected.remaining} more. Pick ${selected.remaining} or fewer.`, ephemeral: true } };
+            }
+
+            if (leaderWouldSoloCompleteOrder({ progress, ingredientId, quantity, userId, leaderUserId: party.leader_user_id, contributions })) {
+              return { ok: false, payload: { content: sharedOrderSoloLeaderMessage(), ephemeral: true } };
+            }
+
+            const ingredient = content.items[ingredientId];
+            if (!ingredient) {
+              return { ok: false, payload: { content: `${getIcon("error")} Ingredient not found.`, ephemeral: true } };
+            }
+
+            const owned = player.inv_ingredients?.[ingredientId] ?? 0;
+            if (owned < quantity) {
+              return { ok: false, payload: { content: `${getIcon("error")} You only have ${owned}.`, ephemeral: true } };
+            }
+
             player.inv_ingredients[ingredientId] = owned - quantity;
             player.lifetime ??= {};
             player.lifetime.shared_order_ids ??= {};
             player.lifetime.shared_order_ids[sharedOrder.shared_order_id] = true;
             upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-            contributeToSharedOrder(db, sharedOrder.shared_order_id, userId, ingredientId, quantity, {
-              maxIngredientSlots: maxSlots,
-              totalRequiredUnits: getSharedOrderTotalRequiredUnits(recipe, servings)
+            contributeToSharedOrder(db, sharedOrder.shared_order_id, userId, ingredientId, quantity);
+
+            const card = buildSocialCard({
+              title: `${getIcon("status_complete")} Shared Order • Contribution Recorded`,
+              description: `You contributed **${quantity}x ${ingredient.name}** to the shared order.\n\n` +
+                `Thank you for helping the party! ${getIcon("party")}`
             });
-          })();
 
-          const embed = buildCardSpec()
-            .setTitle(`${getIcon("status_complete")} Shared Order • Contribution Recorded`)
-            .setDescription(
-              `You contributed **${quantity}x ${ingredient.name}** to the shared order.\n\n` +
-              `Thank you for helping the party! ${getIcon("party")}`
-            )
-            .setColor(theme.colors.success);
-          applyOwnerFooter(embed, interaction.member ?? interaction.user);
+            const updatedContributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
+            const updatedProgress = buildSharedOrderUiProgress({
+              player,
+              recipe,
+              servings: sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS,
+              contributions: updatedContributions
+            });
+            const hasOtherContributor = hasNonLeaderContributor(updatedContributions, party.leader_user_id);
+            const canComplete = updatedProgress.isComplete && hasOtherContributor;
+            const updatedIngredient = updatedProgress.items.find((entry) => entry.ingredientId === ingredientId);
+            const updatedOwned = Math.max(0, Number(player.inv_ingredients?.[ingredientId] || 0));
+            const updatedMaxQty = Math.max(0, Math.min(updatedIngredient?.remaining ?? 0, updatedOwned));
+            const qtyRow = buildSharedOrderQuantityRow({ userId, ingredientId, maxQuantity: updatedMaxQty });
 
-          const isLeader = party.leader_user_id === userId;
-          const updatedContributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
-          const updatedProgress = buildSharedOrderUiProgress({
-            player,
-            recipe,
-            servings: sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS,
-            contributions: updatedContributions
-          });
-          const hasOtherContributor = hasNonLeaderContributor(updatedContributions, party.leader_user_id);
-          const canComplete = updatedProgress.isComplete && hasOtherContributor;
-          const updatedIngredient = updatedProgress.items.find((entry) => entry.ingredientId === ingredientId);
-          const updatedOwned = Math.max(0, Number(player.inv_ingredients?.[ingredientId] || 0));
-          const updatedMaxQty = Math.max(0, Math.min(updatedIngredient?.remaining ?? 0, updatedOwned));
-          const qtyRow = buildSharedOrderQuantityRow({ userId, ingredientId, maxQuantity: updatedMaxQty });
+            if (qtyRow && (updatedIngredient?.remaining ?? 0) > 0) {
+              const continueCard = buildSocialCard({
+                title: `${getIcon("status_complete")} Shared Order • Contribution Recorded`,
+                description: `Added **${quantity}x ${ingredient.name}**.\n` +
+                  `Remaining needed: **${updatedIngredient.remaining}**\n` +
+                  `You have left: **${updatedOwned}**\n\n` +
+                  "Choose another quantity or switch ingredients."
+              });
 
-          if (qtyRow && (updatedIngredient?.remaining ?? 0) > 0) {
-            const continueEmbed = buildCardSpec()
-              .setTitle(`${getIcon("status_complete")} Shared Order • Contribution Recorded`)
-              .setDescription(
-                `Added **${quantity}x ${ingredient.name}**.\n` +
-                `Remaining needed: **${updatedIngredient.remaining}**\n` +
-                `You have left: **${updatedOwned}**\n\n` +
-                "Choose another quantity or switch ingredients."
-              )
-              .setColor(theme.colors.success);
-            applyOwnerFooter(continueEmbed, interaction.member ?? interaction.user);
-
-            return {
-              ok: true,
-              payload: {
-                mainComponents: cardSpecToTextComponents(continueEmbed),
+              return record({
+                mainComponents: continueCard,
                 notices: [],
-                components: [qtyRow, sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
-              }
-            };
-          }
-
-          return {
-            ok: true,
-            payload: {
-              mainComponents: cardSpecToTextComponents(embed),
-              notices: [],
-              components: [sharedOrderActionRow(userId, true, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
+                components: [qtyRow, sharedOrderActionRow(userId, party, sharedOrder, canComplete), socialMainMenuRow(userId, { serverId })]
+              });
             }
-          };
+
+            return record({
+              mainComponents: card,
+              notices: [],
+              components: [sharedOrderActionRow(userId, party, sharedOrder, canComplete), socialMainMenuRow(userId, { serverId })]
+            });
+          });
+          const result = contribute.immediate();
+          invalidatePlayerCache(serverId, userId);
+          return result;
         } catch (err) {
           return { ok: false, payload: { content: formatSharedOrderContributionError(err), ephemeral: true } };
         }
@@ -4793,7 +4274,7 @@ async function handleComponent(interaction) {
       const recipe = content.recipes[sharedOrder.order_id];
       if (recipe) {
         const contributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
-        const viewer = ensurePlayer(serverId, userId);
+        const viewer = await prepareSocialProfile(serverId, userId);
         const progress = buildSharedOrderUiProgress({
           player: viewer,
           recipe,
@@ -4804,7 +4285,7 @@ async function handleComponent(interaction) {
         const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
         if (!hasOtherContributor) {
           return componentCommit(interaction, {
-            content: `${getIcon("warning")} At least one other party member must contribute before completing this shared order.`,
+            content: `${getIcon("warning")} ${SHARED_ORDER_NEEDS_CONTRIBUTOR_TEXT} Ask a party member to add an ingredient first.`,
             ephemeral: true
           });
         }
@@ -4818,20 +4299,16 @@ async function handleComponent(interaction) {
       }
 
       // Confirm completion
-      const promptEmbed = buildCardSpec()
-        .setTitle(`${getIcon("serve")} Shared Order • Complete Order?`)
-        .setDescription(
-          `${recipe?.name ? `**${recipe.name}** (${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
+      const promptCard = buildSocialCard({
+        title: `${getIcon("serve")} Shared Order • Complete Order?`,
+        description: `${recipe?.name ? `**${recipe.name}** (${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
           "Mark this shared order as complete? This will distribute rewards to all contributors."
-        )
-        .setColor(theme.colors.success);
-
-      applyOwnerFooter(promptEmbed, interaction.member ?? interaction.user);
+      });
 
       const targetMessageId = interaction.message?.id ?? null;
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(promptEmbed),
+        mainComponents: promptCard,
         notices: [],
         components: [
           new ActionRowBuilder().addComponents(
@@ -4858,13 +4335,6 @@ async function handleComponent(interaction) {
         });
       }
 
-      if (party.leader_user_id !== userId) {
-        return componentCommit(interaction, {
-          content: `${getIcon("error")} Only the party leader can cancel shared orders.`,
-          ephemeral: true
-        });
-      }
-
       const sharedOrder = getActiveSharedOrderByParty(db, party.party_id);
       if (!sharedOrder) {
         return componentCommit(interaction, {
@@ -4873,19 +4343,22 @@ async function handleComponent(interaction) {
         });
       }
 
-      const recipe = content.recipes?.[sharedOrder.order_id];
-      const promptEmbed = buildCardSpec()
-        .setTitle(`${getIcon("warning")} Shared Order • Cancel Order?`)
-        .setDescription(
-          `${recipe?.name ? `**${recipe.name}** (${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
-          "Contributors will not receive rewards, but their ingredients will be returned."
-        )
-        .setColor(theme.colors.warning);
+      if (!canCancelSharedOrder(party, sharedOrder, userId)) {
+        return componentCommit(interaction, {
+          content: `${getIcon("error")} Only the party leader or the member who started this order can cancel it.`,
+          ephemeral: true
+        });
+      }
 
-      applyOwnerFooter(promptEmbed, interaction.member ?? interaction.user);
+      const recipe = content.recipes?.[sharedOrder.order_id];
+      const promptCard = buildSocialCard({
+        title: `${getIcon("warning")} Shared Order • Cancel Order?`,
+        description: `${recipe?.name ? `**${recipe.name}** (${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
+          "Contributors will not receive rewards, but their ingredients will be returned."
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(promptEmbed),
+        mainComponents: promptCard,
         notices: [],
         components: [
           new ActionRowBuilder().addComponents(
@@ -4896,6 +4369,7 @@ async function handleComponent(interaction) {
             new ButtonBuilder()
               .setCustomId(`noodle-social:action:shared_order_abort_cancel:${userId}`)
               .setLabel("Keep Order")
+              .setEmoji(getButtonEmoji("status_complete"))
               .setStyle(ButtonStyle.Secondary)
           )
         ]
@@ -4906,10 +4380,13 @@ async function handleComponent(interaction) {
       if (!interaction.deferred && !interaction.replied) {
         try {
           await interaction.deferUpdate();
-        } catch (_err) {
-          return;
+        } catch (error) {
+          if (isUnknownWebhookError(error) || isUnknownInteractionError(error)) throw error;
+          console.error("Failed to acknowledge shared order completion.", { code: error?.code ?? null });
+          return errorReply(interaction, "Something went wrong. Please try again or return to the menu.");
         }
       }
+      if (delayedRecentUser) noteRecentSocialUser(serverId, userId);
       if (!db) {
         return componentCommit(interaction, { content: "Database unavailable in this environment.", ephemeral: true });
       }
@@ -4938,7 +4415,7 @@ async function handleComponent(interaction) {
         });
       }
 
-      const ownerLock = `discord:${interaction.id}`;
+      const ownerLock = `discord:${interaction.id}:${randomUUID()}`;
 
       try {
         // Get recipe to determine servings
@@ -4955,7 +4432,7 @@ async function handleComponent(interaction) {
         const hasOtherContributor = hasNonLeaderContributor(contributions, party.leader_user_id);
         if (!hasOtherContributor) {
           return componentCommit(interaction, {
-            content: `${getIcon("warning")} You can’t complete this shared order alone. A party member must contribute first.`,
+            content: `${getIcon("warning")} You can’t complete this shared order alone. ${SHARED_ORDER_NEEDS_CONTRIBUTOR_TEXT} Ask a party member to add an ingredient first.`,
             ephemeral: true
           });
         }
@@ -4980,24 +4457,55 @@ async function handleComponent(interaction) {
           contributorQuantities[contrib.user_id] += contrib.quantity;
         }
 
-        // Lock and update all contributors with scaled rewards
-        const contributorTasks = [];
-        const contributorRewards = {}; // For reward message
+        const contributorRewards = {};
         const contributorEntries = Object.entries(contributorQuantities)
           .sort(([a], [b]) => String(a).localeCompare(String(b)));
+        const contributorIds = contributorEntries.map(([contributorId]) => contributorId);
+        const expectedContributions = contributionSignature(contributions);
 
         for (const [contributorId, quantity] of contributorEntries) {
-          // Scale rewards proportionally to contribution amount
           const scaleFactor = totalQuantity > 0 ? quantity / totalQuantity : 0;
           const coinsReward = Math.floor(totalCoins * scaleFactor);
           const repReward = Math.floor(totalRep * scaleFactor);
           const sxpReward = Math.floor(totalSxp * scaleFactor);
-
           contributorRewards[contributorId] = { coinsReward, repReward, sxpReward };
+        }
 
-          contributorTasks.push(() =>
-            withLockRetry(db, `lock:user:${contributorId}`, ownerLock, 8000, async () => {
-              let player = ensurePlayer(serverId, contributorId);
+        await withPlayerLocks(db, contributorIds, ownerLock, () => {
+          const complete = db.transaction(() => {
+            const currentParty = getUserActivePartyBridge(serverId, userId);
+            const currentOrder = currentParty && getActiveSharedOrderByParty(db, currentParty.party_id);
+            if (!currentParty || currentParty.party_id !== party.party_id || currentParty.leader_user_id !== userId
+              || !currentOrder || currentOrder.shared_order_id !== sharedOrder.shared_order_id
+              || currentOrder.order_id !== sharedOrder.order_id || currentOrder.servings !== sharedOrder.servings) {
+              throw new Error("Your shop is already busy. Try again in a moment.");
+            }
+            const currentContributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
+            if (contributionSignature(currentContributions) !== expectedContributions) {
+              throw new Error("Your shop is already busy. Try again in a moment.");
+            }
+            const viewer = getPlayer(db, serverId, userId, { fresh: true }) ?? newPlayerProfile(userId);
+            const progress = buildSharedOrderUiProgress({ player: viewer, recipe, servings, contributions: currentContributions });
+            if (!hasNonLeaderContributor(currentContributions, currentParty.leader_user_id) || !progress.isComplete) {
+              throw new Error("The order isn’t complete yet. Add all required ingredients first.");
+            }
+            assertPlayerLocksHeld(contributorIds, ownerLock);
+            const completedAt = nowTs();
+            const currentServer = getServer(db, serverId, { fresh: true }) ?? newServerState(serverId);
+            const settings = buildSettingsMap(settingsCatalog, currentServer.settings);
+            const season = resolveEffectiveSeason(settings, getActiveEvent(eventsContent, currentServer), completedAt);
+            const questOptions = buildQuestOptions(season, currentServer.active_event_id);
+            const recipeTier = recipe.tier === "seasonal" && recipe.season && recipe.season !== season
+              ? null
+              : recipe.tier;
+            // Every contributor scores, but an order that one player filled alone does not count.
+            const liveSpecial = getLiveSpecial(specialsSchedule, completedAt);
+            const specialPoints = getActionPoints(liveSpecial, SCORE_SOURCES.SHARED_ORDERS, contributorIds.length >= 2 ? 1 : 0);
+            for (const contributorId of contributorIds) {
+              const { coinsReward, repReward, sxpReward } = contributorRewards[contributorId];
+              const player = getPlayer(db, serverId, contributorId, { fresh: true }) ?? newPlayerProfile(contributorId);
+              clearExpiredBlessings(player);
+              grantEventBadgesForKnownRecipes(player, content, badgesContent);
               if (!player.lifetime) player.lifetime = {};
               player.lifetime.orders_served = (player.lifetime.orders_served || 0) + servings;
               player.lifetime.bowls_served_total = (player.lifetime.bowls_served_total || 0) + servings;
@@ -5014,23 +4522,23 @@ async function handleComponent(interaction) {
                 tone: "success"
               });
 
-              applyQuestProgress(player, questsContent, contributorId, { type: "shared_order_complete", amount: 1 }, nowTs());
-
-              // Apply SXP level up (modifies player in place)
+              catchUpTakeout(player, { userId: contributorId, serverId, server: currentServer, now: completedAt });
+              applyQuestProgress(player, questsContent, contributorId, { type: "shared_order_complete", amount: 1 }, completedAt, questOptions);
+              applyQuestProgress(player, questsContent, contributorId, {
+                type: "serve", amount: servings, recipeTier
+              }, completedAt, questOptions);
               applySxpLevelUp(player);
-
-              if (db) {
-                upsertPlayer(db, serverId, contributorId, player, null, player.schema_version);
-              }
-            })
-          );
-        }
-
-        // Wait for all contributor updates
-        await runWithConcurrency(contributorTasks, CONTRIBUTOR_LOCK_CONCURRENCY);
-
-        // Mark order complete (after all rewards distributed)
-        completeSharedOrder(db, sharedOrder.shared_order_id);
+              const cards = creditSpecialPoints(db, player, {
+                live: liveSpecial, serverId, userId: contributorId, points: specialPoints, now: completedAt, bundle: content
+              });
+              for (const card of cards) queuePersistentV2NoticeCard(player, card);
+              upsertPlayer(db, serverId, contributorId, player, null, player.schema_version);
+            }
+            completeSharedOrder(db, sharedOrder.shared_order_id);
+          });
+          complete.immediate();
+          for (const contributorId of contributorIds) invalidatePlayerCache(serverId, contributorId);
+        });
 
         // Build reward message with individual scaled amounts
         const rewardLines = Object.entries(contributorRewards).map(([cId, rewards]) => {
@@ -5041,23 +4549,19 @@ async function handleComponent(interaction) {
           ? rewardLines.join("\n")
           : "No contributions recorded.";
 
-        const embed = buildCardSpec()
-          .setTitle(`${getIcon("serve")} Shared Order • Complete`)
-          .setDescription(
-            `**${recipe.name}** (${servings} servings)\n\n` +
+        const card = buildSocialCard({
+          title: `${getIcon("serve")} Shared Order • Complete`,
+          description: `**${recipe.name}** (${servings} servings)\n\n` +
             `${getIcon("group")} **Contributors**: ${Object.keys(contributorQuantities).length}\n` +
             `${getIcon("leaderboard")} **Rewards**:\n${rewardText}`
-          )
-          .setColor(theme.colors.success);
-
-        applyOwnerFooter(embed, interaction.member ?? interaction.user);
+        });
 
         const isLeader = party.leader_user_id === userId;
         const existingOrder = getActiveSharedOrderByParty(db, party.party_id);
         const commitPayload = {
-          mainComponents: cardSpecToTextComponents(embed),
+          mainComponents: card,
           notices: [],
-          components: [partyActionRow(userId, true, isLeader, !!existingOrder), socialMainMenuRow(userId, { serverId })]
+          components: [partyActionRow(userId, true, isLeader, !!existingOrder, canStartSharedOrder(party, userId)), socialMainMenuRow(userId, { serverId })]
         };
 
         if (targetMessageId) {
@@ -5067,7 +4571,7 @@ async function handleComponent(interaction) {
         return componentCommit(interaction, commitPayload);
       } catch (err) {
         return componentCommit(interaction, {
-          content: `${getIcon("error")} ${err.message}`,
+          content: `${getIcon("error")} ${sharedOrderActionErrorMessage(err, "Shared order completion failed:")}`,
           ephemeral: true
         });
       }
@@ -5085,24 +4589,30 @@ async function handleComponent(interaction) {
       const isLeader = party.leader_user_id === userId;
       const existingOrder = getActiveSharedOrderByParty(db, party.party_id);
       const recipe = existingOrder ? content.recipes?.[existingOrder.order_id] : null;
-      const cancelEmbed = buildCardSpec()
-        .setTitle(`${getIcon("cancel")} Shared Order • Completion Cancelled`)
-        .setDescription(
-          `${recipe?.name ? `**${recipe.name}** (${existingOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
+      const cancelCard = buildSocialCard({
+        title: `${getIcon("cancel")} Shared Order • Completion Cancelled`,
+        description: `${recipe?.name ? `**${recipe.name}** (${existingOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
           "Shared order completion cancelled."
-        )
-        .setColor(theme.colors.warning);
-
-      applyOwnerFooter(cancelEmbed, interaction.member ?? interaction.user);
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(cancelEmbed),
+        mainComponents: cancelCard,
         notices: [],
-        components: [partyActionRow(userId, true, isLeader, !!existingOrder), socialMainMenuRow(userId, { serverId })]
+        components: [partyActionRow(userId, true, isLeader, !!existingOrder, canStartSharedOrder(party, userId)), socialMainMenuRow(userId, { serverId })]
       });
     }
 
     if (action === "shared_order_confirm_cancel") {
+      if (!interaction.deferred && !interaction.replied) {
+        try {
+          await interaction.deferUpdate();
+        } catch (error) {
+          if (isUnknownWebhookError(error) || isUnknownInteractionError(error)) throw error;
+          console.error("Failed to acknowledge shared order cancellation.", { code: error?.code ?? null });
+          return errorReply(interaction, "Something went wrong. Please try again or return to the menu.");
+        }
+      }
+      if (delayedRecentUser) noteRecentSocialUser(serverId, userId);
       if (!db) {
         return componentCommit(interaction, { content: "Database unavailable in this environment.", ephemeral: true });
       }
@@ -5110,13 +4620,6 @@ async function handleComponent(interaction) {
       if (!party) {
         return componentCommit(interaction, {
           content: `${getIcon("error")} You're not in a party.`,
-          ephemeral: true
-        });
-      }
-
-      if (party.leader_user_id !== userId) {
-        return componentCommit(interaction, {
-          content: `${getIcon("error")} Only the party leader can cancel shared orders.`,
           ephemeral: true
         });
       }
@@ -5129,52 +4632,78 @@ async function handleComponent(interaction) {
         });
       }
 
-      const ownerLock = `discord:${interaction.id}`;
+      if (!canCancelSharedOrder(party, sharedOrder, userId)) {
+        return componentCommit(interaction, {
+          content: `${getIcon("error")} Only the party leader or the member who started this order can cancel it.`,
+          ephemeral: true
+        });
+      }
+
+      const ownerLock = `discord:${interaction.id}:${randomUUID()}`;
       const contributions = getSharedOrderContributions(db, sharedOrder.shared_order_id);
       const refundsByUser = {};
       for (const contrib of contributions) {
-        if (!contrib?.user_id || !contrib?.ingredient_id || !contrib?.quantity) continue;
+        if (!contrib?.user_id || !contrib?.ingredient_id
+          || !Number.isSafeInteger(contrib.quantity) || contrib.quantity < 1) {
+          // A malformed row must not strand the order: skip its refund and still cancel.
+          console.error("Skipping malformed shared order contribution refund.", {
+            sharedOrderId: sharedOrder.shared_order_id,
+            userId: contrib?.user_id ?? null,
+            ingredientId: contrib?.ingredient_id ?? null
+          });
+          continue;
+        }
         if (!refundsByUser[contrib.user_id]) refundsByUser[contrib.user_id] = {};
         refundsByUser[contrib.user_id][contrib.ingredient_id] =
           (refundsByUser[contrib.user_id][contrib.ingredient_id] ?? 0) + contrib.quantity;
       }
 
-      const refundTasks = Object.entries(refundsByUser)
-        .sort(([a], [b]) => String(a).localeCompare(String(b)))
-        .map(([contributorId, items]) => () =>
-        withLockRetry(db, `lock:user:${contributorId}`, ownerLock, 8000, async () => {
-          const player = ensurePlayer(serverId, contributorId);
-          if (!player.inv_ingredients) player.inv_ingredients = {};
-          for (const [ingredientId, qty] of Object.entries(items)) {
-            player.inv_ingredients[ingredientId] = (player.inv_ingredients[ingredientId] ?? 0) + qty;
-          }
-          if (db) {
-            upsertPlayer(db, serverId, contributorId, player, null, player.schema_version);
-          }
-        })
-      );
-
-      if (refundTasks.length) {
-        await runWithConcurrency(refundTasks, CONTRIBUTOR_LOCK_CONCURRENCY);
+      const contributorIds = Object.keys(refundsByUser).sort((a, b) => a.localeCompare(b));
+      const expectedContributions = contributionSignature(contributions);
+      try {
+        await withPlayerLocks(db, contributorIds, ownerLock, () => {
+          const cancel = db.transaction(() => {
+            const currentParty = getUserActivePartyBridge(serverId, userId);
+            const currentOrder = currentParty && getActiveSharedOrderByParty(db, currentParty.party_id);
+            if (!currentParty || currentParty.party_id !== party.party_id || !canCancelSharedOrder(currentParty, currentOrder, userId)
+              || currentOrder.shared_order_id !== sharedOrder.shared_order_id
+              || contributionSignature(getSharedOrderContributions(db, sharedOrder.shared_order_id)) !== expectedContributions) {
+              throw new Error("Your shop is already busy. Try again in a moment.");
+            }
+            assertPlayerLocksHeld(contributorIds, ownerLock);
+            for (const contributorId of contributorIds) {
+              const player = getPlayer(db, serverId, contributorId, { fresh: true }) ?? newPlayerProfile(contributorId);
+              clearExpiredBlessings(player);
+              grantEventBadgesForKnownRecipes(player, content, badgesContent);
+              player.inv_ingredients ??= {};
+              for (const [ingredientId, qty] of Object.entries(refundsByUser[contributorId])) {
+                player.inv_ingredients[ingredientId] = (player.inv_ingredients[ingredientId] ?? 0) + qty;
+              }
+              upsertPlayer(db, serverId, contributorId, player, null, player.schema_version);
+            }
+            cancelSharedOrder(db, sharedOrder.shared_order_id);
+          });
+          cancel.immediate();
+          for (const contributorId of contributorIds) invalidatePlayerCache(serverId, contributorId);
+        });
+      } catch (err) {
+        return componentCommit(interaction, {
+          content: `${getIcon("error")} ${sharedOrderActionErrorMessage(err, "Shared order cancellation failed:")}`,
+          ephemeral: true
+        });
       }
 
-      cancelSharedOrder(db, sharedOrder.shared_order_id);
-
       const recipe = content.recipes?.[sharedOrder.order_id];
-      const cancelEmbed = buildCardSpec()
-        .setTitle(`${getIcon("broom")} Shared Order • Cancelled`)
-        .setDescription(
-          `${recipe?.name ? `**${recipe.name}** (${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
+      const cancelCard = buildSocialCard({
+        title: `${getIcon("broom")} Shared Order • Cancelled`,
+        description: `${recipe?.name ? `**${recipe.name}** (${sharedOrder.servings ?? SHARED_ORDER_MIN_SERVINGS} servings)\n\n` : ""}` +
           "Contributions have been returned to the party."
-        )
-        .setColor(theme.colors.warning);
-
-      applyOwnerFooter(cancelEmbed, interaction.member ?? interaction.user);
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(cancelEmbed),
+        mainComponents: cancelCard,
         notices: [],
-        components: [sharedOrderActionRow(userId, false, true), socialMainMenuRow(userId, { serverId })]
+        components: [sharedOrderActionRow(userId, party, null), socialMainMenuRow(userId, { serverId })]
       });
     }
 
@@ -5188,7 +4717,6 @@ async function handleComponent(interaction) {
       }
 
       const existingOrder = getActiveSharedOrderByParty(db, party.party_id);
-      const isLeader = party.leader_user_id === userId;
       let canComplete = false;
       if (existingOrder) {
         const recipe = content.recipes[existingOrder.order_id];
@@ -5203,17 +4731,15 @@ async function handleComponent(interaction) {
           canComplete = progress.isComplete && hasOtherContributor;
         }
       }
-      const keepEmbed = buildCardSpec()
-        .setTitle(`${getIcon("status_complete")} Shared Order • Kept`)
-        .setDescription("Keeping the shared order active.")
-        .setColor(theme.colors.info);
-
-      applyOwnerFooter(keepEmbed, interaction.member ?? interaction.user);
+      const keepCard = buildSocialCard({
+        title: `${getIcon("status_complete")} Shared Order • Kept`,
+        description: "Keeping the shared order active."
+      });
 
       return componentCommit(interaction, {
-        mainComponents: cardSpecToTextComponents(keepEmbed),
+        mainComponents: keepCard,
         notices: [],
-        components: [sharedOrderActionRow(userId, !!existingOrder, isLeader, canComplete), socialMainMenuRow(userId, { serverId })]
+        components: [sharedOrderActionRow(userId, party, existingOrder, canComplete), socialMainMenuRow(userId, { serverId })]
       });
     }
 
@@ -5410,7 +4936,7 @@ export const noodleSocialCommand = {
     );
 
     if (serverId && userId) {
-      const tutorialPlayer = ensurePlayer(serverId, userId);
+      const tutorialPlayer = structuredClone((db && getPlayer(db, serverId, userId)) ?? newPlayerProfile(userId));
       if (shouldForceTutorialCommand({
         player: tutorialPlayer,
         sub: "profile",
@@ -5439,6 +4965,7 @@ export const noodleSocialCommand = {
           return interaction.reply({ content: `${getIcon("error")} Unknown subcommand.`, ephemeral: true });
       }
     } catch (err) {
+      if (isUnknownWebhookError(err) || isUnknownInteractionError(err)) throw err;
       console.error(`Error in noodle-social ${sub}:`, err);
       const errorMsg = cozyError(err);
       
@@ -5447,8 +4974,13 @@ export const noodleSocialCommand = {
   },
 
   async handleComponent(interaction) {
-    return handleComponent(interaction);
+    try {
+      return await handleComponent(interaction);
+    } catch (err) {
+      if (err?.code !== "ERR_LOCK_BUSY") throw err;
+      return errorReply(interaction, `${getIcon("error")} ${cozyError(err)}`);
+    }
   }
 };
 
-export { socialMainMenuRow, socialMainMenuRowNoProfile, statsViewButtons };
+export { sharedOrderModalState as sharedOrderModalStateForTest, replyInitial as replyInitialForTest, socialMainMenuRow, socialMainMenuRowNoProfile, statsViewButtons, componentCommit as componentCommitForTest };

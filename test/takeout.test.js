@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   TAKEOUT_SHIFT_DURATION_MS,
@@ -18,8 +23,13 @@ import {
   computeTakeoutRequiredIngredients,
   computeTakeoutOperatingCost,
   startTakeoutShiftWithCoverage,
-  processTakeoutCatchup
+  processTakeoutCatchup,
+  processTakeoutCatchupAroundQuestRotation
 } from "../src/game/takeout.js";
+import { getSeasonOccurrence } from "../src/game/seasons.js";
+import { buildQuestOptions, ensureQuests } from "../src/game/quests.js";
+
+const fixedSeasonOccurrenceAt = (ts) => getSeasonOccurrence({ SEASON_MODE: "fixed_dates" }, ts);
 
 test("Takeout: default state shape", () => {
   const state = createDefaultTakeoutState();
@@ -542,4 +552,440 @@ test("Takeout: catch-up respects manual serve reductions in visible order count"
   assert.equal(result.processedHours, 2);
   assert.equal(player.takeout.shift.idle_order_board_snapshot[0].visible_order_count, 0);
   assert.equal(player.lifetime.orders_served, 1);
+});
+
+test("Takeout credits saved quest assignments for hours inside their cadence windows", () => {
+  const start = Date.UTC(2026, 11, 29, 22);
+  const hour = 60 * 60 * 1000;
+  const makeQuest = (id, cadence, key, extra = {}) => ({
+    instance_id: `${id}:${key}`, quest_id: id, cadence, type: "serve", target: 99,
+    progress: 0, assigned_at: start - hour, completed_at: null, claimed_at: null, ...extra
+  });
+  const dailyKey = "2026-12-29";
+  const weeklyKey = "2026-12-28";
+  const monthlyKey = "2026-12-01";
+  const player = {
+    quests: {
+      active: {}, completed: [], claimed: [],
+      daily_day: dailyKey, weekly_week: weeklyKey, monthly_month: monthlyKey,
+      seasonal_key: "winter"
+    }
+  };
+  const quests = [
+    makeQuest("daily", "daily", dailyKey),
+    makeQuest("weekly", "weekly", weeklyKey),
+    makeQuest("monthly", "monthly", monthlyKey),
+    makeQuest("later", "daily", dailyKey, { assigned_at: start + hour / 2 }),
+    makeQuest("complete", "daily", dailyKey, { target: 3 }),
+    makeQuest("npc", "daily", dailyKey, { requires_npc_archetypes: ["sleepy_traveler"] }),
+    makeQuest("seasonal-tier", "daily", dailyKey, { requires_recipe_tier: "seasonal" }),
+    makeQuest("seasonal", "seasonal", "winter", { requires_recipe_tier: "seasonal" })
+  ];
+  const winterStart = Date.UTC(2026, 11, 1);
+  for (const quest of quests) player.quests.active[quest.instance_id] = quest;
+  const recipes = {
+    common: { tier: "common", ingredients: [{ item_id: "a", qty: 1 }] },
+    winter: { tier: "seasonal", season: "winter", ingredients: [{ item_id: "b", qty: 1 }] }
+  };
+  const snapshot = ["common", "winter"].map((recipeId) => ({
+    recipe_id: recipeId, visible_order_count: 4, total_orders: 4, hourly_order_counts: [1, 1, 1, 1]
+  }));
+  assert.equal(openTakeoutShift(player, {
+    now: start, snapshot, coveredIngredients: { a: 4, b: 4 }, recipes
+  }).ok, true);
+  const legacy = structuredClone(player);
+  delete legacy.takeout.shift.quest_credit_since;
+  processTakeoutCatchup(legacy, { now: start + 4 * hour, recipes });
+  assert.equal(legacy.quests.active[`daily:${dailyKey}`].progress, 0);
+
+  // Without season occurrence evidence the seasonal quest and seasonal-tier predicate stay uncredited.
+  const unevidenced = structuredClone(player);
+  processTakeoutCatchup(unevidenced, { now: start + 4 * hour, recipes });
+  assert.equal(unevidenced.quests.active[`daily:${dailyKey}`].progress, 4);
+  assert.equal(unevidenced.quests.active[`seasonal-tier:${dailyKey}`].progress, 0);
+  assert.equal(unevidenced.quests.active["seasonal:winter"].progress, 0);
+
+  // The label repeats: an instance saved in an earlier winter is not this occurrence's assignment.
+  const previousWinter = structuredClone(player);
+  previousWinter.quests.active["seasonal:winter"].assigned_at = winterStart - 1;
+  processTakeoutCatchup(previousWinter, { now: start + 4 * hour, recipes, seasonOccurrenceAt: fixedSeasonOccurrenceAt });
+  assert.equal(previousWinter.quests.active["seasonal:winter"].progress, 0);
+  assert.equal(previousWinter.quests.active[`seasonal-tier:${dailyKey}`].progress, 2);
+
+  // Hours of an earlier day go to the saved assignments; today's go to the rotated ones.
+  const rotated = structuredClone(player);
+  const nextDailyKey = "2026-12-30";
+  const rotation = processTakeoutCatchupAroundQuestRotation(rotated, {
+    now: start + 4 * hour, recipes, seasonOccurrenceAt: fixedSeasonOccurrenceAt
+  }, () => {
+    assert.equal(rotated.takeout.shift.last_processed_hour_index, 2);
+    assert.equal(rotated.quests.active[`daily:${dailyKey}`].progress, 4);
+    for (const [id, quest] of Object.entries(rotated.quests.active)) {
+      if (quest.cadence === "daily") delete rotated.quests.active[id];
+    }
+    rotated.quests.daily_day = nextDailyKey;
+    rotated.quests.active[`daily:${nextDailyKey}`] = makeQuest("daily", "daily", nextDailyKey, { assigned_at: start + 4 * hour });
+  });
+  assert.equal(rotation.processedHours, 4);
+  assert.equal(rotated.takeout.shift.last_processed_hour_index, 4);
+  assert.equal(rotated.quests.active[`daily:${nextDailyKey}`].progress, 4);
+  assert.equal(rotated.quests.active[`weekly:${weeklyKey}`].progress, 8);
+  assert.equal(rotated.quests.active["seasonal:winter"].progress, 4);
+  assert.equal(rotated.lifetime.orders_served, 8);
+
+  processTakeoutCatchup(player, { now: start + 4 * hour, recipes, seasonOccurrenceAt: fixedSeasonOccurrenceAt });
+  assert.equal(player.quests.active[`daily:${dailyKey}`].progress, 4);
+  assert.equal(player.quests.active[`weekly:${weeklyKey}`].progress, 8);
+  assert.equal(player.quests.active[`monthly:${monthlyKey}`].progress, 8);
+  // Assignments are created lazily, so the cadence key bounds the window rather than assigned_at.
+  assert.equal(player.quests.active[`later:${dailyKey}`].progress, 4);
+  assert.equal(player.quests.active[`complete:${dailyKey}`].progress, 3);
+  assert.equal(player.quests.active[`complete:${dailyKey}`].completed_at, start + 2 * hour);
+  assert.deepEqual(player.quests.completed, [`complete:${dailyKey}`]);
+  assert.equal(player.lifetime.quests_completed_by_type.daily, 1);
+  assert.equal(player.quests.active[`npc:${dailyKey}`].progress, 0);
+  assert.equal(player.quests.active[`seasonal-tier:${dailyKey}`].progress, 2);
+  assert.equal(player.quests.active["seasonal:winter"].progress, 4);
+  processTakeoutCatchup(player, { now: start + 4 * hour, recipes, seasonOccurrenceAt: fixedSeasonOccurrenceAt });
+  assert.equal(player.quests.active[`weekly:${weeklyKey}`].progress, 8);
+  assert.equal(player.quests.active["seasonal:winter"].progress, 4);
+  assert.deepEqual(player.quests.completed, [`complete:${dailyKey}`]);
+});
+
+test("Takeout credits a shift that crossed into a new week, month and season, however late the player returns", (t) => {
+  const hour = 60 * 60 * 1000;
+  const start = Date.UTC(2027, 1, 28, 20); // Sunday; Monday is March 1, the first day of spring.
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const cadences = ["daily", "weekly", "monthly", "seasonal"];
+  const questsContent = {
+    counts: { daily: 1, weekly: 1, monthly: 1, seasonal: 1 },
+    quests: cadences.map((cadence) => ({ quest_id: cadence, name: cadence, cadence, type: "serve", target: 99, reward: {} }))
+  };
+  const recipes = { common: { tier: "common", ingredients: [{ item_id: "a", qty: 1 }] } };
+  const player = { shop_level: 1 };
+  const rotate = (now) => ensureQuests(player, questsContent, "late-player", now,
+    buildQuestOptions(fixedSeasonOccurrenceAt(now).season, null));
+  const progress = () => Object.fromEntries(Object.values(player.quests.active).map((quest) => [quest.cadence, quest.progress]));
+  const returnAt = (now) => {
+    t.mock.timers.setTime(now);
+    let beforeRotation;
+    processTakeoutCatchupAroundQuestRotation(player, { now, recipes, seasonOccurrenceAt: fixedSeasonOccurrenceAt }, () => {
+      beforeRotation = progress();
+      rotate(now);
+    });
+    return { beforeRotation, after: progress() };
+  };
+  rotate(start);
+  assert.deepEqual(progress(), { daily: 0, weekly: 0, monthly: 0, seasonal: 0 });
+  assert.equal(openTakeoutShift(player, {
+    now: start,
+    snapshot: [{ recipe_id: "common", visible_order_count: 12, total_orders: 12, hourly_order_counts: Array(12).fill(1) }],
+    coveredIngredients: { a: 12 }, recipes
+  }).ok, true);
+  const opened = structuredClone(player);
+
+  // Back on Tuesday: Monday's eight hours belong to the new week, month and season.
+  const tuesday = start + 40 * hour;
+  const late = returnAt(tuesday);
+  assert.deepEqual(late.beforeRotation, { daily: 4, weekly: 4, monthly: 4, seasonal: 4 });
+  assert.deepEqual(late.after, { daily: 0, weekly: 8, monthly: 8, seasonal: 8 });
+  assert.equal(player.lifetime.orders_served, 12);
+
+  // Seen on Monday at 02:00 first: the rest of Monday still counts for Monday's daily quest.
+  for (const key of Object.keys(player)) delete player[key];
+  Object.assign(player, opened);
+  assert.deepEqual(returnAt(start + 6 * hour).after, { daily: 2, weekly: 2, monthly: 2, seasonal: 2 });
+  const seenMonday = returnAt(tuesday);
+  assert.deepEqual(seenMonday.beforeRotation, { daily: 8, weekly: 8, monthly: 8, seasonal: 8 });
+  assert.deepEqual(seenMonday.after, { daily: 0, weekly: 8, monthly: 8, seasonal: 8 });
+  assert.equal(player.lifetime.orders_served, 12);
+});
+
+test("Takeout seasonal credit needs occurrence evidence and a current-occurrence assignment, including on replay", () => {
+  const start = Date.UTC(2026, 3, 23, 12);
+  const hour = 60 * 60 * 1000;
+  const instanceId = "seasonal_shared_table:spring";
+  const seasonalQuest = {
+    instance_id: instanceId, quest_id: "seasonal_shared_table", cadence: "seasonal", type: "serve",
+    requires_recipe_tier: "seasonal", target: 10, progress: 0,
+    assigned_at: Date.UTC(2026, 0, 1), completed_at: null, claimed_at: null
+  };
+  const dailyQuest = {
+    instance_id: "seasonal_daily:2026-04-23", quest_id: "seasonal_daily", cadence: "daily", type: "serve",
+    requires_recipe_tier: "seasonal", target: 10, progress: 0,
+    assigned_at: start - hour, completed_at: null, claimed_at: null
+  };
+  const generalQuest = {
+    instance_id: "general_daily:2026-04-23", quest_id: "general_daily", cadence: "daily", type: "serve",
+    target: 10, progress: 0, assigned_at: start - hour, completed_at: null, claimed_at: null
+  };
+  const player = {
+    quests: {
+      active: { [instanceId]: seasonalQuest, [dailyQuest.instance_id]: dailyQuest, [generalQuest.instance_id]: generalQuest },
+      completed: [], claimed: [], seasonal_key: "spring", daily_day: "2026-04-23"
+    }
+  };
+  const recipes = { spring: { tier: "seasonal", season: "spring", ingredients: [{ item_id: "a", qty: 1 }] } };
+  assert.equal(openTakeoutShift(player, {
+    now: start, recipes, coveredIngredients: { a: 2 },
+    snapshot: [{ recipe_id: "spring", visible_order_count: 2, total_orders: 2, hourly_order_counts: [1, 1] }]
+  }).ok, true);
+
+  const saved = structuredClone(player);
+  processTakeoutCatchup(saved, { now: start + 2 * hour, recipes });
+  assert.equal(saved.lifetime.orders_served, 2);
+  assert.equal(saved.quests.active[instanceId].progress, 0);
+  assert.equal(saved.quests.active[dailyQuest.instance_id].progress, 0);
+  assert.equal(saved.quests.active[generalQuest.instance_id].progress, 2);
+  assert.deepEqual(saved.quests.completed, []);
+
+  const restarted = structuredClone(saved);
+  processTakeoutCatchup(restarted, { now: start + 2 * hour, recipes });
+  assert.equal(restarted.lifetime.orders_served, 2);
+  assert.equal(restarted.quests.active[instanceId].progress, 0);
+  assert.equal(restarted.quests.active[dailyQuest.instance_id].progress, 0);
+  assert.equal(restarted.quests.active[generalQuest.instance_id].progress, 2);
+  assert.deepEqual(restarted.quests.completed, []);
+
+  // With the fixed-date occurrence (spring 2026-03-01 to 2026-06-01) the seasonal-tier daily is
+  // credited, the January-assigned seasonal instance is not, and one assigned this spring is.
+  const evidenced = structuredClone(player);
+  processTakeoutCatchup(evidenced, { now: start + 2 * hour, recipes, seasonOccurrenceAt: fixedSeasonOccurrenceAt });
+  assert.equal(evidenced.quests.active[instanceId].progress, 0);
+  assert.equal(evidenced.quests.active[dailyQuest.instance_id].progress, 2);
+  assert.equal(evidenced.quests.active[generalQuest.instance_id].progress, 2);
+
+  const current = structuredClone(player);
+  current.quests.active[instanceId].assigned_at = Date.UTC(2026, 2, 1);
+  processTakeoutCatchup(current, { now: start + 2 * hour, recipes, seasonOccurrenceAt: fixedSeasonOccurrenceAt });
+  assert.equal(current.quests.active[instanceId].progress, 2);
+  processTakeoutCatchup(current, { now: start + 2 * hour, recipes, seasonOccurrenceAt: fixedSeasonOccurrenceAt });
+  assert.equal(current.quests.active[instanceId].progress, 2);
+
+  // A recipe from another season is a plain serve, and a stale stored label blocks the quest.
+  const offSeason = structuredClone(player);
+  offSeason.quests.active[instanceId].assigned_at = Date.UTC(2026, 2, 1);
+  processTakeoutCatchup(offSeason, {
+    now: start + 2 * hour, recipes: { spring: { ...recipes.spring, season: "winter" } },
+    seasonOccurrenceAt: fixedSeasonOccurrenceAt
+  });
+  assert.equal(offSeason.quests.active[instanceId].progress, 0);
+  assert.equal(offSeason.quests.active[generalQuest.instance_id].progress, 2);
+  const staleLabel = structuredClone(player);
+  staleLabel.quests.active[instanceId].assigned_at = Date.UTC(2026, 2, 1);
+  staleLabel.quests.seasonal_key = "winter";
+  processTakeoutCatchup(staleLabel, { now: start + 2 * hour, recipes, seasonOccurrenceAt: fixedSeasonOccurrenceAt });
+  assert.equal(staleLabel.quests.active[instanceId].progress, 0);
+});
+
+test("Takeout route rolls back catch-up when its player write fails", async () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "noodle-takeout-coordination-"));
+  const originalNow = Date.now;
+  Date.now = () => Date.UTC(2026, 11, 30, 12);
+  let db;
+  try {
+    fs.cpSync(path.join(root, "src"), path.join(fixture, "src"), { recursive: true });
+    fs.cpSync(path.join(root, "content"), path.join(fixture, "content"), { recursive: true });
+    fs.copyFileSync(path.join(root, "package.json"), path.join(fixture, "package.json"));
+    fs.symlinkSync(path.join(root, "node_modules"), path.join(fixture, "node_modules"), "dir");
+    const load = (relativePath) => import(pathToFileURL(path.join(fixture, relativePath)).href);
+    const { openDb, getPlayer, upsertPlayer } = await load("src/db/index.js");
+    const { newPlayerProfile } = await load("src/game/player.js");
+    const { dayKeyUTC } = await load("src/util/time.js");
+    const { TUTORIAL_QUESTS } = await load("src/constants.js");
+    const { noodleCommand } = await load("src/commands/noodle.js");
+    db = openDb();
+    const guildId = "takeout-coordination-guild";
+    const user = { id: "takeout-coordination-user", username: "tester" };
+    const player = newPlayerProfile(user.id);
+    player.tutorial = { active: false, queue: [], completed: [...TUTORIAL_QUESTS] };
+    const startedAt = Date.now() - 2 * 60 * 60 * 1000;
+    const today = dayKeyUTC(Date.now());
+    const questId = `serve_5:${today}`;
+    player.quests = {
+      active: {
+        [questId]: {
+          instance_id: questId, quest_id: "serve_5", cadence: "daily", type: "serve",
+          target: 20, progress: 0, assigned_at: startedAt - 1000, completed_at: null, reward: {}
+        }
+      },
+      completed: [], claimed: [], daily_day: today
+    };
+    player.takeout.shift = {
+      status: "active", started_at: startedAt, ends_at: startedAt + TAKEOUT_SHIFT_DURATION_MS,
+      last_processed_hour_index: 0, quest_credit_since: startedAt, covered_ingredients: { scallions: 12 },
+      idle_order_board_snapshot: [{
+        recipe_id: "simple_broth", visible_order_count: 4, total_orders: 4,
+        hourly_order_counts: [2, 2]
+      }]
+    };
+    upsertPlayer(db, guildId, user.id, player, null, player.schema_version);
+    const run = async (id, currentUser = user, sub = "takeout") => {
+      const responses = [];
+      const respond = async (payload) => { responses.push(payload); return { id: "message" }; };
+      await noodleCommand.execute({
+        id, guildId, channelId: "channel", user: currentUser,
+        member: { id: currentUser.id, user: currentUser, displayName: "tester" },
+        deferred: true, replied: false, isChatInputCommand: () => true,
+        reply: respond, editReply: respond, followUp: respond, update: respond,
+        options: {
+          getSubcommand: () => sub, getSubcommandGroup: () => null,
+          getString: () => null, getInteger: () => null, getBoolean: () => null
+        }
+      });
+      return responses;
+    };
+    db.exec(`CREATE TRIGGER fail_takeout_commit BEFORE UPDATE ON players
+      WHEN json_extract(NEW.data_json, '$.takeout.shift.last_processed_hour_index') > 0
+      BEGIN SELECT RAISE(ABORT, 'injected takeout failure'); END`);
+    await run("takeout-failed");
+    const failed = getPlayer(db, guildId, user.id, { fresh: true });
+    assert.equal(failed.takeout.shift.last_processed_hour_index, 0);
+    assert.equal(failed.lifetime.orders_served, 0);
+    assert.equal(failed.quests.active[questId].progress, 0);
+    assert.equal(failed.takeout.shift.covered_ingredients.scallions, 12);
+    db.exec("DROP TRIGGER fail_takeout_commit");
+    await run("takeout-retry");
+    const saved = getPlayer(db, guildId, user.id, { fresh: true });
+    assert.equal(saved.takeout.shift.last_processed_hour_index, 2);
+    assert.equal(saved.lifetime.orders_served, 4);
+    assert.equal(saved.takeout.shift.covered_ingredients.scallions, 0);
+    const expectedQuestCredit = [0, 1].reduce((sum, index) => {
+      const start = startedAt + index * 60 * 60 * 1000;
+      return sum + (dayKeyUTC(start) === today && dayKeyUTC(start + 60 * 60 * 1000 - 1) === today ? 2 : 0);
+    }, 0);
+    assert.equal(expectedQuestCredit, 4);
+    assert.equal(saved.quests.active[questId].progress, expectedQuestCredit);
+
+    // Opening Takeout first after a season change credits the new season's quest, not the old assignment.
+    const { ensureQuests, buildQuestOptions, completeSeasonalCompensationAssignment } = await load("src/game/quests.js");
+    const { loadQuestsContent } = await load("src/content/index.js");
+    const newSeasonProfile = (id) => Object.assign(newPlayerProfile(id), { shop_level: 30 });
+    const seasonUserId = Array.from({ length: 200 }, (_, index) => `season-change-user-${index}`).find((id) => {
+      const { active } = ensureQuests(newSeasonProfile(id), loadQuestsContent(), id, Date.now(), buildQuestOptions("winter", null));
+      return Boolean(active["seasonal_shared_table:winter"]);
+    });
+    assert.ok(seasonUserId);
+    const seasonPlayer = newSeasonProfile(seasonUserId);
+    seasonPlayer.tutorial = { active: false, queue: [], completed: [...TUTORIAL_QUESTS] };
+    ensureQuests(seasonPlayer, loadQuestsContent(), seasonUserId, Date.now(), buildQuestOptions("autumn", null));
+    seasonPlayer.takeout.shift = {
+      ...structuredClone(player.takeout.shift),
+      covered_ingredients: { broth_creamy_hearth: 200, noodles_wheat: 200, star_anise: 200 },
+      idle_order_board_snapshot: [{
+        recipe_id: "winter_hearth_noodles", visible_order_count: 140, total_orders: 140, hourly_order_counts: [70, 70]
+      }]
+    };
+    upsertPlayer(db, guildId, seasonUserId, seasonPlayer, null, seasonPlayer.schema_version);
+    await run("takeout-new-season", { id: seasonUserId, username: "tester" });
+    const seasonSaved = getPlayer(db, guildId, seasonUserId, { fresh: true });
+    const seasonalQuest = seasonSaved.quests.active["seasonal_shared_table:winter"];
+    assert.equal(seasonSaved.quests.seasonal_key, "winter");
+    assert.equal(seasonalQuest.progress, seasonalQuest.target);
+    // The credited hour ended before the quest was assigned, but it cannot be completed before it exists.
+    assert.equal(seasonalQuest.completed_at, seasonalQuest.assigned_at);
+    assert.equal(completeSeasonalCompensationAssignment(seasonSaved, {
+      campaign_id: "campaign", occurrence_id: "winter-2026", instance_id: seasonalQuest.instance_id,
+      assigned_at: seasonalQuest.assigned_at, reward: { ...seasonalQuest.reward }
+    }, Date.now()).status, "already_completed");
+
+    const generalUser = { id: "general-catchup-user", username: "tester" };
+    const generalPlayer = newPlayerProfile(generalUser.id);
+    generalPlayer.tutorial = { active: false, queue: [], completed: [...TUTORIAL_QUESTS] };
+    generalPlayer.takeout = structuredClone(player.takeout);
+    generalPlayer.quests = structuredClone(player.quests);
+    upsertPlayer(db, guildId, generalUser.id, generalPlayer, null, generalPlayer.schema_version);
+    db.exec(`CREATE TRIGGER fail_general_catchup BEFORE UPDATE ON servers
+      BEGIN SELECT RAISE(ABORT, 'injected server failure'); END`);
+    await run("general-failed", generalUser, "quests");
+    const generalFailed = getPlayer(db, guildId, generalUser.id, { fresh: true });
+    assert.equal(generalFailed.takeout.shift.last_processed_hour_index, 0);
+    assert.equal(generalFailed.lifetime.orders_served, 0);
+    assert.equal(generalFailed.quests.active[questId].progress, 0);
+    db.exec("DROP TRIGGER fail_general_catchup");
+    await run("general-retry", generalUser, "quests");
+    const generalSaved = getPlayer(db, guildId, generalUser.id, { fresh: true });
+    assert.equal(generalSaved.takeout.shift.last_processed_hour_index, 2);
+    assert.equal(generalSaved.lifetime.orders_served, 4);
+    assert.equal(generalSaved.quests.active[questId].progress, expectedQuestCredit);
+    await run("takeout-after-general", generalUser);
+    const afterBoth = getPlayer(db, guildId, generalUser.id, { fresh: true });
+    assert.equal(afterBoth.lifetime.orders_served, 4);
+    assert.equal(afterBoth.quests.active[questId].progress, expectedQuestCredit);
+    const restarted = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      Date.now = () => Date.UTC(2026, 11, 30, 12);
+      const { noodleCommand } = await import("./src/commands/noodle.js");
+      const respond = async () => ({ id: "message" });
+      for (const [id, userId, sub] of [
+        ["restart-takeout", "takeout-coordination-user", "takeout"],
+        ["restart-general", "general-catchup-user", "quests"]
+      ]) {
+        const user = { id: userId, username: "tester" };
+        await noodleCommand.execute({
+          id, guildId: "takeout-coordination-guild", channelId: "channel", user,
+          member: { id: user.id, user, displayName: "tester" },
+          deferred: true, replied: false, isChatInputCommand: () => true,
+          reply: respond, editReply: respond, followUp: respond, update: respond,
+          options: {
+            getSubcommand: () => sub, getSubcommandGroup: () => null,
+            getString: () => null, getInteger: () => null, getBoolean: () => null
+          }
+        });
+      }
+    `], {
+      cwd: fixture, encoding: "utf8",
+      env: { ...process.env, NOODLE_TELEMETRY_LOG_DISABLED: "1" }
+    });
+    assert.equal(restarted.status, 0, restarted.stderr);
+    assert.doesNotMatch(restarted.stderr, /NOODLE CMD ERROR|ERR_LOCK_BUSY/);
+    for (const userId of [user.id, generalUser.id]) {
+      const afterRestart = getPlayer(db, guildId, userId, { fresh: true });
+      assert.equal(afterRestart.takeout.shift.last_processed_hour_index, 2);
+      assert.equal(afterRestart.lifetime.orders_served, 4);
+      assert.equal(afterRestart.quests.active[questId].progress, expectedQuestCredit);
+    }
+
+    const pickerUser = { id: "accept-picker-catchup-user", username: "tester" };
+    const pickerPlayer = newPlayerProfile(pickerUser.id);
+    pickerPlayer.tutorial = { active: false, queue: [], completed: [...TUTORIAL_QUESTS] };
+    pickerPlayer.takeout = structuredClone(player.takeout);
+    pickerPlayer.quests = structuredClone(player.quests);
+    upsertPlayer(db, guildId, pickerUser.id, pickerPlayer, null, pickerPlayer.schema_version);
+    db.exec(`CREATE TRIGGER fail_picker_catchup BEFORE UPDATE ON servers
+      BEGIN SELECT RAISE(ABORT, 'injected picker server failure'); END`);
+    await run("accept-picker-catchup", pickerUser, "accept");
+    const pickerFailed = getPlayer(db, guildId, pickerUser.id, { fresh: true });
+    assert.equal(pickerFailed.takeout.shift.last_processed_hour_index, 0);
+    assert.equal(pickerFailed.quests.active[questId].progress, 0);
+    db.exec("DROP TRIGGER fail_picker_catchup");
+    const pickerResponses = await run("accept-picker-catchup", pickerUser, "accept");
+    assert.match(JSON.stringify(pickerResponses), /noodle:v2:orders\.accept_picker:cnl:accept-picker-catchup-user/);
+    const afterPicker = getPlayer(db, guildId, pickerUser.id, { fresh: true });
+    assert.equal(afterPicker.takeout.shift.last_processed_hour_index, 2);
+    assert.equal(afterPicker.lifetime.orders_served, 4);
+    assert.equal(afterPicker.quests.active[questId].progress, expectedQuestCredit);
+    await run("accept-picker-catchup", pickerUser, "accept");
+    assert.equal(getPlayer(db, guildId, pickerUser.id, { fresh: true }).quests.active[questId].progress, expectedQuestCredit);
+
+    for (const sub of ["buy", "sell", "cook", "cancel", "serve"]) {
+      const menuUser = { id: `${sub}-picker-catchup-user`, username: "tester" };
+      const menuPlayer = newPlayerProfile(menuUser.id);
+      menuPlayer.tutorial = { active: false, queue: [], completed: [...TUTORIAL_QUESTS] };
+      menuPlayer.takeout = structuredClone(player.takeout);
+      menuPlayer.quests = structuredClone(player.quests);
+      upsertPlayer(db, guildId, menuUser.id, menuPlayer, null, menuPlayer.schema_version);
+      const responses = await run(`${sub}-picker-catchup`, menuUser, sub);
+      assert.ok(responses.length > 0, `${sub} responds`);
+      assert.ok(responses.some((response) => response.content || response.components?.length), `${sub} renders`);
+      const savedMenu = getPlayer(db, guildId, menuUser.id, { fresh: true });
+      assert.equal(savedMenu.takeout.shift.last_processed_hour_index, 2, sub);
+      assert.equal(savedMenu.lifetime.orders_served, 4, sub);
+      assert.equal(savedMenu.quests.active[questId].progress, expectedQuestCredit, sub);
+    }
+  } finally {
+    Date.now = originalNow;
+    db?.close();
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
 });

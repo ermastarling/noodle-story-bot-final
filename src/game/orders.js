@@ -1,6 +1,8 @@
 import { makeStreamRng, weightedPick } from "../util/rng.js";
 import { dayKeyUTC, nowTs } from "../util/time.js";
 import { getActiveBlessing, BLESSING_EFFECTS } from "./social.js";
+import { getLearnedRecipes, getTemporaryRecipes } from "./resilience.js";
+import { FALLBACK_RECIPE_ID } from "../constants.js";
 import { loadStaffContent, loadUpgradesContent } from "../content/index.js";
 import { calculateCombinedEffects } from "./upgrades.js";
 import { calculateStaffEffects } from "./staff.js";
@@ -203,16 +205,14 @@ function getPlayerRecipePool(playerState, content, activeSeason, activeEventId) 
   const eligibleIds = (recipeIds) => [...new Set((recipeIds ?? [])
     .map((recipeId) => String(recipeId ?? "").trim())
     .filter((recipeId) => isRecipeEligibleForOrders(recipesById[recipeId], activeSeason, activeEventId)))];
-  const temporaryRecipes = eligibleIds(playerState.resilience?.temp_recipes);
+  const temporaryRecipes = eligibleIds(getTemporaryRecipes(playerState));
   if (temporaryRecipes.length > 0) return new Set(temporaryRecipes);
 
-  const dailyMenu = eligibleIds(playerState.daily_order_menu_recipe_ids);
+  // A menu saved during rescue must not keep the rescue recipe on the board afterwards.
+  const dailyMenu = eligibleIds(playerState.daily_order_menu_recipe_ids).filter((recipeId) => recipeId !== FALLBACK_RECIPE_ID);
   if (dailyMenu.length > 0) return new Set(dailyMenu);
 
-  return new Set(eligibleIds([
-    ...(playerState.known_recipes ?? []),
-    ...(playerState.resilience?.temp_recipes ?? [])
-  ]));
+  return new Set(eligibleIds(getLearnedRecipes(playerState)));
 }
 
 function getOccupiedOrderIndices(playerState, totalCount = Infinity) {
@@ -374,18 +374,31 @@ export function getOrdersMeta(playerState) {
   const currentDay = String(playerState.orders_day ?? "");
   const depletedDay = String(playerState.orders_depleted_day ?? "");
   const depletedForCurrentDay = currentDay.length > 0 && depletedDay === currentDay;
+  const tutorialReplayEligible = playerState.tutorial?.active === true
+    && playerState.tutorial?.queue?.[0] === "intro_order";
 
   if (depletedForCurrentDay) {
-    const tutorialReplayAvailable = playerState.tutorial?.active === true
-      && playerState.tutorial?.queue?.[0] === "intro_order";
-    if (tutorialReplayAvailable) {
+    if (tutorialReplayEligible) {
       return { totalCount, consumedSet, availableCount: 1, depletedForCurrentDay: false, tutorialReplayAvailable: true };
     }
     return { totalCount, consumedSet, availableCount: 0, depletedForCurrentDay: true };
   }
 
   const availableCount = Math.max(0, totalCount - consumedSet.size);
+  if (tutorialReplayEligible && totalCount > 0 && availableCount === 0) {
+    return { totalCount, consumedSet, availableCount: 1, depletedForCurrentDay: false, tutorialReplayAvailable: true };
+  }
   return { totalCount, consumedSet, availableCount, depletedForCurrentDay: false, tutorialReplayAvailable: false };
+}
+
+// True only when served orders have used every board slot; accepted-but-unserved orders can still return.
+export function isOrderBoardExhausted(playerState) {
+  const totalCount = Math.max(0, Math.floor(Number(playerState?.orders_total_count ?? 0) || 0));
+  if (totalCount < 1 || !Array.isArray(playerState.orders_consumed_indices)) return false;
+  const consumed = new Set(
+    playerState.orders_consumed_indices.filter((index) => Number.isInteger(index) && index >= 0 && index < totalCount)
+  );
+  return consumed.size >= totalCount;
 }
 
 export function generateOrderPageForPlayer({

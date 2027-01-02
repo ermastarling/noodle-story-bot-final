@@ -1,4 +1,8 @@
 import { nowTs } from "../util/time.js";
+import { getActiveEvent, getActiveEventEffects } from "./events.js";
+import { rollMarket } from "./market.js";
+import { applyTakeoutQuestProgress, buildQuestOptions, ensureQuests } from "./quests.js";
+import { resolveEffectiveSeason, resolveSeasonOccurrence } from "./seasons.js";
 
 export const TAKEOUT_SHIFT_DURATION_HOURS = 12;
 export const TAKEOUT_SHIFT_DURATION_MS = TAKEOUT_SHIFT_DURATION_HOURS * 60 * 60 * 1000;
@@ -9,6 +13,7 @@ export const TAKEOUT_SNAPSHOT_MAX_ORDERS = 500;
 export const TAKEOUT_SNAPSHOT_UNLIMITED_MIN_ORDERS = 1000;
 export const TAKEOUT_SNAPSHOT_UNLIMITED_MAX_ORDERS = 2000;
 const TAKEOUT_HOUR_MS = 60 * 60 * 1000;
+const TAKEOUT_DAY_MS = 24 * TAKEOUT_HOUR_MS;
 
 const TIER_PAYOUT_MULTIPLIERS = Object.freeze({
   common: 1.3,
@@ -357,11 +362,15 @@ function consumeCoveredIngredients(coveredIngredients, recipeIngredients, orderC
   return maxServable;
 }
 
+// `seasonOccurrenceAt(ts)` returns the season occurrence containing `ts` (see
+// getSeasonOccurrence) or null; without it seasonal quests and seasonal-tier predicates get no
+// Takeout credit.
 export function processTakeoutCatchup(player, {
   now = nowTs(),
   recipes = {},
   marketPrices = {},
-  items = {}
+  items = {},
+  seasonOccurrenceAt = null
 } = {}) {
   const takeout = ensureTakeoutState(player);
   const shift = takeout.shift;
@@ -426,6 +435,18 @@ export function processTakeoutCatchup(player, {
       if (!player.lifetime || typeof player.lifetime !== "object") player.lifetime = {};
       player.lifetime.bowls_served_total = (Number(player.lifetime.bowls_served_total) || 0) + served;
       player.lifetime.orders_served = (Number(player.lifetime.orders_served) || 0) + served;
+      const hourStart = startedAt + hour * TAKEOUT_HOUR_MS;
+      if (recipe && typeof shift.quest_credit_since === "number" && Number.isFinite(shift.quest_credit_since)
+        && shift.quest_credit_since <= hourStart) {
+        applyTakeoutQuestProgress(player, {
+          amount: served,
+          recipeTier: recipe?.tier ?? null,
+          recipeSeason: recipe?.season ?? null,
+          hourStart,
+          hourEnd: hourStart + TAKEOUT_HOUR_MS,
+          seasonOccurrence: typeof seasonOccurrenceAt === "function" ? seasonOccurrenceAt(hourStart) : null
+        });
+      }
     }
   }
 
@@ -449,6 +470,51 @@ export function processTakeoutCatchup(player, {
     completed,
     totalProcessedHours: maxProcessableHours
   };
+}
+
+// Quests rotate lazily on UTC day boundaries. Hours up to the end of the saved quest day are
+// credited to the saved assignments first; `rotateQuests` then brings in today's assignments.
+// Hours of any day in between still count for a week, month or season that is current today.
+export function processTakeoutCatchupAroundQuestRotation(player, options = {}, rotateQuests = () => {}) {
+  const now = options.now ?? nowTs();
+  const dayStart = Math.floor(now / TAKEOUT_DAY_MS) * TAKEOUT_DAY_MS;
+  const savedDayEnd = Date.parse(`${player?.quests?.daily_day}T00:00:00Z`) + TAKEOUT_DAY_MS;
+  const rotatesAt = Number.isFinite(savedDayEnd) ? Math.min(savedDayEnd, dayStart) : dayStart;
+  const shift = player?.takeout?.shift;
+  const earlier = shift?.status === "active" && Number(shift.started_at) < rotatesAt
+    ? processTakeoutCatchup(player, { ...options, now: rotatesAt })
+    : null;
+  rotateQuests();
+  const result = processTakeoutCatchup(player, { ...options, now });
+  if (!earlier) return result;
+  return {
+    ok: true,
+    processedHours: earlier.processedHours + result.processedHours,
+    earned: earlier.earned + result.earned,
+    completed: earlier.completed || result.completed,
+    totalProcessedHours: Math.max(earlier.totalProcessedHours, result.totalProcessedHours)
+  };
+}
+
+// For actions that credit a quest without the full progression catch-up. Crediting rotates the
+// quests, so the hours of a running shift have to reach the saved quests first. Hours are paid
+// at today's prices for `server`, which is not changed.
+export function catchUpTakeoutBeforeQuestCredit(player, {
+  userId, serverId, server, settings, content, questsContent, eventsContent, now = nowTs()
+}) {
+  if (player?.takeout?.shift?.status !== "active") return;
+  const activeEvent = getActiveEvent(eventsContent, server);
+  const market = rollMarket({
+    serverId, content, serverState: { ...server }, eventEffects: getActiveEventEffects(eventsContent, server)
+  });
+  const questOptions = buildQuestOptions(resolveEffectiveSeason(settings, activeEvent, now), server.active_event_id);
+  processTakeoutCatchupAroundQuestRotation(player, {
+    now,
+    recipes: content.recipes ?? {},
+    marketPrices: market.market_prices,
+    items: content.items ?? {},
+    seasonOccurrenceAt: (ts) => resolveSeasonOccurrence(settings, activeEvent, ts)
+  }, () => ensureQuests(player, questsContent, userId, now, questOptions));
 }
 
 export function isTakeoutShiftActive(player, now = nowTs()) {
@@ -511,6 +577,7 @@ export function openTakeoutShift(player, {
     ends_at: endsAt,
     last_processed_hour_index: 0,
     last_tick_at: startedAt,
+    quest_credit_since: startedAt,
     operating_cost_paid_marker: operatingCostMarker ?? null,
     operating_cost: Math.max(0, Math.floor(Number(operatingCost || 0) || 0)),
     required_ingredients: normalizedRequiredIngredients,

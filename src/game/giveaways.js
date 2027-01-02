@@ -2,6 +2,8 @@ import { randomInt } from "node:crypto";
 
 const ALLOWED_PACKS = new Set(["coin_pack_099", "coin_pack_199", "coin_pack_499"]);
 const ALLOWED_PERKS = new Set(["house_247", "takeout_counter"]);
+// Coin and VALOR prizes are drawn in these steps between the lowest and highest amount in a pool.
+const PRIZE_STEPS = { coins: 1000, valor: 5 };
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function getGiveawayWeekStart(now = Date.now()) {
@@ -12,10 +14,63 @@ export function getGiveawayWeekStart(now = Date.now()) {
   return start;
 }
 
+export function listCurrentWeeklyGiveaways(db, guildId, now = Date.now()) {
+  const safeGuildId = String(guildId ?? "").trim();
+  if (!db || !safeGuildId) return [];
+  const weekKey = String(getGiveawayWeekStart(now));
+  return db.prepare(`
+    SELECT
+      g.giveaway_id,
+      g.guild_id,
+      g.week_key,
+      g.contest_number,
+      g.closes_at,
+      COUNT(e.user_id) AS entrant_count
+    FROM weekly_giveaways g
+    LEFT JOIN weekly_giveaway_entries e ON e.giveaway_id = g.giveaway_id
+    WHERE g.guild_id = ? AND g.week_key = ? AND g.status = 'open' AND g.closes_at > ?
+    GROUP BY g.giveaway_id, g.guild_id, g.week_key, g.contest_number, g.closes_at
+    ORDER BY g.contest_number
+  `).all(safeGuildId, weekKey, now);
+}
+
+export function getCurrentWeeklyGiveawayEntries(db, {
+  guildId,
+  giveawayId,
+  page = 1,
+  pageSize = 20,
+  now = Date.now()
+} = {}) {
+  const giveaway = listCurrentWeeklyGiveaways(db, guildId, now)
+    .find((entry) => entry.giveaway_id === String(giveawayId ?? "").trim());
+  if (!giveaway) return null;
+
+  const safePageSize = Math.max(1, Math.min(50, Math.floor(Number(pageSize) || 20)));
+  const totalEntries = Number(giveaway.entrant_count) || 0;
+  const totalPages = Math.max(1, Math.ceil(totalEntries / safePageSize));
+  const safePage = Math.min(totalPages, Math.max(1, Math.floor(Number(page) || 1)));
+  const entries = db.prepare(`
+    SELECT user_id, entered_at
+    FROM weekly_giveaway_entries
+    WHERE giveaway_id = ?
+    ORDER BY entered_at, user_id
+    LIMIT ? OFFSET ?
+  `).all(giveaway.giveaway_id, safePageSize, (safePage - 1) * safePageSize);
+
+  return {
+    ...giveaway,
+    entrant_count: totalEntries,
+    entries,
+    page: safePage,
+    page_size: safePageSize,
+    total_pages: totalPages
+  };
+}
+
 function validatePrize(prize) {
   if (!prize || typeof prize !== "object") return false;
   if (prize.type === "coins") {
-    return Number.isSafeInteger(prize.amount) && prize.amount >= 5000 && prize.amount <= 50000 && prize.amount % 5000 === 0;
+    return Number.isSafeInteger(prize.amount) && prize.amount >= 5000 && prize.amount <= 50000 && prize.amount % PRIZE_STEPS.coins === 0;
   }
   if (prize.type === "coin_pack") return ALLOWED_PACKS.has(prize.pack_id);
   if (prize.type === "perks") {
@@ -29,7 +84,7 @@ function validatePrize(prize) {
     return Number.isSafeInteger(prize.amount)
       && prize.amount >= 100
       && prize.amount <= 500
-      && prize.amount % 50 === 0;
+      && prize.amount % PRIZE_STEPS.valor === 0;
   }
   return false;
 }
@@ -52,6 +107,18 @@ export function chooseWeeklyContestCount(rng = randomInt) {
   return rng(1, 4);
 }
 
+function randomizePrizeAmount(prize, pool, chosen, rng) {
+  const step = PRIZE_STEPS[prize.type];
+  if (!step) return prize;
+  const limits = pool.filter((entry) => entry.type === prize.type).map((entry) => entry.amount).sort((a, b) => a - b);
+  const taken = new Set(chosen.filter((entry) => entry.type === prize.type).map((entry) => entry.amount));
+  const amounts = [];
+  for (let amount = limits[0]; amount <= limits.at(-1); amount += step) {
+    if (!taken.has(amount)) amounts.push(amount);
+  }
+  return { ...prize, amount: amounts[rng(0, amounts.length)] };
+}
+
 export function chooseWeeklyPrizes(contestCount, content, rng = randomInt) {
   const pools = validateGiveawayContent(content);
   if (![1, 2, 3].includes(contestCount)) {
@@ -62,7 +129,8 @@ export function chooseWeeklyPrizes(contestCount, content, rng = randomInt) {
   const prizes = [];
   while (prizes.length < contestCount) {
     const index = rng(0, available.length);
-    prizes.push(structuredClone(available.splice(index, 1)[0]));
+    const prize = structuredClone(available.splice(index, 1)[0]);
+    prizes.push(randomizePrizeAmount(prize, pool, prizes, rng));
   }
   return prizes;
 }
