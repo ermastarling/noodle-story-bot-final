@@ -25,17 +25,21 @@ Progress: `[ ]` not started, `[~]` in progress, `[x]` complete, `[!]` blocked.
 
 The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the repository on purpose. It is the real content with other dates.
 
-The first round ran on January 1 from 6:00 to 9:00 pm Pacific, with 30 minutes per event. Since then a round takes eight hours, so every event starts at the same times each day. It repeats until January 3, 9:00 pm Pacific. The untested events come first, and Moonlit Night Market is left out (maintainer's request, 2027-01-02). Every event runs for one hour, except Garden Bloom: Scallions need an hour to grow, so it runs for two.
+The first round ran on January 1 from 6:00 to 9:00 pm Pacific, with 30 minutes per event. Since then a round takes eight hours, so every event starts at the same times each day. Since January 2 it repeats until January 6, 9:00 pm Pacific, so that more testers can join now and then (maintainer's request). Moonlit Night Market is left out.
 
-| Pacific, every day | UTC | Event |
-|---|---|---|
-| 5:00 am, 1:00 pm, 9:00 pm | 13:00, 21:00, 05:00 | Dockside Derby |
-| 6:00 am, 2:00 pm, 10:00 pm | 14:00, 22:00, 06:00 | Garden Bloom Festival (two hours) |
-| 8:00 am, 4:00 pm, midnight | 16:00, 00:00, 08:00 | Brothmaker's Weekend |
-| 9:00 am, 5:00 pm, 1:00 am | 17:00, 01:00, 09:00 | Forager's Moon |
-| 10:00 am, 6:00 pm, 2:00 am | 18:00, 02:00, 10:00 | Community Cook-Off |
-| 11:00 am, 7:00 pm, 3:00 am | 19:00, 03:00, 11:00 | Golden Ladle Rush |
-| noon, 8:00 pm, 4:00 am | 20:00, 04:00, 12:00 | Shared Table Relay |
+Garden Bloom and Brothmaker's run for two hours, because crops and broths need time. To keep the same times every day, Forager's Moon and Golden Ladle Rush run for 30 minutes. Both are already approved.
+
+| Pacific, every day | UTC | Event | Length |
+|---|---|---|---|
+| 5:00 am, 1:00 pm, 9:00 pm | 13:00, 21:00, 05:00 | Dockside Derby | 1 hour |
+| 6:00 am, 2:00 pm, 10:00 pm | 14:00, 22:00, 06:00 | Garden Bloom Festival | 2 hours |
+| 8:00 am, 4:00 pm, midnight | 16:00, 00:00, 08:00 | Brothmaker's Weekend | 2 hours |
+| 10:00 am, 6:00 pm, 2:00 am | 18:00, 02:00, 10:00 | Forager's Moon | 30 minutes |
+| 10:30 am, 6:30 pm, 2:30 am | 18:30, 02:30, 10:30 | Community Cook-Off | 1 hour |
+| 11:30 am, 7:30 pm, 3:30 am | 19:30, 03:30, 11:30 | Golden Ladle Rush | 30 minutes |
+| noon, 8:00 pm, 4:00 am | 20:00, 04:00, 12:00 | Shared Table Relay | 1 hour |
+
+The midnight round of Brothmaker's on January 2 was extended while it ran. Its saved end was moved in the tester bot's own database, after a backup.
 
 ## Phase 0 - Set up the tester bot
 

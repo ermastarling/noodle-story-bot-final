@@ -1663,6 +1663,13 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Test for auto-harvest points during Garden Bloom Festival
+  - Timestamp: 2027-01-02 08:50 UTC
+  - File(s): `test/specials-events.test.js`
+  - Change: The Gardener's auto-harvest already gave one point per emptied featured plot, but no test covered it. The test checks the Forage and Garden menus, a crop that is not featured, no points outside the event, and no auto-harvest with temporary Garden access.
+  - Behavior impact: None.
+  - Verification: The test fails when the auto-harvest credit is removed. RESULT
+
 - [x] Quieter console: menus in channels the bot can't access, and the giveaway check
   - Timestamp: 2027-01-02 07:43 UTC
   - File(s): `src/commands/noodle.js`, `src/jobs/weeklyGiveaways.js`, `test/profile-modal-recovery.test.js`, `test/giveaways.test.js`

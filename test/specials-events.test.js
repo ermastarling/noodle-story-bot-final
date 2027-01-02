@@ -215,6 +215,49 @@ test("Golden Ladle Rush: timed orders are marked before they are accepted, only 
   mock.timers.setTime(live.startsAt);
 });
 
+test("Garden Bloom Festival: the Gardener's auto-harvest scores while the event runs", async () => {
+  const live = event("garden_bloom_festival");
+  const plot = (seedId, itemId) => (
+    { seed_id: seedId, remaining: { [itemId]: 5 }, total_yield: { [itemId]: 5 }, harvest_ready_at: live.startsAt - DAY }
+  );
+  const plant = (player) => {
+    player.garden = { seeds: {}, spoiled: {}, compost_bags: 0, plots: [plot("scallions", "scallions"), plot("wild_greens", "wild_greens")] };
+  };
+  const planted = (userId) => profile(userId).garden.plots.filter((entry) => entry.seed_id).length;
+  save("auto-owner", (player) => {
+    player.shop_level = 30;
+    player.staff_levels = { gardener: 1 };
+    plant(player);
+  });
+  mock.timers.setTime(live.startsAt - HOUR);
+  await run("auto-owner", "garden");
+  assert.equal(planted("auto-owner"), 0, "the Gardener also works outside the event");
+  assert.equal(score("auto-owner", live), 0, "without points");
+
+  mock.timers.setTime(live.startsAt + HOUR);
+  edit("auto-owner", plant);
+  await run("auto-owner", "help");
+  assert.equal(planted("auto-owner"), 2, "other menus do not harvest");
+  // Each of these menus harvests before it opens.
+  for (const [index, menu] of ["forage", "garden"].entries()) {
+    edit("auto-owner", plant);
+    await run("auto-owner", menu);
+    assert.equal(planted("auto-owner"), 0, `${menu} empties both plots`);
+    assert.equal(score("auto-owner", live), index + 1, `${menu}: one point, Wild Greens are not featured`);
+  }
+  await run("auto-owner", "garden");
+  assert.equal(score("auto-owner", live), 2, "an emptied plot scores once");
+
+  // Temporary access does not switch on the Gardener, who needs the permanent Garden.
+  save("auto-trial", (player) => { player.staff_levels = { gardener: 1 }; });
+  await run("auto-trial", "garden");
+  edit("auto-trial", plant);
+  await run("auto-trial", "garden");
+  assert.equal(planted("auto-trial"), 2);
+  assert.equal(score("auto-trial", live), 0);
+  mock.timers.setTime(live.startsAt - HOUR);
+});
+
 test("Garden Bloom Festival: a level 5 player gets the garden for the weekend only", async () => {
   const live = event("garden_bloom_festival");
   save("gardener");
