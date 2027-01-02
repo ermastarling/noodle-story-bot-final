@@ -1661,6 +1661,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Showed a claimed event reward as a card on the refreshed Events page (maintainer's request in the tester run)
+  - Date: 2027-01-02
+  - File(s): `src/commands/noodle.js`, `src/ui/specialsView.js`, `src/ui/componentsV2.js`, three `test/specials*.test.js` files, both plans
+  - Change: The claim is one update of the open page, with the event banner and the bundle's name. Before, the page was refreshed and a private message followed.
+  - Behavior impact: The claim button disappears with the click. Recipe, clue and result cards that are still waiting appear on the next menu. A claim that pays nothing still gets the private message.
+  - Risk and mitigation: If the page cannot be refreshed after a paid claim, the player gets the same text as a private message, so a paid claim never reads as a failed one.
+  - Verification: On a clean clone of `16650a4`, 982 tests passed and 0 failed, with lint, syntax, action pinning and `review:guard`. Still to confirm in Discord: the cause of the button that stayed visible was not found.
+
 - [x] Moved every event reward to the end of the event (maintainer's finding in the tester run)
   - Date: 2027-01-02
   - File(s): `src/game/specialsLedger.js`, `src/game/specialsNotices.js`, `src/ui/specialsView.js`, `src/commands/noodle.js`, `src/commands/noodleSocial.js`, five `test/specials*.test.js` files, both plans
