@@ -23,19 +23,19 @@ Progress: `[ ]` not started, `[~]` in progress, `[x]` complete, `[!]` blocked.
 
 ## Test calendar
 
-The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the repository on purpose. It is the real content with other dates. Every event runs for 30 minutes, in the order below. Garden Bloom is last and runs for 75 minutes, because Scallions need an hour to grow. Brothmaker's Weekend has a second slot of one hour at 10:45 pm, because there was not enough time to gather ingredients in the first one. The round then repeats twice, from 11:45 pm and from 4:30 am, in the same order.
+The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the repository on purpose. It is the real content with other dates.
 
-| Pacific, January 1 | UTC, January 2 | Event |
+The first round ran on January 1 from 6:00 to 9:00 pm Pacific, with 30 minutes per event. Since then a round takes eight hours, so every event starts at the same times each day. It repeats until January 3, 9:00 pm Pacific. The untested events come first, and Moonlit Night Market is left out (maintainer's request, 2027-01-02). Every event runs for one hour, except Garden Bloom: Scallions need an hour to grow, so it runs for two.
+
+| Pacific, every day | UTC | Event |
 |---|---|---|
-| 6:00–6:30 pm | 02:00–02:30 | Moonlit Night Market |
-| 6:30–7:00 pm | 02:30–03:00 | Forager's Moon |
-| 7:00–7:30 pm | 03:00–03:30 | Community Cook-Off |
-| 7:30–8:00 pm | 03:30–04:00 | Golden Ladle Rush |
-| 8:00–8:30 pm | 04:00–04:30 | Brothmaker's Weekend |
-| 8:30–9:00 pm | 04:30–05:00 | Shared Table Relay |
-| 9:00–9:30 pm | 05:00–05:30 | Dockside Derby |
-| 9:30–10:45 pm | 05:30–06:45 | Garden Bloom Festival |
-| 10:45–11:45 pm | 06:45–07:45 | Brothmaker's Weekend, second slot |
+| 5:00 am, 1:00 pm, 9:00 pm | 13:00, 21:00, 05:00 | Dockside Derby |
+| 6:00 am, 2:00 pm, 10:00 pm | 14:00, 22:00, 06:00 | Garden Bloom Festival (two hours) |
+| 8:00 am, 4:00 pm, midnight | 16:00, 00:00, 08:00 | Brothmaker's Weekend |
+| 9:00 am, 5:00 pm, 1:00 am | 17:00, 01:00, 09:00 | Forager's Moon |
+| 10:00 am, 6:00 pm, 2:00 am | 18:00, 02:00, 10:00 | Community Cook-Off |
+| 11:00 am, 7:00 pm, 3:00 am | 19:00, 03:00, 11:00 | Golden Ladle Rush |
+| noon, 8:00 pm, 4:00 am | 20:00, 04:00, 12:00 | Shared Table Relay |
 
 ## Phase 0 - Set up the tester bot
 
@@ -71,7 +71,7 @@ Each event:
 - [ ] **Garden Bloom Festival:** below level 25 a card says that the Garden is unlocked for now, with five Scallion seeds and five compost bags. Plant all five at once; they take one hour. Do Phase 2 while they grow. Each emptied plot gives one point. Garden upgrades stay locked.
   - [ ] After the end, the harvested Scallions are paid out at 25c per five, even some hours later, and the Garden is locked again.
 - [ ] **Brothmaker's Weekend:** below level 45 the Kitchen is unlocked for now. A broth takes 15 minutes, so start one in the first minutes. Cooking with it and serving the bowl gives one point. At least one broth is paid out after the end.
-- [ ] **Shared Table Relay:** A starts a shared order, A and B both add ingredients, A completes it: one point for each. The five-point milestone needs five orders; one or two are enough to check the score.
+- [x] **Shared Table Relay:** A starts a shared order, A and B both add ingredients, A completes it: one point for each. The five-point milestone needs five orders; one or two are enough to check the score.
 - [ ] **Dockside Derby:** below level 65 Fishing is unlocked for now. Each trip with a marked catch gives one point. No fish recipe is learned, and the reward has no fish. Caught fish are paid out after the end.
 
 ## Phase 2 - News and the update post
@@ -89,12 +89,12 @@ The maintainer decided on 2027-01-02 to release #280 before the remaining events
 
 - [x] Every finding so far is fixed in #280 with a test.
 - [ ] The remaining events are tested, and their findings are fixed in a follow-up pull request or accepted below.
-- [ ] #280 has no open review comments, and its checks pass.
-- [ ] `content/specials.json` in #280 still has the real dates. The first is 2027-01-02 08:00 UTC.
-- [ ] Merge #280 into `main`.
-- [ ] On the live bot, set `NOODLE_RELEASE_RESTART_UPDATE_ID=v0-7-1`, then deploy and restart.
-- [ ] The log line `[startup] Release restart:` shows the compensation as `complete`. Then remove the setting.
-- [ ] Schedule the post with `/noodle-dev admin game_update_schedule`. The update gift opens once the post is delivered.
+- [x] #280 has no open review comments, and its checks pass.
+- [x] `content/specials.json` in #280 still has the real dates. The first is 2027-01-02 08:00 UTC.
+- [x] Merge #280 into `main` (`b0f571d`, 2027-01-02 04:36 UTC).
+- [x] On the live bot, set `NOODLE_RELEASE_RESTART_UPDATE_ID=v0-7-1`, then deploy and restart.
+- [x] The log line `[startup] Release restart:` shows the compensation as `complete`. Then remove the setting.
+- [ ] Schedule the post with `/noodle-dev admin game_update_schedule`. The update gift opens once the post is delivered. Scheduled by the maintainer for 2027-01-01 10:00 pm Pacific (06:00 UTC); delivery is not confirmed yet.
 - [ ] Turn the tester bot off, or put the real `content/specials.json` back.
 
 No slash command changes in #280, so the live bot needs no new registration.
@@ -103,6 +103,8 @@ No slash command changes in #280, so the live bot needs no new registration.
 
 Write down the time, the account, what you pressed and what you saw.
 
+- [x] 2027-01-01, Shared Table Relay: three accounts reached the milestone. The maintainer has no changes.
+- [x] 2027-01-01 8:39 pm, live release restart: 761 profiles can claim the update gift. Four saved profiles had Seasonal Supper Rush. One was assigned this winter and is completed, with its reward ready to claim. The other three are labelled for another season, so the approved rule leaves them out.
 - [~] 2027-01-01, Brothmaker's Weekend: it was hard to see which broths can be made, and the marker on broths in the Market suggested that buying them scores. The Kitchen's **Recipes** button now opens the broth recipes, with a **Kitchen** button back. The Kitchen's broth list marks the broths that score, and the Pantry marks only simmered ones. The event itself is tested in the second slot.
 - [x] 2027-01-01, Moonlit Night Market: the five-point reward could be claimed during the event. The maintainer wants every event reward to wait for the end and to be claimed together, with progress-only cards during the event. Changed in #280 with tests.
 - [x] 2027-01-01, Golden Ladle Rush: every order of a batch scored, and a timed order could not be recognised before accepting it. Now only timed orders score, and they have the event marker while the event runs. The maintainer confirmed both, and asked for more timed orders during the event: half of the board instead of one in five. The maintainer approved that amount.

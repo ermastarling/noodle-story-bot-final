@@ -1617,7 +1617,7 @@ Status on 2027-01-01, for the six remaining Specials:
 
 - [x] Full test suite, lint, guard scripts, residual scan.
 - [~] Manual canary for critical flows. Releases A–D were checked live by the maintainer. Open: all eight Specials on the tester bot, before #280 is merged ([testing plan](2027-01-01-specials-tester-bot-testing.md)), and each Special live at its start.
-- [~] No historical serve credit is reconstructed. Open: the assignment-based compensation runs with the `v0-7-1` release restart, which is the restart that deploys #280, and is checked against Contract 1 then.
+- [x] No historical serve credit is reconstructed. The assignment-based compensation ran with the `v0-7-1` release restart on 2027-01-02 04:39 UTC and reported `complete`: 761 profiles, 4 with the quest, 1 captured and completed, 3 left out with `season_label_mismatch`, 0 deferred.
 - [x] Migration: the three new tables are created with `CREATE TABLE IF NOT EXISTS`, so a second start changes nothing. `NOODLE_SPECIALS_ENABLED=0` turns Specials off and keeps saved scores and rewards. A restore from a production backup has not been tested.
 - [x] PR validation evidence recorded.
 - [~] Approved player changes added to news/docs. The approved News entry and Upcoming section are in `content/news.json`. Open: schedule the approved `v0-7-1` post after the release restart.
@@ -1662,6 +1662,13 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Released #280 and ran the `v0-7-1` release restart (documentation only)
+  - Date: 2027-01-02
+  - File(s): both plans
+  - Change: Recorded the merge (`b0f571d`), the startup result, the maintainer's approval of Shared Table Relay and the two-day tester calendar. Changes from the remaining tests go into a follow-up pull request.
+  - Behavior impact: None.
+  - Risk and mitigation: The `v0-7-1` post is scheduled for 06:00 UTC. The update gift stays closed until its delivery is confirmed.
+  - Verification: The maintainer's startup line, checked against `src/game/seasonalCompensationCampaign.js`.
 - [x] Fixed two reward findings from the review of #280
   - Date: 2027-01-02
   - File(s): `src/game/specialsSchedule.js`, `src/game/countingRewards.js`, `src/game/updateGiftClaim.js`, `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `src/commands/noodleQuests.js`, `test/specials-events.test.js`, `test/specials-integration.test.js`, this plan
