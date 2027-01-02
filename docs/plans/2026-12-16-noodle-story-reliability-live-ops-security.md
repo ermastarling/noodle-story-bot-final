@@ -1663,6 +1663,13 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Quieter console: menus in channels the bot can't access, and the giveaway check
+  - Timestamp: 2027-01-02 07:43 UTC
+  - File(s): `src/commands/noodle.js`, `src/jobs/weeklyGiveaways.js`, `test/profile-modal-recovery.test.js`, `test/giveaways.test.js`
+  - Change: When the bot has no access to a channel, a menu there is updated through the click. That logged an error block for the buy buttons and a warning block for other menus. Both now log one `INFO` line. The giveaway check logs one line at startup instead of one every five minutes.
+  - Behavior impact: None for players. Other edit failures are still errors, and giveaway posts, winners and failed checks still log their own line. Telemetry still records every giveaway check.
+  - Verification: Two tests, which both fail on the previous source. Then the full suite on a clean clone.
+
 - [x] Paid out leftover seeds, compost bags and growing crops of a temporary garden (maintainer's request in the tester run)
   - Date: 2027-01-02
   - File(s): `src/game/specialTrial.js`, `test/specials-events.test.js`, both plans

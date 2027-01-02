@@ -4863,6 +4863,21 @@ function buildInteractionFailureContext(interaction, messageId = null) {
   };
 }
 
+// Called before the menu is answered through the interaction instead. A channel the bot can't access is an
+// expected reason, so it gets one short line; anything else stays an error.
+function logTargetEditFailure(label, interaction, messageId, error) {
+  const context = buildInteractionFailureContext(interaction, messageId);
+  if (isMissingAccessError(error)) {
+    console.info(`INFO: No access to channel ${context.channelId} (server ${context.guildId}); updating the menu through the interaction instead.`);
+    return;
+  }
+  console.error(label, {
+    ...context,
+    errorCode: error?.code ?? null,
+    errorMessage: error?.message ?? String(error)
+  });
+}
+
 function isComponentsV2Payload(payload = {}) {
   if (!payload || typeof payload !== "object") return false;
   if ((Number(payload.flags) & MESSAGE_FLAG_IS_COMPONENTS_V2) !== 0) return true;
@@ -5160,11 +5175,7 @@ if (targetMessageId && !isMarkedPrivate) {
       return result;
     }
   } catch (e) {
-    console.error("Failed to edit target message", {
-      ...buildInteractionFailureContext(interaction, targetMessageId),
-      errorCode: e?.code ?? null,
-      errorMessage: e?.message ?? String(e)
-    });
+    logTargetEditFailure("Failed to edit target message", interaction, targetMessageId, e);
     // Fall through to normal response
   }
 }
@@ -7581,17 +7592,7 @@ if (overrides?.messageId && payload?.ephemeral !== true
       return result;
     }
   } catch (e) {
-    const context = {
-      ...buildInteractionFailureContext(interaction, overrides.messageId),
-      errorCode: e?.code ?? null,
-      errorMessage: e?.message ?? String(e)
-    };
-    if (isMissingAccessError(e)) {
-      // Expected in channels where the bot can't edit the referenced message.
-      console.warn("Modal override target edit skipped (missing access)", context);
-    } else {
-      console.error("Modal override target edit failed", context);
-    }
+    logTargetEditFailure("Modal override target edit failed", interaction, overrides.messageId, e);
     // fall through to componentCommit
   }
 }

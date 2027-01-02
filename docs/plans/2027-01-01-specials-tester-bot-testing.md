@@ -103,6 +103,8 @@ No slash command changes in #280, so the live bot needs no new registration.
 
 Write down the time, the account, what you pressed and what you saw.
 
+- [x] 2027-01-01, live bot console: one channel the bot can't access filled the log with "Missing Access", and the giveaway check logged a line every five minutes. Menus there are updated through the click, so nothing is lost. Both are quiet now, on `fix/specials-tester-findings`.
+- [~] 2027-01-01, Garden Bloom Festival: all four accounts harvested before the end. With a full pantry, two plots waited until there was room again. Expected garden coins at the end: 135, 115, 65 and 50. The 50 is right: 15 of those Scallions were cooked, and used harvests are not paid.
 - [x] 2027-01-01, Garden Bloom Festival: a temporary garden can find seeds while foraging, but leftover seeds, bags and growing crops ended without coins. They are paid now, on `fix/specials-tester-findings`.
 - [x] 2027-01-01, Dockside Derby: the fish list did not mark the eligible fish. Fixed on `fix/specials-tester-findings`, together with the Garden's seed and harvest lists.
 - [x] 2027-01-01, `game_update_preview`: the gift card looked like a part of the post. It is only in the preview, and its first line now says so.

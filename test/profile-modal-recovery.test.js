@@ -137,6 +137,41 @@ test("profile modal only dismisses its private response after the source edit su
       assert.deepEqual(attempts, ["channelEdit"]);
     }
 
+    // Missing access to the channel is expected: the menu is answered through the click, with one quiet line.
+    for (const [error, expected] of [
+      [Object.assign(new Error("Missing Access"), { code: 50001 }), ["info"]],
+      [new Error("edit failed"), ["error"]]
+    ]) {
+      const logs = [];
+      const original = { info: console.info, warn: console.warn, error: console.error };
+      for (const level of Object.keys(original)) console[level] = (...args) => logs.push([level, ...args]);
+      events.length = 0;
+      try {
+        await componentCommitForTest({
+          ...interaction,
+          isModalSubmit: () => false,
+          isButton: () => true,
+          client: { api: {
+            ...interaction.client.api,
+            channels: () => ({ messages: () => ({ patch: async () => { throw error; } }) })
+          } }
+        }, {
+          flags: 1 << 15,
+          components: [{ type: 17, components: [{ type: 10, content: "Purchase Complete" }] }],
+          targetMessageId: "source"
+        });
+      } finally {
+        Object.assign(console, original);
+      }
+      assert.deepEqual(events.map(([event]) => event), ["fallbackEdit"]);
+      assert.match(JSON.stringify(events[0][1]), /Purchase Complete/);
+      assert.deepEqual(logs.map(([level]) => level), expected);
+      if (expected[0] === "info") {
+        assert.equal(logs[0].length, 2, "one line, without error details");
+        assert.match(logs[0][1], /No access to channel channel \(server profile-modal-guild\)/);
+      }
+    }
+
     const deliveryFailure = new Error("could not edit response");
     await assert.rejects(() => componentCommitForTest({
       ...interaction,

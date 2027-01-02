@@ -625,7 +625,8 @@ export function startWeeklyGiveawayScheduler({ client, env = process.env, logger
       await settleExpiredGiveaways({ db, client, env, logger, now });
       await postPendingGiveaways({ db, client, settings, env, logger, now, content: giveawayContent });
       await postGiveawayReminder({ db, client, settings, env, logger, now });
-      logger.info(`Weekly giveaway lifecycle checked (${reason}).`);
+      // Every other check is silent: posts, winners and failures log their own line, and telemetry has each run.
+      if (reason === "startup") logger.info("Weekly giveaways are running; checked every 5 minutes.");
       return true;
     } catch (error) {
       logger.error(`Weekly giveaway lifecycle failed (${reason}).`, error);

@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadGiveawaysContent } from "../src/content/index.js";
 import { getPlayer, upsertPlayer, withPlayerCache } from "../src/db/index.js";
 import { newPlayerProfile } from "../src/game/player.js";
@@ -511,5 +514,57 @@ test("The giveaway reminder is posted once, on Sunday from 18:00 UTC", async () 
     assert.equal((await remind(sunday + 300_000)).length, 0, "uncertain posts are not repeated");
   } finally {
     db.close();
+  }
+});
+
+test("The giveaway check is logged once at startup, not on every interval", async () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "noodle-giveaway-log-"));
+  let db;
+  let scheduler;
+  try {
+    for (const folder of ["src", "content"]) fs.cpSync(path.join(root, folder), path.join(fixture, folder), { recursive: true });
+    fs.copyFileSync(path.join(root, "package.json"), path.join(fixture, "package.json"));
+    fs.symlinkSync(path.join(root, "node_modules"), path.join(fixture, "node_modules"), "dir");
+    const load = (file) => import(pathToFileURL(path.join(fixture, file)).href);
+    db = (await load("src/db/index.js")).openDb();
+    const { startWeeklyGiveawayScheduler } = await load("src/jobs/weeklyGiveaways.js");
+
+    const lines = [];
+    const log = (level) => (message) => lines.push(`${level}: ${message}`);
+    const client = makeClient({ onFetch: () => ({ id: CHANNEL, guildId: GUILD }) });
+    scheduler = startWeeklyGiveawayScheduler({
+      client,
+      env: {
+        NOODLE_GIVEAWAYS_ENABLED: "1",
+        NOODLE_OFFICIAL_FEATURE_CANARY: "0",
+        NOODLE_OFFICIAL_GUILD_ID: GUILD,
+        NOODLE_GIVEAWAYS_COPY_APPROVED: "1",
+        NOODLE_GIVEAWAYS_PRODUCTION_ENABLED: "1",
+        NOODLE_ROLLOUT_ANNOUNCEMENTS_ROLE_ID: ROLE,
+        NOODLE_GIVEAWAY_CHANNEL_ID: CHANNEL,
+        NOODLE_GIVEAWAY_REMINDER_ENABLED: "0"
+      },
+      logger: { info: log("info"), warn: log("warn"), error: log("error") }
+    });
+    // The startup check runs on its own. Until it is done, a second check is skipped.
+    let result = "skipped";
+    while (result === "skipped") {
+      await new Promise((resolve) => setImmediate(resolve));
+      result = await scheduler.runOnce("interval");
+    }
+    assert.equal(result, true);
+    assert.equal(await scheduler.runOnce("interval"), true);
+    assert.deepEqual(lines.filter((line) => !/^info: Giveaway .* posted to channel/.test(line)), [
+      "info: Weekly giveaways are running; checked every 5 minutes."
+    ]);
+
+    client.channels.fetch = async () => null;
+    assert.equal(await scheduler.runOnce("interval"), false);
+    assert.match(lines.at(-1), /^error: Weekly giveaway lifecycle failed \(interval\)/, "a failed check is still logged");
+  } finally {
+    scheduler?.stop();
+    db?.close();
+    fs.rmSync(fixture, { recursive: true, force: true });
   }
 });
