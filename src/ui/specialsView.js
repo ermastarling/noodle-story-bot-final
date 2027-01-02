@@ -1,4 +1,4 @@
-import { SCORE_SOURCES } from "../game/specials.js";
+import { isSpecialOrder, SCORE_SOURCES } from "../game/specials.js";
 import { getButtonEmoji, getIcon } from "./icons.js";
 
 const text = (content) => ({ type: 10, content });
@@ -49,6 +49,11 @@ export function formatSpecialRewardSummary(rewards, bundle) {
 
 export function formatSpecialItemName(name, itemId, live) {
   return live?.eligibleItemIds.includes(itemId) ? `${name} ${getIcon(live.special.icon)} Event` : name;
+}
+
+// `name` is already formatted, so the marker stays outside its bold text.
+export function formatSpecialOrderName(name, order, live) {
+  return isSpecialOrder(live, order) ? `${name} ${getIcon(live.special.icon)} Event` : name;
 }
 
 export function formatSpecialItemPickerName(name, itemId, live) {

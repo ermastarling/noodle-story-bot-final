@@ -263,6 +263,11 @@ export function getActionPoints(live, source, count) {
   return live?.special.score_source === source ? wholeNumber(count) : 0;
 }
 
+// Golden Ladle Rush: only timed orders score. An order that has expired cannot be served at all.
+export function isSpecialOrder(live, order) {
+  return live?.special.score_source === SCORE_SOURCES.ORDERS_SERVED && order?.is_limited_time === true;
+}
+
 // A successful forage or catch scores once, however many featured items it finds. `added` is what
 // reached the pantry.
 export function getGatherPoints(live, source, added) {

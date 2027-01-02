@@ -836,7 +836,7 @@ Calendar, cadence, fixed sequence, revised Forager description, and dense leader
 - Moonlit: featured market ingredients bought during the event and used in distinct served bowls.
 - Forager’s Moon: each successful gather yielding a featured forage item, including repeat finds.
 - Cook-Off: committed bowls served toward guild target.
-- Golden Ladle: accepted orders served under existing quality/speed rules.
+- Golden Ladle: timed orders served under existing quality/speed rules.
 - Garden Bloom: eligible plot harvest cycles.
 - Brothmaker: distinct broth batches used in successfully served bowls.
 - Shared Table: completed shared orders with at least two distinct contributors.
@@ -1497,7 +1497,7 @@ Implementation notes (2027-01-01):
   - [~] **The other six** built 2027-01-01 on `feature/release-e`. Wording and values approved 2027-01-01. Open: deployment, and a live check at each start.
     - **How points are earned.** Every source scores inside the transaction of the action that earned it, so a repeated click cannot score twice.
       - Community Cook-Off: each bowl served, through `/serve`, Courier or the Take Out Counter.
-      - Golden Ladle Rush: each accepted order served. Expired orders cannot be served and do not score.
+      - Golden Ladle Rush: each timed order served in time (changed by the maintainer 2027-01-01; before, every accepted order). Expired orders cannot be served and do not score. During this event timed orders carry the event marker on the order board, also before they are accepted.
       - Garden Bloom Festival: each plot with an eligible crop, on the harvest that empties it, also when harvested automatically.
       - Brothmaker's Weekend: each bowl cooked with an eligible broth whose batch was started during the event. A batch makes one broth, so this is the approved one point per batch. Bonus bowls do not score.
       - Shared Table Relay: everyone who contributed, when the leader completes an order with at least two contributors.
@@ -1511,7 +1511,7 @@ Implementation notes (2027-01-01):
       - Dockside: `seabass_butter_bowl` instead of `oyster_shio_ramen`, which uses none of the rewarded fish. Brothmaker's: `ember_spice_ramen` is left out for the same reason.
     - **Wording, approved 2027-01-01:**
       - [x] Cook-Off: `One point for each bowl you serve from your shop.`; `Bowls served to accepted orders, by Noodle Courier or at the Take Out Counter`; `Your server's goal: {score}/{target}`
-      - [x] Golden Ladle: `One point for each accepted order you serve before it expires.`; `Orders from your order board, including those Noodle Courier serves`
+      - [x] Golden Ladle: `One point for each timed order you serve before it expires.`; `Timed orders from your order board, including those Noodle Courier serves` ("timed" added 2027-01-01 with the rule)
       - [x] Garden Bloom: `One point for each plot you finish harvesting that grew an eligible ingredient.`; `Find seeds while you forage, then plant each one with a compost bag.`
       - [x] Brothmaker's: `One point for each bowl you serve with an eligible broth you simmered during the event.`; `You don't have any event broths yet. Simmer one in the kitchen, cook with it, then serve the bowl to score.`
       - [x] Shared Table: `One point for each shared order you add ingredients to that your party completes.`; `Completed shared orders with at least two contributors`
@@ -1661,6 +1661,13 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Golden Ladle Rush scores and marks timed orders only (maintainer's request in the tester run)
+  - Date: 2027-01-02
+  - File(s): `content/specials.json`, `src/game/specials.js`, `src/ui/specialsView.js`, `src/commands/noodle.js`, `test/specials-events.test.js`, both plans
+  - Change: A served order scores only when it is timed. While the event runs, timed orders have the event marker in the accept list and in the accepted orders. The rule text says "timed".
+  - Behavior impact: A batch of five with one timed order gives one point instead of five. About one order in five is timed (`LIMITED_TIME_CHANCE`), with two minutes to serve it. Community Cook-Off still counts every bowl.
+  - Risk and mitigation: Points come slower in this event; the milestones stay at 5, 15 and 30. Noodle Courier scores for the timed orders it serves.
+  - Verification: The batch and marker tests fail against the previous source. The full suite and the other checks run on the commit with this entry.
 - [x] Gave every Forage Stroll its own finds (maintainer's finding in the tester run)
   - Date: 2027-01-02
   - File(s): `src/game/forage.js`, `src/commands/noodle.js`, `src/sim/runSimulation.js`, `test/forage-fishing-cooldown-pity.test.js`, both plans

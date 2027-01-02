@@ -84,6 +84,7 @@ import { specialsSchedule } from "../game/specialsSchedule.js";
 import {
   allocateSpecialBowls,
   getActionPoints,
+  isSpecialOrder,
   getGatherPoints,
   getHarvestPoints,
   getLiveSpecial,
@@ -377,7 +378,8 @@ import {
   buildSpecialsPage,
   buildSpecialsSchedulePage,
   formatSpecialItemName,
-  formatSpecialItemPickerName
+  formatSpecialItemPickerName,
+  formatSpecialOrderName
 } from "../ui/specialsView.js";
 import { buildAchievementsV2Message } from "../ui/achievementsV2.js";
 import { buildProfileBadgesV2Message, getProfileBadgePage } from "../ui/profileBadgesV2.js";
@@ -5989,6 +5991,7 @@ function buildAcceptPickerSceneEntries({ serverId, userId, p, s, page = 0, pageS
 
   const orderTokenByShortId = {};
   const allEntries = [];
+  const liveSpecial = getLiveSpecial(specialsSchedule, nowTs());
   const pagesToScan = availableBoardPages.length > 0 ? availableBoardPages : Array.from({ length: totalBoardPages }, (_, idx) => idx);
   for (const boardPage of pagesToScan) {
     const pageData = generateOrderPageForPlayer({
@@ -6014,7 +6017,7 @@ function buildAcceptPickerSceneEntries({ serverId, userId, p, s, page = 0, pageS
         shortId,
         recipeName,
         recipeId: String(o.recipe_id || "").trim(),
-        line: `\`${shortId}\` • **${recipeName}** — *${npcName}* (${o.tier}) • ready bowls: **${ready}**`
+        line: `\`${shortId}\` • ${formatSpecialOrderName(`**${recipeName}**`, o, liveSpecial)} — *${npcName}* (${o.tier}) • ready bowls: **${ready}**`
       });
     }
   }
@@ -13864,6 +13867,7 @@ ${lines.join("\n")}`;
 
     const statusMsg = statusParts.join("\n\n");
 
+    const liveSpecial = getLiveSpecial(specialsSchedule, now2);
     const acceptedDisplayEntries = acceptedEntries.map(([fullId, a]) => {
       const snap = a?.order ?? null;
 
@@ -13892,7 +13896,7 @@ ${lines.join("\n")}`;
       return {
         shortId: shortOrderId(fullId),
         serveReady,
-        line: `${getIcon("status_complete")} \`${shortOrderId(fullId)}\` ${lt} **${rName}** — *${npcName}* (${order.tier})${timeLeft}`
+        line: `${getIcon("status_complete")} \`${shortOrderId(fullId)}\` ${lt} ${formatSpecialOrderName(`**${rName}**`, order, liveSpecial)} — *${npcName}* (${order.tier})${timeLeft}`
       };
     });
     const acceptedLines = acceptedDisplayEntries.map((entry) => entry.line);
@@ -14526,6 +14530,7 @@ ${lines.join("\n")}`;
       consumeFailStreakRelief(p);
 
       if (takeSpecialBowl(bowl, liveSpecial)) specialPoints += 1;
+      if (isSpecialOrder(liveSpecial, order)) specialPoints += 1;
       bowl.qty -= 1;
       if (bowl.qty <= 0) delete p.inv_bowls[selectedEntry?.key ?? order.recipe_id];
 
@@ -14760,8 +14765,7 @@ ${lines.join("\n")}`;
       }
     }
 
-    specialPoints += getActionPoints(liveSpecial, SCORE_SOURCES.BOWLS_SERVED, servedCount)
-      + getActionPoints(liveSpecial, SCORE_SOURCES.ORDERS_SERVED, servedCount);
+    specialPoints += getActionPoints(liveSpecial, SCORE_SOURCES.BOWLS_SERVED, servedCount);
     awardSpecial(p, { live: liveSpecial, serverId, userId, points: specialPoints, now });
     recordServeActivity(db, { guildId: serverId, userId, bowls: servedCount, now });
 

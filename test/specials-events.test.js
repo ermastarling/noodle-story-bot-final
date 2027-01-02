@@ -25,7 +25,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 10) });
 
-const { openDb, getPlayer, getPlayerLite, upsertPlayer } = await load("src/db/index.js");
+const { getPlayer, getPlayerLite, getServer, openDb, upsertPlayer, upsertServer } = await load("src/db/index.js");
 const { newPlayerProfile } = await load("src/game/player.js");
 const { noodleCommand } = await load("src/commands/noodle.js");
 const { noodleSocialCommand } = await load("src/commands/noodleSocial.js");
@@ -84,8 +84,8 @@ async function run(userId, sub, { id = `interaction-${sequence += 1}`, guildId =
   return JSON.stringify(replies);
 }
 
-// Gives the player ready bowls and accepted orders for them, then serves.
-async function serve(userId, count, { expired = 0, ...options } = {}) {
+// Gives the player ready bowls and accepted orders for them, then serves. The first `timed` orders are timed.
+async function serve(userId, count, { expired = 0, timed = 0, ...options } = {}) {
   // A new day replaces the order board and drops accepted orders, so let that happen first.
   if (profile(userId).orders_day !== dayKeyUTC()) await run(userId, "orders", { guildId: options.guildId });
   const ids = Array.from({ length: count + expired }, () => `EVENT${sequence += 1}X1`);
@@ -93,8 +93,8 @@ async function serve(userId, count, { expired = 0, ...options } = {}) {
     player.inv_bowls = { classic_soy_ramen: { recipe_id: "classic_soy_ramen", quality: "standard", tier: "common", qty: count + expired, cooked_at: 1 } };
     player.orders ??= {};
     player.orders.accepted = Object.fromEntries(ids.map((orderId, index) => [orderId, {
-      accepted_at: Date.now(), expires_at: index < count ? null : Date.now() - 1,
-      order: { order_id: orderId, recipe_id: "classic_soy_ramen", tier: "common", npc_archetype: "sleepy_traveler", is_limited_time: false, speed_window_seconds: 180, order_index: 1 }
+      accepted_at: Date.now(), expires_at: index >= count ? Date.now() - 1 : index < timed ? Date.now() + MINUTE : null,
+      order: { order_id: orderId, recipe_id: "classic_soy_ramen", tier: "common", npc_archetype: "sleepy_traveler", is_limited_time: index < timed || index >= count, speed_window_seconds: 180, order_index: 1 }
     }]));
   });
   return run(userId, "serve", { strings: { order_id: ids.join(",") }, ...options });
@@ -156,13 +156,17 @@ test("Community Cook-Off: the server goal follows its active players and pays ev
   assert.equal(cleanupOldServeActivity(db, live.endsAt + 40 * DAY) > 0, true);
 });
 
-test("Golden Ladle Rush: accepted orders score, expired orders and the Take Out Counter do not", async () => {
+test("Golden Ladle Rush: only timed orders score, expired orders and the Take Out Counter do not", async () => {
   const live = event("golden_ladle_rush");
   mock.timers.setTime(live.startsAt);
   save("runner", (player) => {
     ensureSubscriptionState(player).perks[SUBSCRIPTION_PERKS.TAKEOUT_COUNTER].active = true;
   });
-  await serve("runner", 2, { expired: 1 });
+  await serve("runner", 4, { timed: 1 });
+  assert.equal(score("runner", live), 1, "one timed order in a batch of four");
+  await serve("runner", 2);
+  assert.equal(score("runner", live), 1);
+  await serve("runner", 2, { timed: 1, expired: 1 });
   assert.equal(score("runner", live), 2);
   edit("runner", (player) => {
     player.inv_bowls = { classic_soy_ramen: { recipe_id: "classic_soy_ramen", quality: "standard", tier: "common", qty: 2, cooked_at: 1 } };
@@ -175,6 +179,38 @@ test("Golden Ladle Rush: accepted orders score, expired orders and the Take Out 
   });
   assert.match(await run("runner", "takeout_serve", { strings: { recipe: "classic_soy_ramen" } }), /Served \*\*2×/);
   assert.equal(score("runner", live), 2);
+});
+
+test("Golden Ladle Rush: timed orders are marked before they are accepted, only during the event", async () => {
+  const live = event("golden_ladle_rush");
+  const marker = /<:event_golden_ladle_rush:\d+> Event/;
+  save("browser");
+  mock.timers.setTime(live.startsAt - MINUTE);
+  await run("browser", "orders");
+  const server = getServer(db, home, { fresh: true });
+  const { settings } = server;
+  upsertServer(db, home, { ...server, settings: { ...settings, LIMITED_TIME_CHANCE: 0.5 } }, null); // both kinds on one page
+  assert.doesNotMatch(await run("browser", "accept"), marker);
+
+  mock.timers.setTime(live.startsAt);
+  await run("browser", "orders");
+  const listed = [...(await run("browser", "accept")).matchAll(/`([A-Z0-9]+)` • \*\*[^*]+\*\*(.*?) — \*/g)]
+    .map(([, shortId, suffix]) => ({ shortId, marked: marker.test(suffix) }));
+  const marked = listed.filter((entry) => entry.marked);
+  const plain = listed.filter((entry) => !entry.marked);
+  assert.ok(marked.length && plain.length, JSON.stringify(listed));
+  await run("browser", "accept", { strings: { order_id: [marked[0], plain[0]].map((entry) => entry.shortId).join(",") } });
+  const accepted = Object.values(profile("browser").orders.accepted);
+  assert.deepEqual(accepted.map(({ order }) => [marked[0].shortId, plain[0].shortId].findIndex((id) => order.order_id.endsWith(id)) === 0), accepted.map(({ order }) => order.is_limited_time));
+  assert.equal((await run("browser", "orders")).match(new RegExp(marker, "g"))?.length, 1, "the accepted timed order stays marked");
+
+  // In other events every bowl counts, so no order is marked.
+  mock.timers.setTime(event("community_cook_off").startsAt);
+  save("other-event");
+  await run("other-event", "orders");
+  assert.doesNotMatch(await run("other-event", "accept"), / Event/);
+  upsertServer(db, home, { ...getServer(db, home, { fresh: true }), settings }, null);
+  mock.timers.setTime(live.startsAt);
 });
 
 test("Garden Bloom Festival: a level 5 player gets the garden for the weekend only", async () => {

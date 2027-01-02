@@ -105,9 +105,9 @@
       "icon": "event_golden_ladle_rush",
       "badge_id": "event_golden_ladle_rush",
       "score_source": "orders_served",
-      "scoring_rule": "One point for each accepted order you serve before it expires.",
+      "scoring_rule": "One point for each timed order you serve before it expires.",
       "score_name": "points",
-      "eligible_actions": "Orders from your order board, including those Noodle Courier serves",
+      "eligible_actions": "Timed orders from your order board, including those Noodle Courier serves",
       "bundles": {
         "small": {
           "items": { "topping_grilled_chicken": 10, "spice_sesame_oil": 10 },
