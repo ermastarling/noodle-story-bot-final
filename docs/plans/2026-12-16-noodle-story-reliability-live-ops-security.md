@@ -1668,7 +1668,7 @@ Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliabil
   - File(s): `src/commands/noodle.js`, `src/jobs/weeklyGiveaways.js`, `test/profile-modal-recovery.test.js`, `test/giveaways.test.js`
   - Change: When the bot has no access to a channel, a menu there is updated through the click. That logged an error block for the buy buttons and a warning block for other menus. Both now log one `INFO` line. The giveaway check logs one line at startup instead of one every five minutes.
   - Behavior impact: None for players. Other edit failures are still errors, and giveaway posts, winners and failed checks still log their own line. Telemetry still records every giveaway check.
-  - Verification: Two tests, which both fail on the previous source. Then the full suite on a clean clone.
+  - Verification: Two tests, which both fail on the previous source. On a clean clone, lint, the syntax check, the pinned-actions check, the guard and the full suite pass (989 passed, 0 failed).
 
 - [x] Paid out leftover seeds, compost bags and growing crops of a temporary garden (maintainer's request in the tester run)
   - Date: 2027-01-02
