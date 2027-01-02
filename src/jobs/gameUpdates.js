@@ -1,21 +1,25 @@
 import { randomUUID } from "node:crypto";
 import cron from "node-cron";
 import { openDb, getServer } from "../db/index.js";
-import { loadEventsContent, loadGameUpdatesContent, loadSettingsCatalog } from "../content/index.js";
+import { loadContentBundle, loadEventsContent, loadGameUpdatesContent, loadSettingsCatalog } from "../content/index.js";
 import { buildSettingsMap } from "../settings/resolve.js";
 import { computeActiveSeason } from "../game/seasons.js";
+import { canonicalGiftReward, recordConfirmedGiftDelivery, validateUpdateGiftsContent } from "../game/updateGiftCampaign.js";
 import { getEventWindow, resolveActiveEventId } from "../game/events.js";
 import {
   buildComponentsV2PayloadWithNoticeCards,
   isComponentsV2Payload,
+  rawChannelEditMessage,
   rawChannelSendMessage
 } from "../ui/componentsV2.js";
+import { ensureClientToken } from "../util/clientToken.js";
 import { emitTelemetry, runWithTelemetry } from "../infra/telemetry.js";
 import { getSceneBannerUrl } from "../ui/icons.js";
 import { markStaleScheduledDeliveriesUnknown } from "./scheduledDelivery.js";
 
 const DISCORD_SNOWFLAKE = /^\d{17,20}$/;
 let scheduler = null;
+const ONE_TIME_SEASON_REPOST = { season: "winter", eventId: "winter_market" };
 
 export function validateGameUpdatesContent(content) {
   if (!content || !Array.isArray(content.updates)) {
@@ -43,6 +47,21 @@ export function validateGameUpdatesContent(content) {
 export function findGameUpdate(content, updateId) {
   validateGameUpdatesContent(content);
   return content.updates.find((update) => update.id === String(updateId ?? "").trim()) ?? null;
+}
+
+export { validateUpdateGiftsContent };
+
+export function findUpdateGift(content, updateId, bundle = loadContentBundle()) {
+  validateUpdateGiftsContent(content, bundle);
+  return content.gifts.find((gift) => gift.update_id === String(updateId ?? "").trim()) ?? null;
+}
+
+export function formatUpdateGiftPreview(gift) {
+  if (!gift) return "No gift is configured for this update.";
+  const { coins, sxp, rep, items, recipes } = gift.reward;
+  const itemText = Object.entries(items).map(([id, quantity]) => `${id} × ${quantity}`).join(", ") || "none";
+  const recipeText = recipes.join(", ") || "none";
+  return `Gift: ${coins}c · ${sxp} SXP · ${rep} REP\nItems: ${itemText}\nRecipes: ${recipeText}\nClaims remain disabled until snapshot and production delivery are verified.`;
 }
 
 export function parseScheduledAt(value, now = Date.now()) {
@@ -104,7 +123,8 @@ export function buildGameUpdatePayload({
   allowedRoleIds = [],
   announcementsRoleId = null,
   gameUpdatesRoleId = null,
-  bannerKey = "news"
+  bannerKey = "news",
+  includeTitle = true
 } = {}) {
   const safeTitle = String(title ?? "").trim();
   const baseBody = String(bodyValue ?? "").trim();
@@ -127,11 +147,12 @@ export function buildGameUpdatePayload({
   }
   const payload = buildComponentsV2PayloadWithNoticeCards({
     mainComponents: [
-      { type: 10, content: `## ${safeTitle}` },
+      ...(includeTitle ? [{ type: 10, content: `## ${safeTitle}` }] : []),
       ...bodyComponents
     ],
     ephemeral: false,
     includeGreenButtonTip: false,
+    disableSceneBanner: true,
     imageUrl: getSceneBannerUrl(bannerKey)
   });
   payload.allowed_mentions = {
@@ -177,38 +198,41 @@ export function buildSeasonUpdate({ season, event = null, now = Date.now() } = {
       throw new Error(`Season event has no valid start/end timestamps: ${event.event_id ?? event.name ?? "unknown"}`);
     }
     details = [
-      `The world of Noodle Story has transitioned to **${seasonLabel}**!`,
-      `**${String(event.name ?? event.event_id)}**`,
-      event.tagline ? `_${String(event.tagline)}_` : "",
-      `<t:${Math.floor(window.start / 1000)}:F> - <t:${Math.floor(window.end / 1000)}:F>`,
-      event.description ? `_${String(event.description)}_` : "",
-      "**Rewards**",
-      ...formatEventRewardLines(event.effects),
+      [
+        `The world of Noodle Story has transitioned to **${seasonLabel}**!`,
+        `**${String(event.name ?? event.event_id)}**`,
+        event.tagline ? `_${String(event.tagline)}_` : "",
+        `<t:${Math.floor(window.start / 1000)}:F> - <t:${Math.floor(window.end / 1000)}:F>`,
+        event.description ? `_${String(event.description)}_` : ""
+      ].filter(Boolean).join("\n"),
+      ["**Rewards**", ...formatEventRewardLines(event.effects)].join("\n"),
       recipes.length
         ? `Special event recipes:\n${recipes.map((recipe) => `• **${String(recipe.name ?? recipe.recipe_id)}**`).join("\n")}`
         : "There are no special event recipes for this season.",
       "-# Rewards apply to any order served during the event & unlocking an event scroll grants a badge!",
       "{{events_role}}"
-    ].filter(Boolean);
+    ];
   } else {
     details = [
-      `The world of Noodle Story has transitioned to **${seasonLabel}**!`,
-      "There is no special event active right now.",
-      "**Rewards**",
-      "• No additional bonuses",
+      [
+        `The world of Noodle Story has transitioned to **${seasonLabel}**!`,
+        "There is no special event active right now."
+      ].join("\n"),
+      ["**Rewards**", "• No additional bonuses"].join("\n"),
       "There are no special event recipes for this season."
     ];
   }
   return {
     id: `season-${seasonLabel}-${String(event?.event_id ?? "no-event")}`,
     title: `${seasonLabel} Seasonal Update`,
-    body: details.join("\n\n")
+    body: details.filter(Boolean).join("\n\n")
   };
 }
 
 export function scheduleGameUpdate(db, {
   guildId,
   update,
+  gift = null,
   scheduledAt,
   createdBy,
   now = Date.now()
@@ -216,24 +240,45 @@ export function scheduleGameUpdate(db, {
   if (!db) throw new Error("Database is unavailable");
   if (!DISCORD_SNOWFLAKE.test(String(guildId ?? ""))) throw new Error("A valid official guild ID is required");
   if (!update || !String(update.id ?? "").trim()) throw new Error("A configured game update is required");
+  if (gift !== null) {
+    validateUpdateGiftsContent({ version: 1, gifts: [gift] }, loadContentBundle());
+    if (gift.update_id !== update.id) throw new Error("Update gift ID does not match the scheduled update");
+  }
   const dueAt = Number(scheduledAt);
   if (!Number.isFinite(dueAt) || dueAt <= now) throw new Error("Schedule time must be a future timestamp");
   const scheduleId = randomUUID();
-  db.prepare(`
-    INSERT INTO scheduled_game_updates
-      (schedule_id, guild_id, update_id, scheduled_at, payload_json, rollout_summary, status, created_by, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-  `).run(
-    scheduleId,
-    guildId,
-    String(update.id),
-    dueAt,
-    JSON.stringify({ title: String(update.title), body: String(update.body) }),
-    update.rollout_summary === true ? 1 : 0,
-    String(createdBy ?? ""),
-    now,
-    now
-  );
+  db.transaction(() => {
+    const campaign = db.prepare("SELECT reward_json FROM update_gift_campaigns WHERE update_id=?").get(update.id);
+    if (gift) {
+      const rewardJson = JSON.stringify(canonicalGiftReward(gift.reward));
+      if (campaign?.reward_json && campaign.reward_json !== rewardJson) {
+        throw new Error("The update gift reward is already frozen with different amounts");
+      }
+      db.prepare(`
+        INSERT INTO update_gift_campaigns (update_id, reward_json, reward_frozen_at, created_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(update_id) DO UPDATE SET reward_json=excluded.reward_json, reward_frozen_at=excluded.reward_frozen_at
+        WHERE update_gift_campaigns.reward_json IS NULL
+      `).run(gift.update_id, rewardJson, now, now);
+    } else if (campaign?.reward_json) {
+      throw new Error("The update already has a frozen gift; restore its configuration before scheduling");
+    }
+    db.prepare(`
+      INSERT INTO scheduled_game_updates
+        (schedule_id, guild_id, update_id, scheduled_at, payload_json, rollout_summary, status, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+    `).run(
+      scheduleId,
+      guildId,
+      String(update.id),
+      dueAt,
+      JSON.stringify({ title: String(update.title), body: String(update.body), ...(gift ? { gift } : {}) }),
+      update.rollout_summary === true ? 1 : 0,
+      String(createdBy ?? ""),
+      now,
+      now
+    );
+  }).immediate();
   return { scheduleId, scheduledAt: dueAt };
 }
 
@@ -289,6 +334,7 @@ export function completeScheduledGameUpdateDelivery(db, {
       row.attempt_canary
     );
     if (result.changes !== 1) return false;
+    if (!canary) recordConfirmedGiftDelivery(db, { scheduleId, messageId, now });
     if (row.rollout_summary && !canary) {
       db.prepare(`
         INSERT INTO game_update_release_state (guild_id, first_update_sent_at, first_update_id)
@@ -300,12 +346,39 @@ export function completeScheduledGameUpdateDelivery(db, {
   })();
 }
 
+export function queueOneTimeSeasonRepost(db, { guildId, now = Date.now() } = {}) {
+  if (!db) throw new Error("Database is required");
+  return db.prepare(`
+    UPDATE game_update_season_state
+    SET status = 'pending', message_id = NULL, attempt_channel_id = NULL,
+      attempt_canary = NULL, restart_repost_done = 1, updated_at = ?
+    WHERE guild_id = ? AND last_season = ? AND last_event_id = ?
+      AND status = 'sent' AND restart_repost_done = 0
+  `).run(now, String(guildId ?? ""), ONE_TIME_SEASON_REPOST.season, ONE_TIME_SEASON_REPOST.eventId).changes === 1;
+}
+
 function getEventForServer(eventsContent, eventId) {
   const id = String(eventId ?? "");
   return (eventsContent?.events ?? []).find((entry) => entry?.event_id === id) ?? null;
 }
 
-async function ensureOfficialChannel(client, channelId, guildId) {
+function buildSeasonAnnouncementPayload(updateValue, settings) {
+  const update = { ...updateValue };
+  if (String(update.body ?? "").includes("{{events_role}}")) {
+    const roleMention = settings.canary ? "" : `<@&${settings.eventsRoleId}>`;
+    update.body = String(update.body).replaceAll("{{events_role}}", roleMention);
+  }
+  return buildGameUpdatePayload(update, {
+    allowedRoleIds: settings.canary ? [] : [settings.eventsRoleId],
+    announcementsRoleId: settings.canary ? null : settings.announcementsRoleId,
+    gameUpdatesRoleId: settings.canary ? null : settings.eventsRoleId,
+    bannerKey: "season",
+    includeTitle: false
+  });
+}
+
+async function ensureOfficialChannel(client, channelId, guildId, env = process.env) {
+  ensureClientToken(client, env);
   const channel = await client.channels.fetch(channelId);
   if (!channel || String(channel.guildId ?? "") !== guildId) {
     throw new Error("Configured announcement channel is not in the official guild");
@@ -400,7 +473,7 @@ async function postScheduledUpdates({ db, client, settings, env, logger, now }) 
   }
 }
 
-async function postPendingSeasonUpdate({ db, client, settings, env, logger, now }) {
+export async function postPendingSeasonUpdate({ db, client, settings, env, logger, now }) {
   if (!hasPublicRolloutUpdate(db, settings.guildId)) return;
   const row = db.prepare(`
     SELECT * FROM game_update_season_state
@@ -410,17 +483,7 @@ async function postPendingSeasonUpdate({ db, client, settings, env, logger, now 
   let payload;
   try {
     const update = JSON.parse(row.payload_json);
-    const allowedRoleIds = settings.canary ? [] : [settings.eventsRoleId];
-    if (String(update.body ?? "").includes("{{events_role}}")) {
-      const roleMention = settings.canary ? "" : `<@&${settings.eventsRoleId}>`;
-      update.body = String(update.body).replaceAll("{{events_role}}", roleMention);
-    }
-    payload = buildGameUpdatePayload(update, {
-      allowedRoleIds,
-      announcementsRoleId: settings.canary ? null : settings.announcementsRoleId,
-      gameUpdatesRoleId: settings.canary ? null : settings.eventsRoleId,
-      bannerKey: "season"
-    });
+    payload = buildSeasonAnnouncementPayload(update, settings);
   } catch (error) {
     db.prepare(`
       UPDATE game_update_season_state SET status = 'failed_invalid', updated_at = ?
@@ -436,9 +499,10 @@ async function postPendingSeasonUpdate({ db, client, settings, env, logger, now 
     return;
   }
   const claimed = db.prepare(`
-    UPDATE game_update_season_state SET status = 'sending', updated_at = ?
+    UPDATE game_update_season_state
+    SET status = 'sending', attempt_channel_id = ?, attempt_canary = ?, updated_at = ?
     WHERE guild_id = ? AND status = ?
-  `).run(now, settings.guildId, row.status);
+  `).run(String(settings.channelId), settings.canary ? 1 : 0, now, settings.guildId, row.status);
   if (claimed.changes !== 1) return;
   try {
     const messageId = await sendPayload(client, settings, payload, env);
@@ -462,11 +526,63 @@ async function postPendingSeasonUpdate({ db, client, settings, env, logger, now 
   }
 }
 
-function recordSeasonChange({ db, settings, eventsContent, settingsCatalog, now }) {
+export async function refreshOneTimeSeasonAnnouncement({
+  db,
+  client,
+  settings,
+  env,
+  logger,
+  eventsContent,
+  now = Date.now()
+}) {
+  const row = db.prepare(`
+    SELECT last_season, last_event_id, message_id, attempt_channel_id
+    FROM game_update_season_state
+    WHERE guild_id = ? AND last_season = ? AND last_event_id = ?
+      AND status = 'sent' AND restart_repost_done = 1 AND format_fix_done = 0
+      AND attempt_canary = 0
+  `).get(settings.guildId, ONE_TIME_SEASON_REPOST.season, ONE_TIME_SEASON_REPOST.eventId);
+  if (!row) return false;
+
+  try {
+    if (!DISCORD_SNOWFLAKE.test(String(row.message_id ?? ""))) {
+      throw new Error("Season update has no valid message ID to edit");
+    }
+    if (!DISCORD_SNOWFLAKE.test(String(row.attempt_channel_id ?? ""))) {
+      throw new Error("Season update has no valid channel ID to edit");
+    }
+    const event = getEventForServer(eventsContent, row.last_event_id);
+    if (!event) throw new Error(`Season update event is missing: ${row.last_event_id}`);
+    const update = buildSeasonUpdate({ season: row.last_season, event, now });
+    const payload = buildSeasonAnnouncementPayload(update, settings);
+    await rawChannelEditMessage(client, row.attempt_channel_id, row.message_id, payload, {
+      botToken: env.DISCORD_TOKEN || ""
+    });
+    const updated = db.prepare(`
+      UPDATE game_update_season_state SET
+        payload_json = ?, format_fix_done = 1, updated_at = ?
+      WHERE guild_id = ? AND status = 'sent' AND restart_repost_done = 1
+        AND format_fix_done = 0 AND message_id = ?
+    `).run(JSON.stringify(update), now, settings.guildId, row.message_id);
+    if (updated.changes === 1) logger.info("Updated the one-time Winter Market announcement formatting in place.");
+    return updated.changes === 1;
+  } catch (error) {
+    logger.error("One-time season announcement formatting update failed.", error);
+    emitTelemetry("hard_failure_scheduled_job", {
+      job: "game_updates",
+      stage: "season_format_fix",
+      errorCode: error?.code ?? null,
+      errorName: error?.name ?? null
+    });
+    return false;
+  }
+}
+
+export function recordSeasonChange({ db, settings, eventsContent, settingsCatalog, now }) {
   const server = getServer(db, settings.guildId);
   if (!server) return;
   const settingsMap = buildSettingsMap(settingsCatalog, server.settings);
-  const season = String(server.season || computeActiveSeason(settingsMap));
+  const season = computeActiveSeason(settingsMap, now);
   const state = db.prepare(
     "SELECT last_season, last_event_id FROM game_update_season_state WHERE guild_id = ?"
   ).get(settings.guildId);
@@ -488,17 +604,17 @@ function recordSeasonChange({ db, settings, eventsContent, settingsCatalog, now 
     `).run(settings.guildId, season, eventId, now);
     return;
   }
-  if (state.last_season === season && state.last_event_id === eventId) return;
+  if (state.last_season === season) return;
   const update = buildSeasonUpdate({ season, event, now });
   db.prepare(`
     UPDATE game_update_season_state SET
       last_season = ?, last_event_id = ?, payload_json = ?, status = 'pending',
-      message_id = NULL, updated_at = ?
+      message_id = NULL, attempt_channel_id = NULL, attempt_canary = NULL, updated_at = ?
     WHERE guild_id = ?
   `).run(season, eventId, JSON.stringify(update), now, settings.guildId);
 }
 
-export function startGameUpdateScheduler({ client, env = process.env, logger = console } = {}) {
+export function startGameUpdateScheduler({ client, env = process.env, logger = console, db: dbOverride = null } = {}) {
   if (scheduler) return scheduler;
   if (!client) throw new Error("startGameUpdateScheduler requires a Discord client");
   const settings = resolveGameUpdateSettings(env);
@@ -507,7 +623,7 @@ export function startGameUpdateScheduler({ client, env = process.env, logger = c
     logger.warn("Game-update scheduler is not tracking season changes (official guild ID is not configured).");
     return null;
   }
-  const db = openDb();
+  const db = dbOverride ?? openDb();
   if (!db) {
     logger.error("Game updates are enabled but the database is unavailable.");
     return null;
@@ -529,9 +645,26 @@ export function startGameUpdateScheduler({ client, env = process.env, logger = c
       markStaleScheduledDeliveriesUnknown(db, now);
       recordSeasonChange({ db, settings: runSettings, eventsContent, settingsCatalog, now });
       if (settings.ok) {
-        await ensureOfficialChannel(client, settings.channelId, settings.guildId);
+        await ensureOfficialChannel(client, settings.channelId, settings.guildId, env);
+        if (reason === "startup" && !settings.canary && queueOneTimeSeasonRepost(db, {
+          guildId: settings.guildId,
+          now
+        })) {
+          logger.info("Queued the one-time Winter Market season repost.");
+        }
         await postScheduledUpdates({ db, client, settings, env, logger, now });
         await postPendingSeasonUpdate({ db, client, settings, env, logger, now });
+        if (reason === "startup" && !settings.canary) {
+          await refreshOneTimeSeasonAnnouncement({
+            db,
+            client,
+            settings,
+            env,
+            logger,
+            eventsContent,
+            now
+          });
+        }
       }
       return true;
     } catch (error) {

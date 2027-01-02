@@ -6,10 +6,39 @@ import path from "node:path";
 import {
   buildSpecializationListV2Message,
   buildProfileEditV2Message,
+  buildProfileCardComponents,
   buildProfileHomeV2Message,
   buildSpecializationConfirmV2Message,
   buildSpecializationUpdatedV2Message
 } from "../src/ui/profileFlowV2.js";
+import { loadNewsContent } from "../src/content/index.js";
+import { hasUnreadNewsUpdate, markNewsAsSeen } from "../src/util/news.js";
+
+// Keep the test off the on-disk game database.
+process.env.NOODLE_SKIP_DB = "1";
+
+const { noodleMainMenuRowNoProfile } = await import("../src/commands/noodle.js");
+const { statsViewButtons } = await import("../src/commands/noodleSocial.js");
+
+test("News buttons highlight the hotfix until it is read", () => {
+  const news = loadNewsContent();
+  const player = { notifications: { news_last_seen_version: "0.6.0" } };
+  const findButton = (rows) => rows.flatMap((row) => row.components ?? [])
+    .find((button) => String(button.custom_id ?? button.data?.custom_id ?? "").includes(":nav:news:"));
+  const styles = () => {
+    const unread = hasUnreadNewsUpdate(player, news);
+    const v2 = buildProfileHomeV2Message({ userId: "123", viewingSelf: true, newsAvailable: unread });
+    const v2Rows = (v2.components?.[0]?.components ?? []).filter((row) => row.type === 1);
+    return [
+      findButton(v2Rows)?.style,
+      findButton([noodleMainMenuRowNoProfile("123", { newsAvailable: unread }).toJSON()])?.style,
+      findButton(statsViewButtons("123", { newsAvailable: unread }).map((row) => row.toJSON()))?.style
+    ];
+  };
+  assert.deepEqual(styles(), [3, 3, 3]);
+  markNewsAsSeen(player, news);
+  assert.deepEqual(styles(), [2, 2, 2]);
+});
 
 test("Profile flow V2: button emojis are normalized to emoji objects", () => {
   const payload = buildProfileHomeV2Message({
@@ -19,11 +48,10 @@ test("Profile flow V2: button emojis are normalized to emoji objects", () => {
       orders: "<:orders:147000000000000000>",
       cart: "🛒"
     },
-    embed: {
+    card: buildProfileCardComponents({
       title: "Profile",
-      description: "desc",
-      fields: []
-    }
+      description: "desc"
+    })
   });
 
   const container = payload.components?.[0]?.components ?? [];
@@ -121,20 +149,15 @@ test("Profile flow V2: runtime specialization routes use the restored V2 builder
   assert.match(noodleSource, /return commitState\(buildSpecializationUpdatedV2Message\(/);
 });
 
-test("Profile flow V2: stat extraction handles custom-emoji field prefixes", () => {
+test("Profile flow V2: the stat grid shows the given values", () => {
   const payload = buildProfileHomeV2Message({
     userId: "123",
     viewingSelf: false,
-    embed: {
+    card: buildProfileCardComponents({
       title: "Noodle Story",
       description: "desc",
-      fields: [
-        { name: "<:serve:147111111111111111> Bowls Served", value: "12503" },
-        { name: "<:level:147222222222222222> Level", value: "151" },
-        { name: "<:rep:147333333333333333> REP", value: "91630" },
-        { name: "<:coins:147444444444444444> Coins", value: "343897c" }
-      ]
-    }
+      stats: { bowlsServed: "12503", level: "151", rep: "91630", coins: "343897c" }
+    })
   });
 
   const container = payload.components?.[0]?.components ?? [];

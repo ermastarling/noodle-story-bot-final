@@ -1,15 +1,37 @@
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert";
-import {
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// Run against a temporary copy so the test never touches the local game database.
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "noodle-staff-"));
+let db;
+after(() => {
+  db?.close();
+  fs.rmSync(fixture, { recursive: true, force: true });
+});
+fs.cpSync(path.join(root, "src"), path.join(fixture, "src"), { recursive: true });
+fs.cpSync(path.join(root, "content"), path.join(fixture, "content"), { recursive: true });
+fs.copyFileSync(path.join(root, "package.json"), path.join(fixture, "package.json"));
+fs.symlinkSync(path.join(root, "node_modules"), path.join(fixture, "node_modules"), "dir");
+const load = (relativePath) => import(pathToFileURL(path.join(fixture, relativePath)).href);
+
+const { openDb } = await load("src/db/index.js");
+const {
   levelUpStaff,
   getMaxStaffCapacity,
   calculateStaffEffects,
   getStaffLevels,
   calculateStaffCost,
   getStaffUnlockStatus
-} from "../src/game/staff.js";
-import { loadStaffContent } from "../src/content/index.js";
-import { noodleStaffHandler } from "../src/commands/noodleStaff.js";
+} = await load("src/game/staff.js");
+const { loadStaffContent } = await load("src/content/index.js");
+const { noodleStaffHandler } = await load("src/commands/noodleStaff.js");
+
+db = openDb();
 
 const staffContent = loadStaffContent();
 
@@ -122,7 +144,7 @@ test("Staff: Forager remains upgradeable before garden but seed effect is locked
   assert.ok(postGarden.forage_seed_chance > 0);
 });
 
-test("Staff: Forage Manager remains upgradeable before garden but harvest cooldown effect is locked", () => {
+test("Staff: Forage Manager keeps its shared cooldown benefit after garden unlock", () => {
   const player = makeTestPlayer();
   player.shop_level = 10;
   player.coins = 999999;
@@ -140,7 +162,8 @@ test("Staff: Forage Manager remains upgradeable before garden but harvest cooldo
 
   player.shop_level = 25;
   const postGarden = calculateStaffEffects(player, staffContent);
-  assert.ok(postGarden.harvest_cooldown_reduction > 0);
+  assert.equal(postGarden.cooldown_reduction, preGarden.cooldown_reduction);
+  assert.equal(postGarden.harvest_cooldown_reduction, 0);
 });
 
 test("Staff: levelUpStaff fails at max level", () => {
@@ -341,4 +364,79 @@ test("Staff command wrapper: acknowledged V2 payload falls back to editReply whe
   assert.strictEqual(patchCalls, 1);
   assert.strictEqual(editReplyCalls, 1);
   assert.strictEqual(result?.mode, "editReplyFallback");
+});
+
+test("Cook bonuses: each staff and upgrade effect applies independently of the others", async () => {
+  const { calculateCombinedEffects } = await load("src/game/upgrades.js");
+  const { loadUpgradesContent } = await load("src/content/index.js");
+  const upgradesContent = loadUpgradesContent();
+  const combine = (player) => calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects);
+  const base = () => ({ ...makeTestPlayer(), shop_level: 1 });
+  const cookKeys = ["ingredient_save_chance", "double_craft_chance", "prep_batch_bonus", "rare_epic_fail_reduction", "rare_epic_fail_rescue_chance", "rare_epic_quality_bonus", "order_quality_bonus"];
+
+  const cases = [
+    { name: "sous_chef", apply: (p) => { p.staff_levels.sous_chef = 3; }, expected: { ingredient_save_chance: 0.03 } },
+    { name: "master_chef", apply: (p) => { p.staff_levels.master_chef = 2; }, expected: { double_craft_chance: 0.1125 } },
+    { name: "sommelier", apply: (p) => { p.staff_levels.sommelier = 2; }, expected: { rare_epic_fail_reduction: 0.00625, rare_epic_fail_rescue_chance: 0.0625, rare_epic_quality_bonus: 0.0625 } },
+    { name: "u_prep", apply: (p) => { p.upgrades.u_prep = 4; }, expected: { prep_batch_bonus: 1 } },
+    { name: "u_stoves", apply: (p) => { p.upgrades.u_stoves = 2; }, expected: { ingredient_save_chance: 0.01 } }
+  ];
+
+  for (const testCase of cases) {
+    const player = base();
+    testCase.apply(player);
+    const effects = combine(player);
+    for (const key of cookKeys) {
+      assert.ok(Math.abs((effects[key] ?? 0) - (testCase.expected[key] ?? 0)) < 1e-9,
+        `${testCase.name} alone should give ${key}=${testCase.expected[key] ?? 0}, got ${effects[key]}`);
+    }
+  }
+
+  const all = base();
+  for (const testCase of cases) testCase.apply(all);
+  const combined = combine(all);
+  assert.ok(Math.abs(combined.ingredient_save_chance - 0.04) < 1e-9, "save chance from staff and upgrade stacks additively");
+  assert.ok(Math.abs(combined.double_craft_chance - 0.1125) < 1e-9);
+  assert.equal(combined.prep_batch_bonus, 1);
+});
+
+test("Cook bonuses: every staff member and upgrade contributes only its own effects, and any pair sums exactly", async () => {
+  const { calculateCombinedEffects } = await load("src/game/upgrades.js");
+  const { loadUpgradesContent } = await load("src/content/index.js");
+  const upgradesContent = loadUpgradesContent();
+  const combine = (player) => calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects);
+  const fresh = () => ({ ...makeTestPlayer(), shop_level: 99, upgrades: {}, staff_levels: {} });
+  const sources = [
+    ...Object.entries(staffContent.staff_members).map(([id, def]) => ({
+      id, effects: def.effects_per_level ?? {}, apply: (p, lvl) => { p.staff_levels[id] = lvl; }
+    })),
+    ...Object.entries(upgradesContent.upgrades)
+      .filter(([, def]) => !("staff_effect_multiplier" in (def.effects_per_level ?? {})))
+      .map(([id, def]) => ({ id, effects: def.effects_per_level ?? {}, apply: (p, lvl) => { p.upgrades[id] = lvl; } }))
+  ];
+  const level = 2;
+  const solo = new Map();
+  for (const source of sources) {
+    const player = fresh();
+    source.apply(player, level);
+    const effects = combine(player);
+    solo.set(source.id, effects);
+    for (const [key, value] of Object.entries(effects)) {
+      const expected = (source.effects[key] ?? 0) * level;
+      assert.ok(Math.abs(value - expected) < 1e-9, `${source.id} alone: ${key} expected ${expected}, got ${value}`);
+    }
+  }
+  for (let i = 0; i < sources.length; i += 1) {
+    for (let j = i + 1; j < sources.length; j += 1) {
+      const player = fresh();
+      sources[i].apply(player, level);
+      sources[j].apply(player, level);
+      const effects = combine(player);
+      for (const key of Object.keys(effects)) {
+        const expected = (solo.get(sources[i].id)[key] ?? 0) + (solo.get(sources[j].id)[key] ?? 0);
+        assert.ok(Math.abs(effects[key] - expected) < 1e-9,
+          `${sources[i].id} + ${sources[j].id}: ${key} expected ${expected}, got ${effects[key]}`);
+      }
+    }
+  }
 });

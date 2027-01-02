@@ -4,7 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
-import { upsertPlayer, getPlayer } from "../src/db/index.js";
+import { upsertPlayer, getPlayer, withPlayerCache } from "../src/db/index.js";
+import { withLock } from "../src/infra/locks.js";
 import { newPlayerProfile } from "../src/game/player.js";
 import { applyCountingSubmission } from "../src/game/counting.js";
 import {
@@ -55,7 +56,7 @@ test("Counting milestone reward grants once and keeps a durable notice until sen
     assert.equal(getPlayer(db, "guild", userId).coins, startingCoins + 250);
 
     const [notice] = getPendingCountingMilestoneNotices(db);
-    assert.equal(buildCountingRewardNotice(notice), `<@${userId}> reached the 10 counting milestone and earned **250 coins** for their Noodle Shop!`);
+    assert.equal(buildCountingRewardNotice(notice), `<@${userId}> reached the 10 noodle count milestone and earned **250 coins** for their Noodle Shop! Keep counting!`);
     assert.equal(markCountingMilestoneNoticeSent(db, notice), true);
     assert.equal(getPendingCountingMilestoneNotices(db).length, 0);
   } finally {
@@ -78,6 +79,41 @@ test("Counting milestone grants recover pending rewards after restart", () => {
     }]);
     assert.equal(getPlayer(db, "guild", userId).rep, 10);
     assert.equal(grantPendingCountingMilestoneRewards(db, { recipes: {} }).length, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("Counting grants use fresh profiles and roll back if reward recording fails", async () => {
+  const db = setupDb();
+  const userId = "counting-coordination-user";
+  const request = { guildId: "guild", channelId: "counting", userId, milestone: 10, content: { recipes: {} } };
+  try {
+    upsertPlayer(db, "guild", userId, newPlayerProfile(userId), null, 1);
+    queueReward(db, { userId, milestone: 10, reward: { type: "coins", amount: 250 } });
+    await withPlayerCache(async () => {
+      const stale = getPlayer(db, "guild", userId);
+      const newer = getPlayer(db, "guild", userId, { fresh: true });
+      newer.coins += 987;
+      upsertPlayer(db, "guild", userId, newer, null, newer.schema_version);
+      assert.throws(() => grantCountingMilestoneReward(db, { ...request, lockOwner: "lost" }), /lock expired/);
+      db.exec(`CREATE TRIGGER fail_counting_grant BEFORE UPDATE OF status ON counting_milestone_rewards
+        BEGIN SELECT RAISE(ABORT, 'injected counting failure'); END`);
+      try {
+        assert.throws(() => grantCountingMilestoneReward(db, request), /injected counting failure/);
+        assert.equal(getPlayer(db, "guild", userId, { fresh: true }).coins, newer.coins);
+        assert.notEqual(stale.coins, newer.coins);
+        assert.equal(db.prepare("SELECT status FROM counting_milestone_rewards").get().status, "pending");
+      } finally {
+        db.exec("DROP TRIGGER fail_counting_grant");
+      }
+      await withLock(db, `lock:user:${userId}`, "counting-test", 8000, () => {
+        assert.equal(grantCountingMilestoneReward(db, { ...request, lockOwner: "counting-test" }).status, "granted");
+      });
+      assert.equal(getPlayer(db, "guild", userId).coins, newer.coins + 250);
+      assert.equal(grantCountingMilestoneReward(db, request).status, "already_granted");
+      assert.equal(getPlayer(db, "guild", userId, { fresh: true }).coins, newer.coins + 250);
+    });
   } finally {
     db.close();
   }
@@ -171,6 +207,36 @@ test("Counting milestone configuration is recorded atomically with valid count",
 
     assert.equal(result.milestone, 1);
     assert.equal(db.prepare("SELECT status FROM counting_milestone_rewards").get().status, "pending");
+  } finally {
+    db.close();
+  }
+});
+
+test("a restarted count rewards its milestones again, and a repeated message does not", async () => {
+  const db = setupDb();
+  const milestoneRewards = [{ count: 2, reward: { type: "coins", amount: 100 } }];
+  const users = ["count-user-a", "count-user-b"];
+  let nextMessage = 1000;
+  const submit = (userId, number, messageId = String(nextMessage += 1)) => {
+    const input = { guildId: "guild", channelId: "counting", userId, messageId, number, milestoneRewards };
+    const result = applyCountingSubmission(db, input);
+    if (result.milestone == null) return result.kind;
+    return grantCountingMilestoneReward(db, { ...input, milestone: result.milestone, content: { recipes: {} } }).status;
+  };
+  try {
+    for (const userId of users) upsertPlayer(db, "guild", userId, newPlayerProfile(userId), null, 1);
+    const coins = (userId) => getPlayer(db, "guild", userId, { fresh: true }).coins - newPlayerProfile(userId).coins;
+    assert.deepEqual([submit(users[0], 1), submit(users[1], 2, "5000")], ["valid", "granted"]);
+    nextMessage = 5000;
+    assert.equal(submit(users[1], 2, "5000"), "duplicate");
+    assert.equal(submit(users[0], 9), "broken");
+    assert.deepEqual([submit(users[1], 1), submit(users[0], 2)], ["valid", "granted"]);
+    assert.deepEqual(users.map(coins), [100, 100]);
+
+    const notices = getPendingCountingMilestoneNotices(db);
+    assert.deepEqual(notices.map((notice) => notice.userId).sort(), users);
+    assert.equal(markCountingMilestoneNoticeSent(db, notices[0]), true);
+    assert.deepEqual(getPendingCountingMilestoneNotices(db).map((notice) => notice.userId), [notices[1].userId]);
   } finally {
     db.close();
   }

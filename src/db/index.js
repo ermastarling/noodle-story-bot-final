@@ -6,6 +6,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { nowTs } from "../util/time.js";
 import { ORDER_ACCEPT_CAP_HOUSE_247 } from "../game/subscriptions.js";
+import { capSpecialStock } from "../game/specials.js";
 import { recordDbRead, recordDbWrite } from "../infra/perfMetrics.js";
 import { ensureRuntimeSchemaColumns } from "./migrations.js";
 
@@ -124,6 +125,12 @@ function invalidateSharedPlayer(serverId, userId) {
   sharedProjectionCache.delete(makePlayerCacheKey(serverId, userId));
 }
 
+export function invalidatePlayerCache(serverId, userId) {
+  const storageServerId = getPlayerStorageServerId(serverId);
+  invalidateSharedPlayer(storageServerId, userId);
+  getPlayerCache()?.delete(makePlayerCacheKey(storageServerId, userId));
+}
+
 function invalidateSharedPlayerByUser(userId) {
   const suffix = `:${String(userId ?? "").trim()}`;
   if (!suffix || suffix === ":") return;
@@ -235,7 +242,7 @@ function mergeRepairCandidate({ legacyPlayer, globalPlayer }) {
   return merged;
 }
 
-export function repairGlobalPlayerProfileFromLegacy(db, userId, { force = false } = {}) {
+export function repairGlobalPlayerProfileFromLegacy(db, userId, { force = false, lockOwner = null } = {}) {
   if (!db) {
     return { ok: false, repaired: false, reason: "db_unavailable" };
   }
@@ -246,62 +253,72 @@ export function repairGlobalPlayerProfileFromLegacy(db, userId, { force = false 
     return { ok: false, repaired: false, reason: "global_mode_disabled" };
   }
 
-  const globalRow = prepareCached(
-    db,
-    "SELECT data_json, state_rev, schema_version, last_active_at FROM players WHERE server_id=? AND user_id=?"
-  );
-  const globalRowData = measureDbRead(() => globalRow.get(GLOBAL_PLAYER_SERVER_ID, userId));
-  const globalPlayer = parsePlayerRow(globalRowData, userId, { strict: true });
-  const globalScore = globalPlayer ? getPlayerProgressScore(globalPlayer, globalRowData?.last_active_at) : -1;
+  const repair = db.transaction(() => {
+    if (lockOwner !== null) {
+      const held = prepareCached(db, "SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+        .get(`lock:user:${userId}`, lockOwner, nowTs());
+      if (!held) throw new Error("Profile repair lock expired before persistence.");
+    }
+    const globalRow = prepareCached(
+      db,
+      "SELECT data_json, state_rev, schema_version, last_active_at FROM players WHERE server_id=? AND user_id=?"
+    );
+    const globalRowData = measureDbRead(() => globalRow.get(GLOBAL_PLAYER_SERVER_ID, userId));
+    const globalPlayer = parsePlayerRow(globalRowData, userId, { strict: true });
+    const globalScore = globalPlayer ? getPlayerProgressScore(globalPlayer, globalRowData?.last_active_at) : -1;
 
-  const bestLegacy = loadBestLegacyPlayerRow(db, userId);
-  if (!bestLegacy?.player) {
+    const bestLegacy = loadBestLegacyPlayerRow(db, userId);
+    if (!bestLegacy?.player) {
+      return {
+        ok: true,
+        repaired: false,
+        reason: "no_legacy_profile",
+        userId,
+        globalScore,
+        legacyScore: -1
+      };
+    }
+
+    const shouldRepair = force || !globalPlayer || bestLegacy.score > globalScore;
+    if (!shouldRepair) {
+      return {
+        ok: true,
+        repaired: false,
+        reason: "global_profile_already_best",
+        userId,
+        globalScore,
+        legacyScore: bestLegacy.score,
+        sourceServerId: bestLegacy.row.server_id
+      };
+    }
+
+    const repairedPlayer = mergeRepairCandidate({
+      legacyPlayer: bestLegacy.player,
+      globalPlayer
+    });
+
+    upsertPlayer(
+      db,
+      GLOBAL_PLAYER_SERVER_ID,
+      userId,
+      repairedPlayer,
+      null,
+      repairedPlayer.schema_version ?? bestLegacy.row.schema_version ?? 1
+    );
+
     return {
       ok: true,
-      repaired: false,
-      reason: "no_legacy_profile",
+      repaired: true,
+      reason: force ? "forced_repair" : "legacy_profile_stronger",
       userId,
+      sourceServerId: bestLegacy.row.server_id,
       globalScore,
-      legacyScore: -1
+      legacyScore: bestLegacy.score
     };
-  }
-
-  const shouldRepair = force || !globalPlayer || bestLegacy.score > globalScore;
-  if (!shouldRepair) {
-    return {
-      ok: true,
-      repaired: false,
-      reason: "global_profile_already_best",
-      userId,
-      globalScore,
-      legacyScore: bestLegacy.score,
-      sourceServerId: bestLegacy.row.server_id
-    };
-  }
-
-  const repairedPlayer = mergeRepairCandidate({
-    legacyPlayer: bestLegacy.player,
-    globalPlayer
   });
-
-  upsertPlayer(
-    db,
-    GLOBAL_PLAYER_SERVER_ID,
-    userId,
-    repairedPlayer,
-    null,
-    repairedPlayer.schema_version ?? bestLegacy.row.schema_version ?? 1
-  );
-
-  return {
-    ok: true,
-    repaired: true,
-    reason: force ? "forced_repair" : "legacy_profile_stronger",
-    userId,
-    sourceServerId: bestLegacy.row.server_id,
-    globalScore,
-    legacyScore: bestLegacy.score
-  };
+  const result = repair.immediate();
+  invalidatePlayerCache(GLOBAL_PLAYER_SERVER_ID, userId);
+  return result;
 }
 
 export function openDb() {
@@ -324,8 +341,8 @@ export function openDb() {
   return db;
 }
 
-export function getServer(db, serverId) {
-  const cached = sharedServerCache.get(serverId);
+export function getServer(db, serverId, { fresh = false } = {}) {
+  const cached = fresh ? null : sharedServerCache.get(serverId);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.server;
   }
@@ -333,8 +350,10 @@ export function getServer(db, serverId) {
   const row = measureDbRead(() => prepareCached(db, "SELECT data_json, state_rev FROM servers WHERE server_id=?").get(serverId));
   if (!row) return null;
   const server = { ...JSON.parse(row.data_json), state_rev: row.state_rev };
-  sharedServerCache.set(serverId, { server, expiresAt: Date.now() + SHARED_SERVER_TTL_MS });
-  evictServerCacheIfNeeded();
+  if (!fresh) {
+    sharedServerCache.set(serverId, { server, expiresAt: Date.now() + SHARED_SERVER_TTL_MS });
+    evictServerCacheIfNeeded();
+  }
   return server;
 }
 
@@ -361,53 +380,56 @@ export function upsertServer(db, serverId, serverData, expectedRev=null) {
   return rev;
 }
 
-export function getPlayer(db, serverId, userId) {
+export function getPlayer(db, serverId, userId, { fresh = false } = {}) {
   const storageServerId = getPlayerStorageServerId(serverId);
-  const cache = getPlayerCache();
+  const cache = fresh ? null : getPlayerCache();
   const cacheKey = cache ? makePlayerCacheKey(storageServerId, userId) : null;
   if (cache && cache.has(cacheKey)) {
     return cache.get(cacheKey);
   }
 
-  const shared = getSharedPlayer(storageServerId, userId);
+  const shared = fresh ? null : getSharedPlayer(storageServerId, userId);
   if (shared) {
     if (cache && cacheKey) cache.set(cacheKey, shared);
     return shared;
   }
-  const row = measureDbRead(() => prepareCached(db, "SELECT data_json, state_rev, schema_version FROM players WHERE server_id=? AND user_id=?")
-    .get(storageServerId, userId));
+  const resolved = getPlayerWithSource(db, serverId, userId);
+  if (!resolved) return null;
+  const player = resolved.player;
 
+  if (cache && cacheKey) {
+    cache.set(cacheKey, player);
+  }
+  if (!fresh) setSharedPlayer(storageServerId, userId, player);
+  return player;
+}
+
+export function getPlayerWithSource(db, serverId, userId) {
+  const storageServerId = getPlayerStorageServerId(serverId);
+  const row = measureDbRead(() => prepareCached(db, "SELECT server_id, data_json, state_rev, schema_version, last_active_at FROM players WHERE server_id=? AND user_id=?")
+    .get(storageServerId, userId));
   if (!row && USE_GLOBAL_PLAYER_DATA && storageServerId === GLOBAL_PLAYER_SERVER_ID) {
     const bestLegacy = loadBestLegacyPlayerRow(db, userId);
     if (!bestLegacy?.player) return null;
-    const legacyPlayer = bestLegacy.player;
-    if (cache && cacheKey) {
-      cache.set(cacheKey, legacyPlayer);
-    }
-    setSharedPlayer(storageServerId, userId, legacyPlayer);
-    return legacyPlayer;
+    return { player: bestLegacy.player, row: bestLegacy.row };
   }
 
   if (!row) return null;
 
-  let player = parsePlayerRow(row, userId, { strict: true });
+  const player = parsePlayerRow(row, userId, { strict: true });
   if (!player) return null;
 
   if (USE_GLOBAL_PLAYER_DATA && storageServerId === GLOBAL_PLAYER_SERVER_ID && isWeakGlobalPlayer(player)) {
     const bestLegacy = loadBestLegacyPlayerRow(db, userId);
     if (bestLegacy?.player) {
-      const globalScore = getPlayerProgressScore(player);
+      const globalScore = getPlayerProgressScore(player, row.last_active_at);
       if (bestLegacy.score > globalScore) {
-        player = bestLegacy.player;
+        return { player: bestLegacy.player, row: bestLegacy.row };
       }
     }
   }
 
-  if (cache && cacheKey) {
-    cache.set(cacheKey, player);
-  }
-  setSharedPlayer(storageServerId, userId, player);
-  return player;
+  return { player, row };
 }
 
 function buildPlayerLite(fullPlayer) {
@@ -415,10 +437,12 @@ function buildPlayerLite(fullPlayer) {
     user_id: fullPlayer?.user_id,
     state_rev: fullPlayer?.state_rev,
     schema_version: fullPlayer?.schema_version,
+    coins: fullPlayer?.coins,
     known_recipes: Array.isArray(fullPlayer?.known_recipes) ? fullPlayer.known_recipes : [],
     resilience: fullPlayer?.resilience?.temp_recipes ? { temp_recipes: fullPlayer.resilience.temp_recipes } : {},
     profile: fullPlayer?.profile?.badges ? { badges: fullPlayer.profile.badges } : {},
     shop_level: fullPlayer?.shop_level,
+    tutorial: { active: fullPlayer?.tutorial?.active === true },
     kitchen: fullPlayer?.kitchen
   };
 }
@@ -544,6 +568,8 @@ function prunePlayerBeforePersist(player) {
     }
   }
 
+  capSpecialStock(player);
+
   // Drop undefined fields to shrink JSON; keeps nulls intact for semantics.
   const stripUndefined = (obj) => {
     if (!obj || typeof obj !== "object") return;
@@ -596,22 +622,33 @@ export function upsertPlayer(db, serverId, userId, playerData, expectedRev=null,
   return rev;
 }
 
-export function deletePlayerProfiles(db, userId, { serverId = null, allServers = false } = {}) {
+export function deletePlayerProfiles(db, userId, { serverId = null, allServers = false, lockOwner = null } = {}) {
   const safeUserId = String(userId ?? "").trim();
   if (!safeUserId) return 0;
 
-  if (allServers) {
-    const tx = db.transaction(() => prepareCached(db, "DELETE FROM players WHERE user_id=?").run(safeUserId));
-    const result = measureDbWrite(() => tx());
-    invalidateSharedPlayerByUser(safeUserId);
-    return Number(result?.changes ?? 0);
-  }
-
   const storageServerId = getPlayerStorageServerId(serverId ?? "");
-  const tx = db.transaction(() => prepareCached(db, "DELETE FROM players WHERE server_id=? AND user_id=?")
-    .run(storageServerId, safeUserId));
-  const result = measureDbWrite(() => tx());
-  invalidateSharedPlayer(storageServerId, safeUserId);
+  const tx = db.transaction(() => {
+    if (lockOwner !== null) {
+      const held = prepareCached(db, "SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+        .get(`lock:user:${safeUserId}`, lockOwner, nowTs());
+      if (!held) throw new Error("Profile deletion lock expired before persistence.");
+    }
+    return allServers
+      ? prepareCached(db, "DELETE FROM players WHERE user_id=?").run(safeUserId)
+      : prepareCached(db, "DELETE FROM players WHERE server_id=? AND user_id=?").run(storageServerId, safeUserId);
+  });
+  const result = measureDbWrite(() => tx.immediate());
+  if (allServers) {
+    invalidateSharedPlayerByUser(safeUserId);
+    const cache = getPlayerCache();
+    if (cache) {
+      for (const key of cache.keys()) {
+        if (key.endsWith(`:${safeUserId}`)) cache.delete(key);
+      }
+    }
+  } else {
+    invalidatePlayerCache(storageServerId, safeUserId);
+  }
   return Number(result?.changes ?? 0);
 }
 
@@ -674,6 +711,13 @@ export function recordStorePurchaseEvent(
     Number.isFinite(Number(purchasedAt)) ? Number(purchasedAt) : nowTs()
   ));
   return Number(res?.changes ?? 0) > 0;
+}
+
+export function hasStorePurchaseEvent(db, { source, externalEventId }) {
+  return Boolean(measureDbRead(() => prepareCached(
+    db,
+    "SELECT 1 FROM store_purchase_events WHERE source=? AND external_event_id=?"
+  ).get(String(source), String(externalEventId))));
 }
 
 export function getAllTimeStorePurchaseCount(db, purchaseId) {

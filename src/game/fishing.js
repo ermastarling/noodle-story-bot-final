@@ -1,6 +1,7 @@
 import { makeStreamRng } from "../util/rng.js";
 import { dayKeyUTC } from "../util/time.js";
 import { addIngredientsToInventory } from "./inventory.js";
+import { applyCooldownReduction } from "./upgrades.js";
 
 export const FISHING_UNLOCK_LEVEL = 65;
 export const FISHING_BASE_COOLDOWN_MS = 4 * 60 * 1000;
@@ -148,6 +149,11 @@ export function canFish(player, nowMs, cooldownMs = FISHING_BASE_COOLDOWN_MS) {
   const last = player.cooldowns?.fishing_last_ms ?? 0;
   const nextAt = last + cooldownMs;
   return { ok: nowMs >= nextAt, nextAt };
+}
+
+export function getFishingCooldownMs(effects = {}) {
+  const base = applyCooldownReduction(FISHING_BASE_COOLDOWN_MS, effects);
+  return Math.floor(base * (1 - Math.min(0.8, Math.max(0, effects.fishing_cooldown_reduction || 0))));
 }
 
 export function setFishingCooldown(player, nowMs) {

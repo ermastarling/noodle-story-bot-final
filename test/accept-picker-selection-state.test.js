@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { normalizeAcceptPickerSelectedShortIds } from "../src/commands/noodle.js";
+// Keep the test off the on-disk game database.
+process.env.NOODLE_SKIP_DB = "1";
+
+const { normalizeAcceptPickerSelectedShortIds } = await import("../src/commands/noodle.js");
 
 test("Accept picker selection state: retains valid cross-page selections and drops stale ids", () => {
   const normalized = normalizeAcceptPickerSelectedShortIds({

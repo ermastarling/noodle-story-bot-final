@@ -73,9 +73,9 @@ export function applyCountingSubmission(db, { guildId, channelId, userId, messag
     const milestoneReward = milestoneRewards.find((entry) => entry?.count === number);
     if (milestoneReward) {
       db.prepare(`
-        INSERT OR IGNORE INTO counting_milestone_rewards(guild_id, channel_id, milestone, user_id, reward_json, status, created_at)
-        VALUES (?, ?, ?, ?, ?, 'pending', ?)
-      `).run(guildId, channelId, number, userId, JSON.stringify(milestoneReward.reward), nowTs());
+        INSERT OR IGNORE INTO counting_milestone_rewards(guild_id, channel_id, milestone, message_id, user_id, reward_json, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+      `).run(guildId, channelId, number, messageId, userId, JSON.stringify(milestoneReward.reward), nowTs());
     }
     const result = { kind: "valid", countedNumber: number, nextNumber: number + 1 };
     if (milestoneReward) result.milestone = number;
@@ -131,6 +131,7 @@ export async function handleCountingMessage(
         channelId: message.channelId,
         userId: message.author.id,
         milestone: result.milestone,
+        messageId: message.id,
         channel: message.channel
       });
       result.milestoneReward = reward;

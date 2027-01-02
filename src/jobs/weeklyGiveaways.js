@@ -1,8 +1,9 @@
 import cron from "node-cron";
 import { emitTelemetry, runWithTelemetry } from "../infra/telemetry.js";
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import {
   getPlayer,
+  invalidatePlayerCache,
   openDb,
   upsertPlayer
 } from "../db/index.js";
@@ -18,8 +19,10 @@ import { chooseWeeklyContestCount, chooseWeeklyPrizes, getGiveawayWeekStart, val
 import { withLock } from "../infra/locks.js";
 import { loadGiveawaysContent } from "../content/index.js";
 import { buildComponentsV2PayloadWithNoticeCards, rawChannelSendMessage } from "../ui/componentsV2.js";
+import { ensureClientToken } from "../util/clientToken.js";
 import { getButtonEmoji, getIcon } from "../ui/icons.js";
 import {
+  claimOneTimeMessageDelivery,
   claimScheduledMessageDelivery,
   completeScheduledMessageDelivery,
   markScheduledMessageDeliveryUnknown,
@@ -27,6 +30,14 @@ import {
 } from "./scheduledDelivery.js";
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+// Sunday 18:00 UTC, counted from the Wednesday 21:00 UTC start. A late reminder may still go out on Sunday.
+const REMINDER_OFFSET_MS = (3 * 24 + 21) * 60 * 60 * 1000;
+const REMINDER_WINDOW_MS = 6 * 60 * 60 * 1000;
+const THREAD_ARCHIVE_MINUTES = 4320;
+const THREAD_ALREADY_EXISTS = 160004;
+const UNKNOWN_MESSAGE = 10008;
+const UNKNOWN_CHANNEL = 10003;
+const ACCESS_REFUSED = new Set([50001, 50013]);
 let scheduler = null;
 
 export function resolveWeeklyGiveawaySettings(env = process.env) {
@@ -64,24 +75,25 @@ export function resolveWeeklyGiveawaySettings(env = process.env) {
   return { ok: true, canary, guildId, channelId, announcementsRoleId };
 }
 
+function describePrize(prize) {
+  if (prize.type === "coins") return `${prize.amount.toLocaleString()} coins`;
+  if (prize.type === "coin_pack") {
+    const coinPack = getStoreCoinPack(prize.pack_id);
+    return coinPack ? `${coinPack.name} (${coinPack.coins.toLocaleString()}c)` : prize.pack_id;
+  }
+  if (prize.type === "perks") {
+    return `${prize.perks.map((perk) => perk === "house_247" ? "24/7 House" : "Take-Out Counter Premium").join(" + ")} for 7 days`;
+  }
+  return `${prize.amount} VALOR (server XP)`;
+}
+
 export function buildGiveawayMessage({ prize, closesAt, giveawayId, canary, announcementsRoleId = null }) {
   const roleId = String(announcementsRoleId ?? "").trim();
   if (!canary && roleId && !/^\d{17,20}$/.test(roleId)) {
     throw new Error("Giveaway role mentions must use a valid Discord role ID");
   }
-  const coinPack = prize.type === "coin_pack" ? getStoreCoinPack(prize.pack_id) : null;
-  let prizeText;
-  if (prize.type === "coins") {
-    prizeText = `${prize.amount.toLocaleString()} coins`;
-  } else if (prize.type === "coin_pack") {
-    prizeText = coinPack ? `${coinPack.name} (${coinPack.coins.toLocaleString()}c)` : prize.pack_id;
-  } else if (prize.type === "perks") {
-    prizeText = `${prize.perks.map((perk) => perk === "house_247" ? "24/7 House" : "Take-Out Counter Premium").join(" + ")} for 7 days`;
-  } else {
-    prizeText =     `${prize.amount} VALOR (server XP)`;
-  }
   const lines = [
-    `Prize: **${prizeText}**`,
+    `Prize: **${describePrize(prize)}**`,
     `Closes <t:${Math.floor(closesAt / 1000)}:F>.`,
     canary ? "Private preview only — entries and rewards are disabled." : "Enter below for a chance to win!"
   ];
@@ -132,7 +144,7 @@ export function buildWinnerConfirmation({ giveaway, playerId, valorFulfillerId }
         ? perkDetails
         : `• <@${valorFulfillerId}> will send **${prize.amount} VALOR** within 48 hours.`;
   const winnerMessage = prize.type === "valor"
-    ? `<@${playerId}> won the VALOR giveaway!\n• <@${valorFulfillerId}> will reward **${prize.amount} VALOR** within 48 hours.`
+    ? `Congratulations, <@${playerId}>! You won ${describePrize(prize)}.\n• <@${valorFulfillerId}> will reward **${prize.amount} VALOR** within 48 hours.`
     : `${getIcon("coins")} Reward sent to <@${playerId}>!\n${details}`;
   const payload = buildComponentsV2PayloadWithNoticeCards({
     mainComponents: [
@@ -188,11 +200,102 @@ export function completeValorFulfillmentConfirmation(db, giveawayId, messageId) 
   `).run(String(messageId), String(giveawayId)).changes === 1;
 }
 
-export function markValorFulfillmentConfirmationUnknown(db, giveawayId) {
+// Discord refused the message for lack of access, so it was certainly not posted and may be sent again.
+export function isDeliveryRefused(error) {
+  return ACCESS_REFUSED.has(Number(error?.code));
+}
+
+export function markValorFulfillmentConfirmationFailed(db, giveawayId, error) {
   return db.prepare(`
-    UPDATE weekly_giveaways SET valor_confirmation_status = 'delivery_unknown'
+    UPDATE weekly_giveaways SET valor_confirmation_status = ?
     WHERE giveaway_id = ? AND valor_confirmation_status = 'sending'
-  `).run(String(giveawayId)).changes === 1;
+  `).run(isDeliveryRefused(error) ? "pending" : "delivery_unknown", String(giveawayId)).changes === 1;
+}
+
+// Returns the ID of the thread on the giveaway message. Discord allows one thread per message and gives
+// it the message's ID, so this can be repeated safely. Throws when the thread cannot be opened now.
+export async function openGiveawayWinnerThread(client, giveaway, env = process.env) {
+  if (String(env.NOODLE_GIVEAWAY_WINNER_THREAD_ENABLED ?? "1").trim() === "0" || !giveaway.message_id) {
+    return giveaway.channel_id;
+  }
+  try {
+    const thread = await client.api.channels(giveaway.channel_id).messages(giveaway.message_id).threads.post({
+      data: {
+        name: `Giveaway: ${describePrize(JSON.parse(giveaway.prize_json))}`,
+        auto_archive_duration: THREAD_ARCHIVE_MINUTES
+      }
+    });
+    return String(thread.id);
+  } catch (error) {
+    const code = Number(error?.code);
+    if (code === THREAD_ALREADY_EXISTS) return giveaway.message_id;
+    if (code !== UNKNOWN_MESSAGE) throw error;
+  }
+  // The giveaway message was deleted. Its thread survives; only when Discord says there is none, use the channel.
+  try {
+    await client.channels.fetch(giveaway.message_id);
+    return giveaway.message_id;
+  } catch (error) {
+    if (Number(error?.code) === UNKNOWN_CHANNEL) return giveaway.channel_id;
+    throw error;
+  }
+}
+
+export function buildGiveawayReminder({ guildId, channelId, messageId, closesAt, announcementsRoleId }) {
+  const closes = new Date(closesAt);
+  const day = closes.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+  const time = closes.toISOString().slice(11, 16);
+  const payload = buildComponentsV2PayloadWithNoticeCards({
+    mainComponents: [
+      { type: 10, content: "## Giveaway" },
+      {
+        type: 10,
+        content: `<@&${announcementsRoleId}> Reminder: this week’s Noodle Story giveaways are still open! Enter before ${day}, ${time} UTC: https://discord.com/channels/${guildId}/${channelId}/${messageId}. Good luck!`
+      }
+    ],
+    ephemeral: false,
+    includeGreenButtonTip: false
+  });
+  payload.allowed_mentions = { parse: [], roles: [announcementsRoleId] };
+  return payload;
+}
+
+export async function postGiveawayReminder({ db, client, settings, env = process.env, logger = console, now = Date.now() }) {
+  if (String(env.NOODLE_GIVEAWAY_REMINDER_ENABLED ?? "1").trim() === "0") return false;
+  const weekStart = getGiveawayWeekStart(now);
+  const dueAt = weekStart + REMINDER_OFFSET_MS;
+  if (now < dueAt || now >= dueAt + REMINDER_WINDOW_MS) return false;
+  const giveaway = db.prepare(`
+    SELECT channel_id, message_id, closes_at FROM weekly_giveaways
+    WHERE guild_id = ? AND week_key = ? AND status = 'open' AND message_id IS NOT NULL AND closes_at > ?
+    ORDER BY contest_number LIMIT 1
+  `).get(settings.guildId, String(weekStart), now);
+  if (!giveaway) return false;
+  const jobId = `giveaway_reminder:${settings.guildId}:${weekStart}`;
+  if (!claimOneTimeMessageDelivery(db, jobId, now, settings.channelId)) return false;
+  try {
+    const sent = await sendMessage(client, settings.channelId, buildGiveawayReminder({
+      guildId: settings.guildId,
+      channelId: giveaway.channel_id,
+      messageId: giveaway.message_id,
+      closesAt: giveaway.closes_at,
+      announcementsRoleId: settings.announcementsRoleId
+    }), env);
+    if (!sent?.id) throw new Error("Discord did not return a giveaway reminder message ID");
+    completeScheduledMessageDelivery(db, jobId);
+    logger.info(`Giveaway reminder posted to channel ${settings.channelId}.`);
+    return true;
+  } catch (error) {
+    markScheduledMessageDeliveryUnknown(db, jobId);
+    logger.error("Giveaway reminder delivery is uncertain; automatic retry is suppressed to avoid duplicate posts.", error);
+    emitTelemetry("hard_failure_scheduled_job", {
+      job: "weekly_giveaways",
+      stage: "reminder_delivery_unknown",
+      errorCode: error?.code ?? null,
+      errorName: error?.name ?? null
+    });
+    return false;
+  }
 }
 
 function sendMessage(client, channelId, payload, env) {
@@ -295,17 +398,22 @@ function selectWinner(db, giveaway) {
   return winner;
 }
 
-async function grantInGamePrize(db, giveaway) {
+export async function grantInGamePrize(db, giveaway) {
   const prize = JSON.parse(giveaway.prize_json);
   if (prize.type === "valor") {
     db.prepare("UPDATE weekly_giveaways SET award_status = 'awaiting_manual' WHERE giveaway_id = ? AND award_status = 'pending'")
       .run(giveaway.giveaway_id);
     return;
   }
+  const lockKey = `lock:user:${giveaway.winner_user_id}`;
+  const owner = `giveaway:${giveaway.giveaway_id}:${randomUUID()}`;
   const grant = db.transaction(() => {
+    const held = db.prepare("SELECT 1 FROM locks WHERE key=? AND owner=? AND expires_at>?")
+      .get(lockKey, owner, Date.now());
+    if (!held) throw new Error("Giveaway prize lock expired before persistence.");
     const current = db.prepare("SELECT award_status FROM weekly_giveaways WHERE giveaway_id = ?").get(giveaway.giveaway_id);
     if (current?.award_status !== "pending") return;
-    const player = getPlayer(db, giveaway.guild_id, giveaway.winner_user_id) || newPlayerProfile(giveaway.winner_user_id);
+    const player = getPlayer(db, giveaway.guild_id, giveaway.winner_user_id, { fresh: true }) || newPlayerProfile(giveaway.winner_user_id);
     const now = Date.now();
     if (prize.type === "coins") {
       player.coins = (Number(player.coins) || 0) + prize.amount;
@@ -330,14 +438,17 @@ async function grantInGamePrize(db, giveaway) {
       }
     }
     upsertPlayer(db, giveaway.guild_id, giveaway.winner_user_id, player, null, player.schema_version);
-    db.prepare("UPDATE weekly_giveaways SET award_status = 'granted' WHERE giveaway_id = ? AND award_status = 'pending'")
+    const updated = db.prepare("UPDATE weekly_giveaways SET award_status = 'granted' WHERE giveaway_id = ? AND award_status = 'pending'")
       .run(giveaway.giveaway_id);
+    if (updated.changes !== 1) throw new Error("Giveaway prize status changed during grant.");
   });
-  const owner = `giveaway:${giveaway.giveaway_id}`;
-  await withLock(db, `lock:user:${giveaway.winner_user_id}`, owner, 8000, grant);
+  await withLock(db, lockKey, owner, 8000, () => {
+    grant.immediate();
+    invalidatePlayerCache(giveaway.guild_id, giveaway.winner_user_id);
+  });
 }
 
-async function settleExpiredGiveaways({ db, client, env, logger, now }) {
+export async function settleExpiredGiveaways({ db, client, env, logger, now }) {
   const expired = db.prepare(`
     SELECT * FROM weekly_giveaways
     WHERE status IN ('open', 'awarding') AND closes_at <= ?
@@ -364,13 +475,29 @@ async function settleExpiredGiveaways({ db, client, env, logger, now }) {
       });
       return;
     }
+    let targetChannelId = giveaway.channel_id;
+    if (giveaway.award_status === "awaiting_manual") {
+      try {
+        targetChannelId = await openGiveawayWinnerThread(client, giveaway, env);
+      } catch (error) {
+        // Nothing was posted yet, so the next run tries again.
+        logger.error(`Giveaway ${giveaway.giveaway_id}: the winner thread could not be opened. Check Create Public Threads and Send Messages in Threads.`, error);
+        emitTelemetry("hard_failure_scheduled_job", {
+          job: "weekly_giveaways",
+          stage: "winner_thread_unavailable",
+          errorCode: error?.code ?? null,
+          errorName: error?.name ?? null
+        });
+        return;
+      }
+    }
     const claimed = db.prepare(`
       UPDATE weekly_giveaways SET confirmation_status = 'sending', confirmation_started_at = ?
       WHERE giveaway_id = ? AND confirmation_status = 'pending' AND confirmation_message_id IS NULL
     `).run(now, giveaway.giveaway_id);
     if (claimed.changes !== 1) return;
     try {
-      const sent = await sendMessage(client, giveaway.channel_id, buildWinnerConfirmation({
+      const sent = await sendMessage(client, targetChannelId, buildWinnerConfirmation({
         giveaway,
         playerId: giveaway.winner_user_id,
         valorFulfillerId
@@ -380,12 +507,15 @@ async function settleExpiredGiveaways({ db, client, env, logger, now }) {
         .run(String(sent.id), giveaway.giveaway_id);
       logger.info(`Giveaway ${giveaway.giveaway_id} winner confirmed.`);
     } catch (error) {
-      db.prepare("UPDATE weekly_giveaways SET confirmation_status = 'delivery_unknown' WHERE giveaway_id = ? AND confirmation_status = 'sending'")
-        .run(giveaway.giveaway_id);
-      logger.error(`Giveaway ${giveaway.giveaway_id} winner-confirmation delivery is uncertain; automatic retry is suppressed to avoid duplicate posts.`, error);
+      const refused = isDeliveryRefused(error);
+      db.prepare("UPDATE weekly_giveaways SET confirmation_status = ? WHERE giveaway_id = ? AND confirmation_status = 'sending'")
+        .run(refused ? "pending" : "delivery_unknown", giveaway.giveaway_id);
+      logger.error(refused
+        ? `Giveaway ${giveaway.giveaway_id} winner confirmation was refused; the next run tries again. Check the bot's permissions, including Send Messages in Threads.`
+        : `Giveaway ${giveaway.giveaway_id} winner-confirmation delivery is uncertain; automatic retry is suppressed to avoid duplicate posts.`, error);
       emitTelemetry("hard_failure_scheduled_job", {
         job: "weekly_giveaways",
-        stage: "winner_confirmation_unknown",
+        stage: refused ? "winner_confirmation_refused" : "winner_confirmation_unknown",
         errorCode: error?.code ?? null,
         errorName: error?.name ?? null
       });
@@ -426,7 +556,7 @@ export function startWeeklyGiveawayScheduler({ client, env = process.env, logger
     scheduler = preview;
     void runWithTelemetry("giveaway_preview", "startup", async () => {
       try {
-        if (!claimScheduledMessageDelivery(db, "giveaway_preview")) {
+        if (!claimScheduledMessageDelivery(db, "giveaway_preview", Date.now(), settings.channelId)) {
           const delivery = db.prepare(
             "SELECT status FROM scheduled_message_delivery WHERE job_id = ?"
           ).get("giveaway_preview");
@@ -437,6 +567,7 @@ export function startWeeklyGiveawayScheduler({ client, env = process.env, logger
           });
           return false;
         }
+        ensureClientToken(client, env);
         const channel = await client.channels.fetch(settings.channelId);
         if (!channel || String(channel.guildId || "") !== settings.guildId) {
           throw new Error("Configured giveaway canary channel is not in the official guild");
@@ -485,6 +616,7 @@ export function startWeeklyGiveawayScheduler({ client, env = process.env, logger
     running = true;
     try {
       markStaleScheduledDeliveriesUnknown(db);
+      ensureClientToken(client, env);
       const channel = await client.channels.fetch(settings.channelId);
       if (!channel || String(channel.guildId || "") !== settings.guildId) {
         throw new Error("Configured giveaway channel is not in the official guild");
@@ -492,6 +624,7 @@ export function startWeeklyGiveawayScheduler({ client, env = process.env, logger
       const now = Date.now();
       await settleExpiredGiveaways({ db, client, env, logger, now });
       await postPendingGiveaways({ db, client, settings, env, logger, now, content: giveawayContent });
+      await postGiveawayReminder({ db, client, settings, env, logger, now });
       logger.info(`Weekly giveaway lifecycle checked (${reason}).`);
       return true;
     } catch (error) {

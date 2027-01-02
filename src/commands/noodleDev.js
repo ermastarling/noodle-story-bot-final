@@ -1,7 +1,11 @@
 import { SlashCommandBuilder } from "@discordjs/builders";
-import { runNoodle } from "./noodle.js";
-import { loadContentBundle, loadEventsContent, loadSpecializationsContent } from "../content/index.js";
+import { runNoodle, isDevAdmin } from "./noodle.js";
+import { openDb } from "../db/index.js";
+import { listReconcilableDeliveryRecords, listAwaitingValorGiveaways } from "../jobs/scheduledDelivery.js";
+import { loadContentBundle, loadEventsContent, loadGameUpdatesContent, loadSpecializationsContent } from "../content/index.js";
 import { withEventRecipes } from "../game/events.js";
+import { listCurrentWeeklyGiveaways } from "../game/giveaways.js";
+import { sendPrivateInteractionPayload } from "../infra/slashInteractionResponse.js";
 
 const content = loadContentBundle();
 const eventsContent = loadEventsContent();
@@ -120,20 +124,20 @@ const noodleDevData = new SlashCommandBuilder()
       .addSubcommand((sc) =>
         sc
           .setName("game_update_preview")
-          .setDescription("Preview a configured game update privately.")
-          .addStringOption((o) => o.setName("update_id").setDescription("ID from content/game-updates.md").setRequired(true))
+          .setDescription("Dev only.")
+          .addStringOption((o) => o.setName("update_id").setDescription("Update from content/game-updates.md").setRequired(true).setAutocomplete(true))
       )
       .addSubcommand((sc) =>
         sc
           .setName("game_update_schedule")
-          .setDescription("Schedule a configured game update.")
-          .addStringOption((o) => o.setName("update_id").setDescription("ID from content/game-updates.md").setRequired(true))
+          .setDescription("Dev only.")
+          .addStringOption((o) => o.setName("update_id").setDescription("Update from content/game-updates.md").setRequired(true).setAutocomplete(true))
           .addStringOption((o) => o.setName("run_at").setDescription("Future ISO-8601 date/time, including timezone").setRequired(true))
       )
       .addSubcommand((sc) =>
         sc
           .setName("delivery_reconcile")
-          .setDescription("Resolve an uncertain scheduled delivery after checking Discord.")
+          .setDescription("Dev only.")
           .addStringOption((o) =>
             o.setName("type").setDescription("Delivery record type").setRequired(true).addChoices(
               { name: "Scheduled message", value: "scheduled_message" },
@@ -144,7 +148,7 @@ const noodleDevData = new SlashCommandBuilder()
               { name: "VALOR confirmation", value: "valor_confirmation" }
             )
           )
-          .addStringOption((o) => o.setName("record_id").setDescription("Job, schedule, guild, or giveaway ID").setRequired(true))
+          .addStringOption((o) => o.setName("record_id").setDescription("Record awaiting reconciliation (pick a type first)").setRequired(true).setAutocomplete(true))
           .addStringOption((o) =>
             o.setName("resolution").setDescription("What you verified in Discord").setRequired(true).addChoices(
               { name: "Delivered", value: "delivered" },
@@ -156,9 +160,33 @@ const noodleDevData = new SlashCommandBuilder()
       )
       .addSubcommand((sc) =>
         sc
+          .setName("giveaway_entries")
+          .setDescription("Dev only.")
+          .addStringOption((o) => o.setName("giveaway_id").setDescription("Open giveaway (current week)").setRequired(true).setAutocomplete(true))
+          .addIntegerOption((o) => o.setName("page").setDescription("Entrant page (20 users per page)").setRequired(false).setMinValue(1).setMaxValue(10000))
+      )
+      .addSubcommand((sc) =>
+        sc
           .setName("giveaway_valor_fulfilled")
-          .setDescription("Confirm that Erma has manually sent a VALOR giveaway reward.")
-          .addStringOption((o) => o.setName("giveaway_id").setDescription("Giveaway ID to confirm").setRequired(true))
+          .setDescription("Dev only.")
+          .addStringOption((o) => o.setName("giveaway_id").setDescription("Giveaway ID to confirm").setRequired(true).setAutocomplete(true))
+      )
+      .addSubcommand((sc) =>
+        sc
+          .setName("party_migrate")
+          .setDescription("Dev only.")
+          .addStringOption((o) =>
+            o
+              .setName("party_id")
+              .setDescription("Party ID or unambiguous prefix (at least 8 characters)")
+              .setRequired(true)
+          )
+          .addStringOption((o) =>
+            o
+              .setName("target_server_id")
+              .setDescription("Destination Discord server ID")
+              .setRequired(true)
+          )
       )
   )
   .addSubcommand((sc) =>
@@ -329,6 +357,12 @@ export const noodleDevCommand = {
 
     if (group !== "admin") return interaction.respond([]);
 
+    const userId = interaction.user?.id;
+    const valorFulfillerId = String(process.env.NOODLE_GIVEAWAY_VALOR_FULFILLER_ID || "").trim();
+    const mayUseValorList = sub === "giveaway_valor_fulfilled" && valorFulfillerId && userId === valorFulfillerId;
+    // Record lists come from live data, so only the callers who may run the command get suggestions.
+    if (!isDevAdmin(userId) && !mayUseValorList) return interaction.respond([]);
+
     if (sub === "spec" && focused?.name === "spec_id") {
       return interaction.respond(buildAutocompleteResults(specializationAutocompleteEntries, query));
     }
@@ -341,24 +375,36 @@ export const noodleDevCommand = {
       return interaction.respond(buildAutocompleteResults(seasonEventAutocompleteEntries, query));
     }
 
+    if (sub === "game_update_preview" || sub === "game_update_schedule") {
+      if (focused?.name !== "update_id") return interaction.respond([]);
+      const entries = (loadGameUpdatesContent()?.updates ?? []).map((update) => ({ id: update.id, name: update.title ?? update.id }));
+      return interaction.respond(buildAutocompleteResults(entries, query));
+    }
+
+    if (sub === "giveaway_entries" && focused?.name === "giveaway_id") {
+      const guildId = String(process.env.NOODLE_OFFICIAL_GUILD_ID || process.env.DISCORD_GUILD_ID || "").trim();
+      const entries = listCurrentWeeklyGiveaways(openDb(), guildId).map((giveaway) => ({
+        id: giveaway.giveaway_id,
+        name: `Contest #${giveaway.contest_number} - ${giveaway.entrant_count} entr${giveaway.entrant_count === 1 ? "y" : "ies"}`
+      }));
+      return interaction.respond(buildAutocompleteResults(entries, query));
+    }
+
+    if (sub === "delivery_reconcile" && focused?.name === "record_id") {
+      const type = String(interaction.options.getString("type") ?? "").trim();
+      return interaction.respond(buildAutocompleteResults(listReconcilableDeliveryRecords(openDb(), type), query));
+    }
+
+    if (sub === "giveaway_valor_fulfilled" && focused?.name === "giveaway_id") {
+      return interaction.respond(buildAutocompleteResults(listAwaitingValorGiveaways(openDb()), query));
+    }
+
     return interaction.respond([]);
   },
 
   async handleComponent(interaction) {
     const denyOwnerMismatch = async (message) => {
-      if (interaction.deferred || interaction.replied) {
-        try {
-          // Complete deferred component interaction first so the original response does not hang.
-          await interaction.editReply({
-            content: interaction.message?.content ?? " ",
-            components: interaction.message?.components ?? []
-          });
-        } catch {
-          // Best-effort: if edit fails, still attempt to notify the user.
-        }
-        return interaction.followUp({ content: message, ephemeral: true });
-      }
-      return interaction.reply({ content: message, ephemeral: true });
+      return sendPrivateInteractionPayload(interaction, { content: message });
     };
 
     const customId = String(interaction.customId || "");

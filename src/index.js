@@ -4,13 +4,16 @@ import fs from "fs";
 import http from "http";
 import path from "path";
 import zlib from "zlib";
-import { performance } from "node:perf_hooks";
+import {  performance } from "node:perf_hooks";
 import { fileURLToPath } from "url";
 import { REST } from "@discordjs/rest";
 import { jwtVerify } from "jose";
 import { getIcon } from "./ui/icons.js";
 import { COUNTING_RESET_NOTICE, handleCountingMessage, resolveCountingSettings } from "./game/counting.js";
 import { theme } from "./ui/theme.js";
+import { deferComponentUpdateOrRespond, sendInteractionErrorWithFallback } from "./infra/interactionErrorResponse.js";
+import { createPublicStats } from "./infra/publicStats.js";
+import { sendComponentInteractionPayload } from "./infra/slashInteractionResponse.js";
 
 console.log(`[startup] Node.js ${process.version}`);
 
@@ -20,18 +23,49 @@ console.log(`[startup] Node.js ${process.version}`);
   
   const Client = Discord.Client;
   const Intents = Discord.Intents;
-  const MESSAGE_FLAG_EPHEMERAL = Discord.MessageFlags?.Ephemeral ?? Discord.Constants?.MessageFlags?.EPHEMERAL ?? (1 << 6);
-
   if (!Client || !Intents) {
     console.error("❌ Failed to load discord.js properly");
     console.error("Discord exports:", Object.keys(Discord).slice(0, 20));
     process.exit(1);
   }
 
+  const token = process.env.DISCORD_TOKEN;
+  if (!token) {
+    console.error("❌ Missing DISCORD_TOKEN in .env");
+    process.exitCode = 1;
+    return;
+  }
+
+  const { openDb, getPlayerStorageServerId } = await import("./db/index.js");
+  const { applyMerchantRefunds } = await import("./game/staffRefund.js");
+  let db;
+  try {
+    db = openDb();
+    if (!db) throw new Error("Refund database is unavailable");
+    const globalMode = getPlayerStorageServerId("refund-mode-probe") === "__global__";
+    const result = applyMerchantRefunds(db, { globalMode });
+    console.log(`[startup] Refund campaign ${result.status}: ${result.profiles} profiles, ${result.total}c.`);
+  } catch (error) {
+    console.error("[startup] Refund failed; bot will not start:", error?.stack ?? error);
+    process.exitCode = 1;
+    return;
+  }
+
+  try {
+    const { runReleaseRestartCampaigns } = await import("./game/releaseRestart.js");
+    const releaseRestart = await runReleaseRestartCampaigns(db);
+    if (releaseRestart.status !== "not_designated") {
+      console.log(`[startup] Release restart: ${JSON.stringify(releaseRestart)}`);
+    }
+  } catch (error) {
+    console.error("[startup] Release restart did not run; update gift claims and quest compensation stay disabled:", error?.stack ?? error);
+  }
+
   // Now import the rest
   const { commandMap, commands } = await import("./commands/index.js");
   const { startDailyResetScheduler } = await import("./jobs/dailyReset.js");
   const { startDailyRewardReminderScheduler } = await import("./jobs/dailyRewardReminders.js");
+  const { startHouseVoteReminderScheduler } = await import("./jobs/houseVoteReminders.js");
   const { startEventSyncScheduler } = await import("./jobs/eventSync.js");
   const { startGameUpdateScheduler } = await import("./jobs/gameUpdates.js");
   const { startWorkPingScheduler } = await import("./jobs/workPings.js");
@@ -49,22 +83,21 @@ console.log(`[startup] Node.js ${process.version}`);
     loadCountingRewardsContent
   } = await import("./content/index.js");
   const {
-    openDb,
     getPlayer,
     getPlayerLite,
     withPlayerCache,
-    upsertPlayer,
     getLatestServerIdForUser,
     recordRecentSocialInteraction,
     recordStorePurchaseEvent,
     getAllTimeStorePurchaseCount
   } = await import("./db/index.js");
   const { checkRateLimit } = await import("./infra/rateLimit.js");
-  const { emitTelemetry, runWithTelemetry } = await import("./infra/telemetry.js");
+  const { combineJobResults, emitTelemetry, runWithTelemetry } = await import("./infra/telemetry.js");
   emitTelemetry("process_start", { nodeVersion: process.version });
   const { withInteractionPerf, getInteractionPerfSnapshot } = await import("./infra/perfMetrics.js");
-  const { getIdempotentResult, putIdempotentResult } = await import("./infra/idempotency.js");
+  const { getIdempotentResult } = await import("./infra/idempotency.js");
   const { withLock } = await import("./infra/locks.js");
+  const { mutatePlayerWithLock } = await import("./infra/playerMutation.js");
   const {
     grantCountingMilestoneReward,
     grantPendingCountingMilestoneRewards,
@@ -77,43 +110,42 @@ console.log(`[startup] Node.js ${process.version}`);
   const { STARTER_PROFILE } = await import("./constants.js");
   const { FORAGE_ITEM_IDS } = await import("./game/forage.js");
   const { isFishingUnlocked, FISHING_ITEM_IDS, FISHING_RECIPE_IDS } = await import("./game/fishing.js");
-  const { getKitchenUnlockState, KITCHEN_BROTH_RECIPES } = await import("./game/kitchen.js");
+  const { hasSkillAccess } = await import("./game/specialTrial.js");
+  const { specialsSchedule } = await import("./game/specialsSchedule.js");
+  const { KITCHEN_BROTH_RECIPES } = await import("./game/kitchen.js");
   const { getCustomEmojiEntries } = await import("./ui/icons.js");
-  const { grantStoreBundle, resolveStoreBundleSpecId } = await import("./game/storeBundles.js");
+  const { resolveStoreBundleSpecId } = await import("./game/storeBundles.js");
+  const { grantWebhookPurchase } = await import("./game/storeWebhookPurchase.js");
   const {
-    grantStoreCoinPack,
     getStoreCoinPack,
     resolveStoreCoinPackIdFromMetadata,
     resolveStoreCoinPackIdFromSku
   } = await import("./game/storeCoinPacks.js");
   const {
-    applySubscriptionEntitlementEvent,
-    applyMonthlySubscriptionCoinGrant,
-    SUBSCRIPTION_PERKS,
-    hasActivePerk,
     resolveSubscriptionBillingPeriodKey,
     resolveSubscriptionPerkId
   } = await import("./game/subscriptions.js");
+  const { applyWebhookSubscription } = await import("./game/subscriptionWebhook.js");
   const { ensureSpecializationState, getSpecializationById } = await import("./game/specialization.js");
-  const { getAvailableRecipes } = await import("./game/resilience.js");
+  const { FALLBACK_RECIPE_ID, getAvailableRecipes } = await import("./game/resilience.js");
   const {
     registerVoteFromSource,
     VOTE_SOURCES
   } = await import("./game/voteRewards.js");
   const {
     buildComponentsV2PayloadWithNoticeCards,
-    isComponentsV2Payload,
     isInvalidComponentTypeError,
-    rawWebhookEditOriginal,
     rawChannelSendMessage,
     isClientTokenUnavailableError
   } = await import("./ui/componentsV2.js");
   const { buildCountingNoticePayload } = await import("./ui/countingNotices.js");
+  const { deliverCountingOverview } = await import("./jobs/countingOverview.js");
+  const { getHealthSnapshot } = await import("./infra/healthSnapshot.js");
   const { noodleCommand } = await import("./commands/noodle.js");
   const { noodleDevCommand } = await import("./commands/noodleDev.js");
   const { noodleSocialCommand } = await import("./commands/noodleSocial.js");
   const { noodleStaffCommand: _noodleStaffCommand, noodleStaffHandler: _noodleStaffHandler, noodleStaffInteractionHandler } = await import("./commands/noodleStaff.js");
-  const { noodleUpgradesCommand: _noodleUpgradesCommand, noodleUpgradesHandler: _noodleUpgradesHandler, noodleUpgradesInteractionHandler } = await import("./commands/noodleUpgrades.js");
+  const { noodleUpgradesCommand: _noodleUpgradesCommand, noodleUpgradesHandler: _noodleUpgradesHandler, noodleUpgradesInteractionHandler, sendUpgradesInteractionResult } = await import("./commands/noodleUpgrades.js");
   const { sendRawDm } = await import("./util/rawDm.js");
   const {
     resolveOfficialStatsChannelTarget,
@@ -608,28 +640,6 @@ console.log(`[startup] Node.js ${process.version}`);
     }
   }
 
-  async function sendInteractionErrorWithFallback(interaction, message, originalError) {
-    try {
-      if (interaction.replied || interaction.deferred) {
-        try {
-          await interaction.deleteReply();
-        } catch (_) {
-          // Ignore when there is no editable reply to clear.
-        }
-        await interaction.followUp({ content: message, flags: MESSAGE_FLAG_EPHEMERAL, ephemeral: true });
-      } else {
-        await interaction.reply({ content: message, flags: MESSAGE_FLAG_EPHEMERAL, ephemeral: true });
-      }
-      return true;
-    } catch (replyErr) {
-      console.error("Failed to send interaction error reply:", replyErr?.message ?? replyErr);
-      if (isMissingAccessError(originalError) || isMissingAccessError(replyErr)) {
-        await sendMissingAccessDm(interaction);
-      }
-      return false;
-    }
-  }
-
   process.on("unhandledRejection", (reason) => {
     console.error("UNHANDLED REJECTION:", reason?.stack ?? reason);
   });
@@ -642,7 +652,6 @@ console.log(`[startup] Node.js ${process.version}`);
   /*  Client setup                                                       */
   /* ------------------------------------------------------------------ */
 
-  const token = process.env.DISCORD_TOKEN;
   const officialGuildId = process.env.NOODLE_OFFICIAL_GUILD_ID || process.env.DISCORD_GUILD_ID || "";
   const parseCsvValues = (value) => String(value || "")
     .split(",")
@@ -679,6 +688,7 @@ console.log(`[startup] Node.js ${process.version}`);
     ? Math.floor(officialStatsMinIntervalRaw)
     : officialStatsChannelRefreshIntervalMs;
   let officialStatsChannelRefreshHandle = null;
+  const publicStats = createPublicStats();
   const devAlertChannelId = process.env.NOODLE_DEV_ALERT_CHANNEL_ID || "";
   const telemetryAlertChannelId = String(process.env.NOODLE_TELEMETRY_ALERT_CHANNEL_ID || "").trim();
   const devAlertUserId = process.env.NOODLE_DEV_ALERT_USER_ID || "";
@@ -929,11 +939,6 @@ console.log(`[startup] Node.js ${process.version}`);
   let memberStatsRefreshPending = false;
   let memberStatsRefreshRunning = false;
   let memberStatsRefreshReason = "memberChange";
-  if (!token) {
-    console.error("❌ Missing DISCORD_TOKEN in .env");
-    process.exit(1);
-  }
-
   const clientIntents = [
     Intents.FLAGS.GUILDS,
     Intents.FLAGS.GUILD_MESSAGES,
@@ -969,8 +974,8 @@ console.log(`[startup] Node.js ${process.version}`);
     console.error(`Counting is disabled because required configuration is missing: ${missing.join(", ")}.`);
   }
   // Serialize with player commands that hold the same per-user lock so a stale profile snapshot cannot overwrite the reward.
-  const grantCountingMilestoneRewardLocked = async ({ guildId, channelId, userId, milestone }) => {
-    const owner = `counting-milestone:${process.pid}:${guildId}:${channelId}:${milestone}`;
+  const grantCountingMilestoneRewardLocked = async ({ guildId, channelId, userId, milestone, messageId }) => {
+    const owner = `counting-milestone:${crypto.randomUUID()}`;
     for (let attempt = 1; ; attempt += 1) {
       try {
         return await withLock(db, `lock:user:${userId}`, owner, 8000, async () => grantCountingMilestoneReward(db, {
@@ -978,7 +983,9 @@ console.log(`[startup] Node.js ${process.version}`);
           channelId,
           userId,
           milestone,
-          content
+          messageId,
+          content,
+          lockOwner: owner
         }));
       } catch (error) {
         if (error?.code !== "ERR_LOCK_BUSY" || attempt >= 5) throw error;
@@ -991,7 +998,7 @@ console.log(`[startup] Node.js ${process.version}`);
     countingMessageQueue = countingMessageQueue.then(() => handleCountingMessage(db, message, {
       botUserId: client.user?.id,
       successEmoji: getIcon("status_complete"),
-      repeatEmoji: getIcon("refresh"),
+      repeatEmoji: getIcon("cancel"),
       brokenEmoji: getIcon("cancel"),
       resetMessage: COUNTING_RESET_NOTICE,
       sendResetNotice: async (channel) => rawChannelSendMessage(
@@ -1001,12 +1008,12 @@ console.log(`[startup] Node.js ${process.version}`);
         { botToken: token || "" }
       ),
       milestoneRewards: countingMilestoneRewards,
-      onMilestone: async ({ guildId, channelId, userId, milestone }) => {
-        const granted = await grantCountingMilestoneRewardLocked({ guildId, channelId, userId, milestone });
+      onMilestone: async ({ guildId, channelId, userId, milestone, messageId }) => {
+        const granted = await grantCountingMilestoneRewardLocked({ guildId, channelId, userId, milestone, messageId });
         if (granted.status !== "granted") return granted;
         const payload = buildCountingNoticePayload(buildCountingRewardNotice(granted), [userId]);
         await rawChannelSendMessage(client, channelId, payload, { botToken: token || "" });
-        if (!markCountingMilestoneNoticeSent(db, { guildId, channelId, milestone })) {
+        if (!markCountingMilestoneNoticeSent(db, { guildId, channelId, milestone, messageId })) {
           throw new Error(`Counting milestone notice state changed before acknowledgment: ${milestone}`);
         }
         return granted;
@@ -1064,7 +1071,6 @@ console.log(`[startup] Node.js ${process.version}`);
     lastCheckedAt: null
   };
 
-  const db = openDb();
   const { withEventRecipes } = await import("./game/events.js");
   const baseContent = loadContentBundle(1);
   const eventsContent = loadEventsContent();
@@ -1172,7 +1178,7 @@ console.log(`[startup] Node.js ${process.version}`);
       }
 
       // Lightweight backfill only when known recipes are empty.
-      if (!outKnown.length) {
+      if (!outKnown.some((id) => id !== FALLBACK_RECIPE_ID)) {
         for (const starterId of STARTER_PROFILE.known_recipes ?? []) {
           const canonicalStarter = canonicalRecipeId(starterId);
           if (!canonicalStarter || seen.has(canonicalStarter)) continue;
@@ -1207,8 +1213,8 @@ console.log(`[startup] Node.js ${process.version}`);
     }
 
     // If the kitchen is unlocked, also expose forageables needed for unlocked broths
-    const { unlocked: kitchenUnlocked } = getKitchenUnlockState(player);
-    if (kitchenUnlocked) {
+    const kitchenAccess = hasSkillAccess(player, "kitchen", { schedule: specialsSchedule, now: Date.now() });
+    if (kitchenAccess) {
       const brothIds = Object.keys(KITCHEN_BROTH_RECIPES ?? {});
       for (const brothId of brothIds) {
         const recipe = KITCHEN_BROTH_RECIPES[brothId] ?? [];
@@ -1231,7 +1237,8 @@ console.log(`[startup] Node.js ${process.version}`);
       known_recipes: [...(STARTER_PROFILE.known_recipes ?? [])],
       resilience: {},
       profile: { badges: [] },
-      shop_level: STARTER_PROFILE.shop_level ?? 1
+      shop_level: STARTER_PROFILE.shop_level ?? 1,
+      tutorial: { active: true }
     };
   }
 
@@ -1767,17 +1774,19 @@ console.log(`[startup] Node.js ${process.version}`);
     const serverCount = guilds.length;
     let userCount = guilds.reduce((sum, guild) => sum + Math.max(0, Number(guild?.memberCount || 0)), 0);
 
+    let shopCount = null;
     // Match About embed user metric: global unique players from the DB.
     if (db) {
       try {
         const row = db.prepare("SELECT COUNT(DISTINCT user_id) AS count FROM players").get();
         userCount = Math.max(0, Number(row?.count || 0));
+        shopCount = userCount;
       } catch (error) {
         console.error("❌ Failed to query global unique user count:", error?.stack ?? error);
       }
     }
 
-    return { serverCount, userCount };
+    return { serverCount, userCount, shopCount };
   }
 
   function buildStatsBody(config, serverCount, userCount) {
@@ -1952,13 +1961,14 @@ console.log(`[startup] Node.js ${process.version}`);
     return headers;
   }
 
+  // Returns true after an update, "skipped" when there was nothing to send, and false on a failure.
   async function updateSingleBotListServerCount(config, serverCount, userCount, { reason = "event" } = {}) {
     if (config?.enabled === false) {
       if (!disabledStatsSyncLogged.has(config.source)) {
         disabledStatsSyncLogged.add(config.source);
         console.log(`INFO: ${config.label} server count sync disabled (paused by env).`);
       }
-      return false;
+      return "skipped";
     }
 
     const endpoint = String(config?.endpoint || "").trim();
@@ -1969,7 +1979,7 @@ console.log(`[startup] Node.js ${process.version}`);
         disabledStatsSyncLogged.add(config.source);
         console.log(`INFO: ${config.label} server count sync disabled (missing URL or token).`);
       }
-      return false;
+      return "skipped";
     }
 
     const resolvedBotId = String(client.user?.id || sharedBotId || BOT_ID_FALLBACK || "").trim();
@@ -1997,15 +2007,15 @@ console.log(`[startup] Node.js ${process.version}`);
       : botListStatsMinIntervalMs;
     const nextAllowedAt = Number(nextStatsSyncAllowedAtBySource.get(sourceKey) || 0);
     if (nextAllowedAt > nowMs) {
-      return false;
+      return "skipped";
     }
 
     const previous = lastBotListStatsPushBySource.get(sourceKey) || null;
     if (previous && previous.serverCount === Number(serverCount) && previous.userCount === Number(userCount)) {
-      return false;
+      return "skipped";
     }
     if (previous && nowMs - Number(previous.sentAt || 0) < minIntervalMs) {
-      return false;
+      return "skipped";
     }
 
     try {
@@ -2063,12 +2073,11 @@ console.log(`[startup] Node.js ${process.version}`);
     const serverCount = Number(counts?.serverCount) || 0;
     const userCount = Number(counts?.userCount);
 
-    let anyUpdated = false;
+    const results = [];
     for (const config of botListStatsConfigs) {
-      const updated = await updateSingleBotListServerCount(config, serverCount, userCount, { reason });
-      anyUpdated = anyUpdated || updated;
+      results.push(await updateSingleBotListServerCount(config, serverCount, userCount, { reason }));
     }
-    return anyUpdated;
+    return combineJobResults(results);
   }
 
   function buildStatChannelName(label, count) {
@@ -2211,37 +2220,46 @@ console.log(`[startup] Node.js ${process.version}`);
     return { channel, synchronized: !hadSyncError };
   }
 
+  // Also refreshes the public snapshot, but only from a fresh Discord answer and a real shop count.
+  async function readOfficialCounts(precomputedCounts = null) {
+    const freshGuild = await client.guilds.fetch({ guild: officialGuildId, force: true }).catch(() => null);
+    const officialGuild = freshGuild || client.guilds.cache.get(officialGuildId);
+    if (!officialGuild) return null;
+    const counts = precomputedCounts && typeof precomputedCounts === "object"
+      ? precomputedCounts
+      : getCurrentBotListCounts();
+    const serverCount = Math.max(0, Number(counts?.serverCount) || 0);
+    const shopsCount = Math.max(0, Number(counts?.userCount) || 0);
+    // A fetched server carries approximateMemberCount but no memberCount, which can stay at its startup value.
+    const officialMemberCount = Math.max(
+      0,
+      Number(officialGuild.approximateMemberCount ?? officialGuild.memberCount ?? 0)
+    );
+    if (freshGuild) publicStats.update({ servers: serverCount, shops: counts?.shopCount, members: officialMemberCount });
+    return { officialGuild, serverCount, shopsCount, officialMemberCount };
+  }
+
   async function updateOfficialStatsChannels(precomputedCounts = null, { reason = "event" } = {}) {
-    if (!officialStatsChannelsEnabled || !officialGuildId) return false;
+    if (!officialStatsChannelsEnabled || !officialGuildId) return "skipped";
     const isIntervalReason = reason === "interval";
 
     if (isIntervalReason && officialStatsUpdateInFlight) {
-      return false;
+      return "skipped";
     }
 
     const runUpdate = async () => {
       const nowMs = Date.now();
       if (isIntervalReason && nextOfficialStatsSyncAllowedAt > nowMs) {
-        return false;
+        return "skipped";
       }
       if (isIntervalReason) {
         nextOfficialStatsSyncAllowedAt = nowMs + officialStatsMinIntervalMs;
       }
 
       try {
-        const officialGuild = await client.guilds.fetch(officialGuildId, { force: true }).catch(() => null)
-          || client.guilds.cache.get(officialGuildId);
-        if (!officialGuild) return false;
-
-        const counts = precomputedCounts && typeof precomputedCounts === "object"
-          ? precomputedCounts
-          : getCurrentBotListCounts();
-        const serverCount = Math.max(0, Number(counts?.serverCount) || 0);
-        const shopsCount = Math.max(0, Number(counts?.userCount) || 0);
-        const officialMemberCount = Math.max(
-          0,
-          Number(officialGuild?.memberCount ?? 0)
-        );
+        const current = await readOfficialCounts(precomputedCounts);
+        if (!current) return false;
+        const { officialGuild, serverCount, shopsCount, officialMemberCount } = current;
 
         if (
           isIntervalReason
@@ -2251,7 +2269,7 @@ console.log(`[startup] Node.js ${process.version}`);
           && lastOfficialStatsPush.shopsCount === shopsCount
           && lastOfficialStatsPush.officialMemberCount === officialMemberCount
         ) {
-          return false;
+          return "skipped";
         }
 
         const serverResult = await ensureOfficialReadonlyStatsChannel(
@@ -2955,6 +2973,7 @@ console.log(`[startup] Node.js ${process.version}`);
     const server = http.createServer(async (req, res) => {
       const requestUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
       const urlPath = requestUrl.pathname;
+      if (publicStats.handle(req, res, urlPath)) return;
       if (req.method === "GET" && urlPath === stripePrecheckPath) {
         if (!stripePrecheckSecret) {
           res.writeHead(500, { "content-type": "application/json" });
@@ -3111,37 +3130,34 @@ console.log(`[startup] Node.js ${process.version}`);
           return;
         }
 
-        let player = getPlayer(db, serverId, discordId);
-        if (!player) player = newPlayerProfile(discordId);
-
-        const purchaseId = coinPackId || specId;
-        const purchaseKind = coinPackId ? "coin_pack" : "specialization";
-        const result = coinPackId
-          ? grantStoreCoinPack({ player, coinPackId })
-          : grantStoreBundle({
-              player,
-              specId,
-              specializationsContent,
-              decorSetsContent,
-              coins: 10000
-            });
+        const stripeExternalEventId = sessionId
+          ? `stripe:${sessionId}`
+          : `stripe:raw:${crypto.createHash("sha256").update(rawBody).digest("hex")}`;
+        let purchase;
+        try {
+          purchase = await grantWebhookPurchase(db, {
+            serverId, userId: discordId, coinPackId, specId, specializationsContent, decorSetsContent,
+            idempotencyKey, idempotencyAction: "stripe_checkout",
+            eventSource: "stripe_checkout", externalEventId: stripeExternalEventId
+          });
+        } catch (error) {
+          webhookError("Stripe: Purchase persistence failed", error?.stack ?? String(error));
+          res.writeHead(503, { "content-type": "text/plain" });
+          res.end("purchase persistence unavailable");
+          return;
+        }
+        if (purchase.duplicate) {
+          res.writeHead(200, { "content-type": "text/plain" });
+          res.end("ok");
+          return;
+        }
+        const { grant: result, purchaseId, purchaseKind } = purchase;
         webhookInfo(
           "Stripe: Grant result",
           JSON.stringify({ ok: result.ok, reason: result.reason, purchaseKind, purchaseId, serverId, discordId })
         );
 
         if (result.ok) {
-          upsertPlayer(db, serverId, discordId, player, null, player.schema_version);
-          if (idempotencyKey) {
-            putIdempotentResult(db, {
-              key: idempotencyKey,
-              userId: discordId,
-              action: "stripe_checkout",
-              ttlSeconds: 60 * 60 * 24 * 30,
-              result: { ok: true, purchaseKind, purchaseId }
-            });
-          }
-
           const purchaseName = (() => {
             if (coinPackId) {
               const pack = getStoreCoinPack(coinPackId);
@@ -3150,18 +3166,6 @@ console.log(`[startup] Node.js ${process.version}`);
             const spec = getSpecializationById(specializationsContent, specId);
             return spec?.name ?? specId;
           })();
-          const stripeExternalEventId = sessionId
-            ? `stripe:${sessionId}`
-            : `stripe:raw:${crypto.createHash("sha256").update(rawBody).digest("hex")}`;
-          recordStorePurchaseEvent(db, {
-            source: "stripe_checkout",
-            externalEventId: stripeExternalEventId,
-            userId: discordId,
-            serverId,
-            purchaseId,
-            status: "granted",
-            purchasedAt: Date.now()
-          });
           const purchaseCount = getAllTimeStorePurchaseCount(db, purchaseId);
           await sendDevAlert({
             title: "Stripe Store Purchase Alert!",
@@ -3261,17 +3265,22 @@ console.log(`[startup] Node.js ${process.version}`);
           return;
         }
 
-        let player = getPlayer(db, serverId, votedUserId);
-        if (!player) player = newPlayerProfile(votedUserId);
-
         const rankTopPowerVote = voteConfig.source === VOTE_SOURCES.RANKTOP
           && isRankTopPowerVotePayload(effectiveVotePayload);
-        const voteResult = registerVoteFromSource(player, voteConfig.source, Date.now(), {
-          duplicateWindowMode: voteDuplicateWindowMode,
-          claimMultiplier: rankTopPowerVote ? 4 : undefined
-        });
-        if (!voteResult.duplicate || voteResult.shouldPersistDuplicate) {
-          upsertPlayer(db, serverId, votedUserId, player, null, player.schema_version);
+        let voteResult;
+        try {
+          voteResult = await mutatePlayerWithLock(db, { serverId, userId: votedUserId, createIfMissing: true }, (player) => {
+            const result = registerVoteFromSource(player, voteConfig.source, Date.now(), {
+              duplicateWindowMode: voteDuplicateWindowMode,
+              claimMultiplier: rankTopPowerVote ? 4 : undefined
+            });
+            return { result, save: !result.duplicate || result.shouldPersistDuplicate };
+          });
+        } catch (error) {
+          webhookError(`${voteConfig.label}: Vote persistence failed`, error?.stack ?? String(error));
+          res.writeHead(503, { "content-type": "text/plain" });
+          res.end("vote persistence unavailable");
+          return;
         }
 
         webhookInfo(
@@ -3392,42 +3401,24 @@ console.log(`[startup] Node.js ${process.version}`);
           return;
         }
 
-        let subscriptionPlayer = getPlayer(db, subscriptionServerId, userId);
-        if (!subscriptionPlayer) subscriptionPlayer = newPlayerProfile(userId);
-        const wasActiveBefore = hasActivePerk(subscriptionPlayer, perkId, nowMs);
-
-        const lifecycleResult = applySubscriptionEntitlementEvent(subscriptionPlayer, {
-          perkId,
-          eventType,
-          entitlementId,
-          periodStartAt,
-          periodEndAt,
-          now: nowMs
-        });
-
-        let monthlyGrantResult = { ok: true, granted: false, amount: 0, billingPeriodKey: null };
-        if (lifecycleResult.ok && (eventType === "ENTITLEMENT_CREATE" || eventType === "ENTITLEMENT_UPDATE")) {
-          monthlyGrantResult = applyMonthlySubscriptionCoinGrant(subscriptionPlayer, {
-            perkId,
-            periodStartAt,
-            periodEndAt,
-            now: nowMs
+        let subscription;
+        try {
+          subscription = await applyWebhookSubscription(db, {
+            serverId: subscriptionServerId, userId, perkId, eventType, entitlementId,
+            periodStartAt, periodEndAt, now: nowMs, idempotencyKey: subscriptionIdempotencyKey
           });
+        } catch (error) {
+          webhookError("Discord: Subscription persistence failed", error?.stack ?? String(error));
+          res.writeHead(503, { "content-type": "text/plain" });
+          res.end("subscription persistence unavailable");
+          return;
         }
-
-        const isActiveAfter = hasActivePerk(subscriptionPlayer, perkId, nowMs);
-        const takeoutStarted = perkId === SUBSCRIPTION_PERKS.TAKEOUT_COUNTER
-          && lifecycleResult.ok
-          && !wasActiveBefore
-          && isActiveAfter;
-        const takeoutEnded = perkId === SUBSCRIPTION_PERKS.TAKEOUT_COUNTER
-          && lifecycleResult.ok
-          && wasActiveBefore
-          && !isActiveAfter;
-
-        if (lifecycleResult.ok || monthlyGrantResult.granted) {
-          upsertPlayer(db, subscriptionServerId, userId, subscriptionPlayer, null, subscriptionPlayer.schema_version);
+        if (subscription.duplicate) {
+          res.writeHead(200, { "content-type": "text/plain" });
+          res.end("ok");
+          return;
         }
+        const { lifecycleResult, monthlyGrantResult, isActiveAfter, active, takeoutStarted, takeoutEnded } = subscription;
 
         webhookInfo(
           "Discord: Subscription entitlement result",
@@ -3438,7 +3429,7 @@ console.log(`[startup] Node.js ${process.version}`);
             perkId,
             userId,
             serverId: subscriptionServerId,
-            active: hasActivePerk(subscriptionPlayer, perkId),
+            active,
             monthlyCoinsGranted: monthlyGrantResult.granted ? monthlyGrantResult.amount : 0,
             billingPeriodKey: monthlyGrantResult.billingPeriodKey ?? null
           })
@@ -3454,21 +3445,6 @@ console.log(`[startup] Node.js ${process.version}`);
           lifecycleReason: lifecycleResult.reason ?? null,
           monthlyCoinsGranted: monthlyGrantResult.granted ? monthlyGrantResult.amount : 0,
           billingPeriodKey: monthlyGrantResult.billingPeriodKey ?? null
-        });
-
-        putIdempotentResult(db, {
-          key: subscriptionIdempotencyKey,
-          userId,
-          action: "discord_subscription_entitlement",
-          ttlSeconds: 60 * 60 * 24 * 30,
-          result: {
-            ok: Boolean(lifecycleResult.ok),
-            perkId,
-            eventType,
-            active: hasActivePerk(subscriptionPlayer, perkId),
-            monthlyCoinsGranted: monthlyGrantResult.granted ? monthlyGrantResult.amount : 0,
-            billingPeriodKey: monthlyGrantResult.billingPeriodKey ?? null
-          }
         });
 
         if (takeoutStarted) {
@@ -3534,37 +3510,34 @@ console.log(`[startup] Node.js ${process.version}`);
         return;
       }
 
-      let player = getPlayer(db, serverId, userId);
-      if (!player) player = newPlayerProfile(userId);
-
-      const purchaseId = coinPackId || specId;
-      const purchaseKind = coinPackId ? "coin_pack" : "specialization";
-      const result = coinPackId
-        ? grantStoreCoinPack({ player, coinPackId })
-        : grantStoreBundle({
-            player,
-            specId,
-            specializationsContent,
-            decorSetsContent,
-            coins: 10000
-          });
+      const discordExternalEventId = entitlementId
+        ? `discord:${entitlementId}`
+        : `discord:raw:${crypto.createHash("sha256").update(rawBody).digest("hex")}`;
+      let purchase;
+      try {
+        purchase = await grantWebhookPurchase(db, {
+          serverId, userId, coinPackId, specId, specializationsContent, decorSetsContent,
+          idempotencyKey, idempotencyAction: "discord_entitlement",
+          eventSource: "discord_entitlement", externalEventId: discordExternalEventId
+        });
+      } catch (error) {
+        webhookError("Discord: Purchase persistence failed", error?.stack ?? String(error));
+        res.writeHead(503, { "content-type": "text/plain" });
+        res.end("purchase persistence unavailable");
+        return;
+      }
+      if (purchase.duplicate) {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("ok");
+        return;
+      }
+      const { grant: result, purchaseId, purchaseKind } = purchase;
       webhookInfo(
         "Discord: Grant result",
         JSON.stringify({ ok: result.ok, reason: result.reason, purchaseKind, purchaseId, serverId, userId })
       );
 
       if (result.ok) {
-        upsertPlayer(db, serverId, userId, player, null, player.schema_version);
-        if (idempotencyKey) {
-          putIdempotentResult(db, {
-            key: idempotencyKey,
-            userId,
-            action: "discord_entitlement",
-            ttlSeconds: 60 * 60 * 24 * 30,
-            result: { ok: true, purchaseKind, purchaseId }
-          });
-        }
-
         const purchaseName = (() => {
           if (coinPackId) {
             const pack = getStoreCoinPack(coinPackId);
@@ -3573,18 +3546,6 @@ console.log(`[startup] Node.js ${process.version}`);
           const spec = getSpecializationById(specializationsContent, specId);
           return spec?.name ?? specId;
         })();
-        const discordExternalEventId = entitlementId
-          ? `discord:${entitlementId}`
-          : `discord:raw:${crypto.createHash("sha256").update(rawBody).digest("hex")}`;
-        recordStorePurchaseEvent(db, {
-          source: "discord_entitlement",
-          externalEventId: discordExternalEventId,
-          userId,
-          serverId,
-          purchaseId,
-          status: "granted",
-          purchasedAt: Date.now()
-        });
         const purchaseCount = getAllTimeStorePurchaseCount(db, purchaseId);
         await sendDevAlert({
           title: "Discord Store Purchase Alert!",
@@ -3674,6 +3635,11 @@ console.log(`[startup] Node.js ${process.version}`);
     console.log(`✅ Logged in as ${c.user.tag}`);
     logRankTopEnvDiagnostics({ clientUserId: c.user?.id || "" });
     await deliverPendingCountingMilestoneNotices();
+    void runWithTelemetry("counting_overview", "startup", () => deliverCountingOverview({
+      db, client: c, settings: officialCountingSettings
+    })).catch((error) => {
+      console.error("Counting overview failed:", error?.stack ?? error);
+    });
 
     await applyStartupAvatarIfConfigured(c.user);
 
@@ -3734,6 +3700,9 @@ console.log(`[startup] Node.js ${process.version}`);
     startBotListStatsHeartbeat();
 
     if (officialStatsChannelsEnabled && officialGuildId && !officialStatsChannelRefreshHandle) {
+      void readOfficialCounts(startupCounts).catch((error) => {
+        console.error("❌ Failed to read the official counts at startup:", error?.stack ?? error);
+      });
       officialStatsChannelRefreshHandle = setInterval(() => {
         updateOfficialStatsChannels(null, { reason: "interval" });
       }, officialStatsChannelRefreshIntervalMs);
@@ -3742,6 +3711,7 @@ console.log(`[startup] Node.js ${process.version}`);
 
     startDailyResetScheduler(getKnownServerIds);
     startDailyRewardReminderScheduler(client, getKnownServerIds);
+    startHouseVoteReminderScheduler(client);
     startEventSyncScheduler(getKnownServerIds);
     startGameUpdateScheduler({ client: c });
     startWorkPingScheduler({ client: c });
@@ -3754,6 +3724,7 @@ console.log(`[startup] Node.js ${process.version}`);
       console.error(`Bot health reports are enabled but the alert channel is invalid (${telemetryRoute.reason}); reports will not start.`);
     } else if (telemetryReportsEnabled) {
       startV2TelemetryAlertScheduler({
+        getHealth: () => getHealthSnapshot({ db, client: c }),
         sendAlert: (alert) => sendDevAlert({ ...alert, targetChannelId: telemetryRoute.channelId })
       });
     }
@@ -3989,21 +3960,11 @@ console.log(`[startup] Node.js ${process.version}`);
         // Buttons that update message immediately without database operations
         const skipDeferButtons = cid?.includes("action:shared_order_confirm_complete");
         
-        if (!willShowModal && !skipDeferButtons && !isNoodleStaff) {
+        if (!willShowModal && !skipDeferButtons) {
           const deferStart = performance.now();
-          try {
-            await interaction.deferUpdate();
-            deferMs = performance.now() - deferStart;
-          } catch (e) {
-            deferMs = performance.now() - deferStart;
-            console.error(`Button/select defer failed (age was ${age}ms):`, e?.message);
-            // If defer failed due to unknown interaction, skip processing
-            if (e?.message?.includes("Unknown interaction") || e?.code === 10062) {
-              console.error("Skipping handler - interaction expired");
-              return;
-            }
-            // Continue processing - handler may be able to respond directly
-          }
+          const acknowledged = await deferComponentUpdateOrRespond(interaction, { isMissingAccessError, sendMissingAccessDm });
+          deferMs = performance.now() - deferStart;
+          if (!acknowledged) return;
         }
       }
     }
@@ -4034,10 +3995,7 @@ console.log(`[startup] Node.js ${process.version}`);
           if (!serverId) return interaction.respond([]);
 
           const p = getPlayerLiteOrDefault(serverId, userId);
-          // Include temporary recipes from resilience
-          const permanent = p.known_recipes || [];
-          const temporary = p.resilience?.temp_recipes || [];
-          const known = [...new Set([...permanent, ...temporary])];
+          const known = getAvailableRecipes(p);
 
           const results = known
             .map((id) => {
@@ -4154,6 +4112,8 @@ console.log(`[startup] Node.js ${process.version}`);
         // ✅ Fishing autocomplete (fishing table items)
         if (sub === "fishing" && focused.name === "item") {
           telemetryRoute = "autocomplete:fishing";
+          const serverId = interaction.guildId;
+          if (!serverId || !hasSkillAccess(getPlayerLiteOrDefault(serverId, interaction.user.id), "fishing", { schedule: specialsSchedule, now: Date.now() })) return interaction.respond([]);
           const results = (FISHING_ITEM_IDS ?? [])
             .map(id => ({ id, name: content.items?.[id]?.name ?? id }))
             .filter(x =>
@@ -4246,77 +4206,13 @@ console.log(`[startup] Node.js ${process.version}`);
         if (id.startsWith("noodle-staff:")) {
           telemetryRoute = "component:noodle-staff";
           const result = sanitizeResultEmbeds(await noodleStaffInteractionHandler(interaction));
-          if (result) {
-            if (result.ephemeral) {
-              if (interaction.replied || interaction.deferred) {
-                return await interaction.followUp({ ...result, ephemeral: true });
-              }
-              return await interaction.reply({ ...result, ephemeral: true });
-            }
-            if (interaction.replied || interaction.deferred) {
-              try {
-                return await interaction.editReply(result);
-              } catch (e) {
-                if (isComponentsV2Payload(result) && isInvalidComponentTypeError(e)) {
-                  try {
-                    return await rawWebhookEditOriginal(interaction, result);
-                  } catch {
-                    throw e;
-                  }
-                }
-                throw e;
-              }
-            }
-            try {
-              return await interaction.update(result);
-            } catch (e) {
-              if (isComponentsV2Payload(result) && isInvalidComponentTypeError(e)) {
-                try {
-                  return await rawWebhookEditOriginal(interaction, result);
-                } catch {
-                  throw e;
-                }
-              }
-              throw e;
-            }
-          }
+          if (result) return await sendComponentInteractionPayload(interaction, result);
         }
         if (id.startsWith("noodle-upgrades:")) {
           telemetryRoute = "component:noodle-upgrades";
           const result = sanitizeResultEmbeds(await noodleUpgradesInteractionHandler(interaction));
           if (result) {
-            if (result.ephemeral) {
-              if (interaction.replied || interaction.deferred) {
-                return await interaction.followUp({ ...result, ephemeral: true });
-              }
-              return await interaction.reply({ ...result, ephemeral: true });
-            }
-            if (interaction.replied || interaction.deferred) {
-              try {
-                return await interaction.editReply(result);
-              } catch (e) {
-                if (isComponentsV2Payload(result) && isInvalidComponentTypeError(e)) {
-                  try {
-                    return await rawWebhookEditOriginal(interaction, result);
-                  } catch {
-                    throw e;
-                  }
-                }
-                throw e;
-              }
-            }
-            try {
-              return await interaction.update(result);
-            } catch (e) {
-              if (isComponentsV2Payload(result) && isInvalidComponentTypeError(e)) {
-                try {
-                  return await rawWebhookEditOriginal(interaction, result);
-                } catch {
-                  throw e;
-                }
-              }
-              throw e;
-            }
+            return await sendUpgradesInteractionResult(interaction, result);
           }
         }
       } catch (e) {
@@ -4324,17 +4220,13 @@ console.log(`[startup] Node.js ${process.version}`);
         const detail = e?.stack ?? String(e);
         console.error("NOODLE COMPONENT ERROR:", detail);
         logUserError(interaction, "component_error", detail);
-        // Don't try to respond if interaction is already acknowledged or unknown
-        if (e?.code === 10062 || e?.message?.includes("Unknown interaction") || 
-            e?.message?.includes("already been acknowledged")) {
-          console.log(`⏭️  Skipping error reply - interaction invalid or already handled`);
-          return;
-        }
         try {
           const msg = friendlyErrorMessage(e);
-          await sendInteractionErrorWithFallback(interaction, msg, e);
+          await sendInteractionErrorWithFallback(interaction, msg, e, { isMissingAccessError, sendMissingAccessDm });
           return;
-        } catch {}
+        } catch (replyErr) {
+          console.error("Failed to send component error reply:", replyErr?.message ?? replyErr);
+        }
         return;
       }
     }
@@ -4371,7 +4263,7 @@ console.log(`[startup] Node.js ${process.version}`);
 
       try {
         const msg = friendlyErrorMessage(e);
-        await sendInteractionErrorWithFallback(interaction, msg, e);
+        await sendInteractionErrorWithFallback(interaction, msg, e, { isMissingAccessError, sendMissingAccessDm });
       } catch (replyErr) {
         console.error("❌ Failed to send error reply:", replyErr?.message ?? replyErr);
       }

@@ -83,6 +83,62 @@
       "icon": "event_winter_market",
       "rarity": "seasonal",
       "condition": { "type": "event_only" }
+    },
+    {
+      "badge_id": "event_moonlit_night_market",
+      "name": "Moonlit Night Market Emblem",
+      "icon": "event_moonlit_night_market",
+      "rarity": "seasonal",
+      "condition": { "type": "event_only" }
+    },
+    {
+      "badge_id": "event_foragers_moon",
+      "name": "Forager’s Moon Emblem",
+      "icon": "event_foragers_moon",
+      "rarity": "seasonal",
+      "condition": { "type": "event_only" }
+    },
+    {
+      "badge_id": "event_community_cook_off",
+      "name": "Community Cook-Off Emblem",
+      "icon": "event_community_cook_off",
+      "rarity": "seasonal",
+      "condition": { "type": "event_only" }
+    },
+    {
+      "badge_id": "event_golden_ladle_rush",
+      "name": "Golden Ladle Rush Emblem",
+      "icon": "event_golden_ladle_rush",
+      "rarity": "seasonal",
+      "condition": { "type": "event_only" }
+    },
+    {
+      "badge_id": "event_garden_bloom_festival",
+      "name": "Garden Bloom Festival Emblem",
+      "icon": "event_garden_bloom_festival",
+      "rarity": "seasonal",
+      "condition": { "type": "event_only" }
+    },
+    {
+      "badge_id": "event_brothmakers_weekend",
+      "name": "Brothmaker’s Weekend Emblem",
+      "icon": "event_brothmakers_weekend",
+      "rarity": "seasonal",
+      "condition": { "type": "event_only" }
+    },
+    {
+      "badge_id": "event_shared_table_relay",
+      "name": "Shared Table Relay Emblem",
+      "icon": "event_shared_table_relay",
+      "rarity": "seasonal",
+      "condition": { "type": "event_only" }
+    },
+    {
+      "badge_id": "event_dockside_derby",
+      "name": "Dockside Derby Emblem",
+      "icon": "event_dockside_derby",
+      "rarity": "seasonal",
+      "condition": { "type": "event_only" }
     }
   ],
   "achievement_artwork": {

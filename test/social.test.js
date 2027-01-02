@@ -33,6 +33,7 @@ import {
   leaveParty,
   getParty,
   repairPartyRecord,
+  migratePartyToServer,
   getUserActiveParty,
   transferTip,
   getUserTipStats,
@@ -45,8 +46,6 @@ import {
   MIN_TIP_AMOUNT as _MIN_TIP_AMOUNT,
   MAX_TIP_AMOUNT as _MAX_TIP_AMOUNT
 } from "../src/game/social.js";
-import { getPlayer, upsertPlayer } from "../src/db/index.js";
-import { newPlayerProfile } from "../src/game/player.js";
 import { nowTs } from "../src/util/time.js";
 
 function setupTestDb() {
@@ -180,51 +179,50 @@ test("Party: cannot join full party", dbTestOpts, () => {
   db.close();
 });
 
-test("Shared order: contribution is capped per active member across ingredient types", dbTestOpts, () => {
+test("Shared order: any member can contribute any amount of any ingredient, including an odd total", dbTestOpts, () => {
   const db = setupTestDb();
   const { partyId } = createParty(db, "server1", "leader1", "Test Party");
   joinParty(db, "server1", partyId, "user2");
-  const { sharedOrderId } = createSharedOrder(db, partyId, "recipe1", "server1", 5);
+  joinParty(db, "server1", partyId, "user3");
+  const { sharedOrderId } = createSharedOrder(db, partyId, "butter_noodles", "server1", 5);
 
-  contributeToSharedOrder(db, sharedOrderId, "leader1", "noodles", 3, { totalRequiredUnits: 11 });
-  contributeToSharedOrder(db, sharedOrderId, "leader1", "broth", 3, { totalRequiredUnits: 11 });
-
-  assert.throws(
-    () => contributeToSharedOrder(db, sharedOrderId, "leader1", "toppings", 1, { totalRequiredUnits: 11 }),
-    (error) => error.code === "SHARED_ORDER_MEMBER_CAP"
-  );
+  // 11 total units across three ingredient types with three members: no per-member share or ingredient-type limits.
+  contributeToSharedOrder(db, sharedOrderId, "leader1", "noodles", 3);
+  contributeToSharedOrder(db, sharedOrderId, "leader1", "broth", 3);
+  contributeToSharedOrder(db, sharedOrderId, "leader1", "toppings", 1);
+  contributeToSharedOrder(db, sharedOrderId, "user2", "toppings", 4);
 
   const contributions = getSharedOrderContributions(db, sharedOrderId);
-  assert.equal(contributions.filter((row) => row.user_id === "leader1").reduce((sum, row) => sum + row.quantity, 0), 6);
-  assert.equal(contributions.some((row) => row.ingredient_id === "toppings"), false);
-
-  assert.throws(
-    () => contributeToSharedOrder(db, sharedOrderId, "user2", "toppings", 6, { totalRequiredUnits: 11 }),
-    (error) => error.code === "SHARED_ORDER_MEMBER_CAP"
-  );
-  contributeToSharedOrder(db, sharedOrderId, "user2", "toppings", 5, { totalRequiredUnits: 11 });
-  const completedContributions = getSharedOrderContributions(db, sharedOrderId);
-  assert.equal(completedContributions.length, 3);
-  assert.equal(completedContributions.reduce((sum, row) => sum + row.quantity, 0), 11);
-
-  const player = newPlayerProfile("leader1");
-  player.inv_ingredients.noodles = 10;
-  upsertPlayer(db, "server1", "leader1", player, null, player.schema_version);
-  assert.throws(
-    () => db.transaction(() => {
-      player.inv_ingredients.noodles -= 1;
-      upsertPlayer(db, "server1", "leader1", player, null, player.schema_version);
-      contributeToSharedOrder(db, sharedOrderId, "leader1", "noodles", 1, { totalRequiredUnits: 11 });
-    })(),
-    (error) => error.code === "SHARED_ORDER_MEMBER_CAP"
-  );
-  const storedPlayer = getPlayer(db, "server1", "leader1");
-  assert.equal(storedPlayer.inv_ingredients.noodles, 10);
-  assert.equal(getSharedOrderContributions(db, sharedOrderId)
-    .filter((row) => row.user_id === "leader1")
-    .reduce((sum, row) => sum + row.quantity, 0), 6);
+  assert.equal(contributions.filter((row) => row.user_id === "leader1").reduce((sum, row) => sum + row.quantity, 0), 7);
+  assert.equal(contributions.reduce((sum, row) => sum + row.quantity, 0), 11);
   completeSharedOrder(db, sharedOrderId);
   assert.equal(db.prepare("SELECT status FROM shared_orders WHERE shared_order_id = ?").get(sharedOrderId).status, "completed");
+  db.close();
+});
+
+test("Shared order: one member can cover both ingredients of a 5 + 5 order", dbTestOpts, () => {
+  const db = setupTestDb();
+  const { partyId } = createParty(db, "server1", "leader1", "Test Party");
+  joinParty(db, "server1", partyId, "user2");
+  const { sharedOrderId } = createSharedOrder(db, partyId, "butter_noodles", "server1", 5);
+
+  contributeToSharedOrder(db, sharedOrderId, "user2", "broth", 5);
+  contributeToSharedOrder(db, sharedOrderId, "user2", "noodles", 5);
+
+  const totals = getSharedOrderContributions(db, sharedOrderId).reduce((acc, row) => {
+    acc[row.ingredient_id] = (acc[row.ingredient_id] ?? 0) + row.quantity;
+    return acc;
+  }, {});
+  assert.deepEqual(totals, { broth: 5, noodles: 5 });
+  db.close();
+});
+
+test("Shared order: contributions must be positive whole numbers from active party members", dbTestOpts, () => {
+  const db = setupTestDb();
+  const { partyId } = createParty(db, "server1", "leader1", "Test Party");
+  const { sharedOrderId } = createSharedOrder(db, partyId, "butter_noodles", "server1", 5);
+  assert.throws(() => contributeToSharedOrder(db, sharedOrderId, "leader1", "broth", 0), /Invalid shared order contribution quantity/);
+  assert.throws(() => contributeToSharedOrder(db, sharedOrderId, "stranger", "broth", 1), /Not a member of this party/);
   db.close();
 });
 
@@ -292,6 +290,57 @@ test("Party: getUserActiveParty can be scoped by server", dbTestOpts, () => {
   const invited = inviteUserToParty(db, "server2", server2Party.partyId, "user2");
   assert.equal(invited.partyId, server2Party.partyId);
 
+  db.close();
+});
+
+test("Party migration preserves party ID and member contribution points", dbTestOpts, () => {
+  const db = setupTestDb();
+  const { partyId } = createParty(db, "server1", "leader1", "Moving Party");
+  joinParty(db, "server1", partyId, "user2");
+  const { sharedOrderId } = createSharedOrder(db, partyId, "test_recipe", "server1");
+  contributeToSharedOrder(db, sharedOrderId, "leader1", "broth", 7);
+  completeSharedOrder(db, sharedOrderId);
+
+  const result = migratePartyToServer(db, partyId.slice(0, 8), "server2");
+  const migratedParty = getParty(db, partyId);
+
+  assert.equal(result.migrated, true);
+  assert.equal(result.sourceServerId, "server1");
+  assert.equal(result.targetServerId, "server2");
+  assert.equal(migratedParty.server_id, "server2");
+  assert.deepEqual(migratedParty.members.map(({ user_id, contribution_points }) => [user_id, contribution_points]), [
+    ["leader1", 7],
+    ["user2", 0]
+  ]);
+  db.close();
+});
+
+test("Party migration refuses active shared orders without changing the party", dbTestOpts, () => {
+  const db = setupTestDb();
+  const { partyId } = createParty(db, "server1", "leader1", "Moving Party");
+  createSharedOrder(db, partyId, "test_recipe", "server1");
+
+  assert.throws(
+    () => migratePartyToServer(db, partyId.slice(0, 8), "server2"),
+    /active shared order/
+  );
+  assert.equal(getParty(db, partyId).server_id, "server1");
+  db.close();
+});
+
+test("Party migration refuses members already in a destination party", dbTestOpts, () => {
+  const db = setupTestDb();
+  const { partyId } = createParty(db, "server1", "leader1", "Moving Party");
+  joinParty(db, "server1", partyId, "user2");
+  const { partyId: destinationPartyId } = createParty(db, "server2", "leader2", "Existing Party");
+  joinParty(db, "server2", destinationPartyId, "user2");
+
+  assert.throws(
+    () => migratePartyToServer(db, partyId.slice(0, 8), "server2"),
+    /already belongs to an active party/
+  );
+  assert.equal(getParty(db, partyId).server_id, "server1");
+  assert.equal(getParty(db, destinationPartyId).server_id, "server2");
   db.close();
 });
 

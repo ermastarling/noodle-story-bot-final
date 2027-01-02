@@ -1,5 +1,6 @@
 import { nowTs } from "../util/time.js";
 import { applySxpLevelUp } from "./serve.js";
+import { isEventRewardRecipe } from "./specials.js";
 import { loadEventsContent } from "../content/index.js";
 
 const eventsContentCache = loadEventsContent();
@@ -58,7 +59,8 @@ export function resolveCollectionEntries(collection, contentBundle) {
       return Array.from(new Set([...seasonalAndEventIds, ...eventIds]));
     }
 
-    const allRecipes = Object.values(contentBundle?.recipes ?? {}).filter((r) => r?.recipe_id);
+    // A recipe that only an event rewards must not keep a collection from being completed.
+    const allRecipes = Object.values(contentBundle?.recipes ?? {}).filter((r) => r?.recipe_id && !isEventRewardRecipe(r));
     const baseIds = allRecipes
       .filter((r) => !tier || r?.tier === tier)
       .map((r) => r.recipe_id);
