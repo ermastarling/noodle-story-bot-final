@@ -88,6 +88,7 @@ import {
   getGatherPoints,
   getHarvestPoints,
   getLiveSpecial,
+  getSpecialIngredientCount,
   getSpecialRecipeIds,
   getSpecialStock,
   getNextMonthSpecials,
@@ -380,7 +381,8 @@ import {
   buildSpecialsSchedulePage,
   formatSpecialItemName,
   formatSpecialItemPickerName,
-  formatSpecialOrderName
+  formatSpecialOrderName,
+  formatSpecialPantryName
 } from "../ui/specialsView.js";
 import { buildAchievementsV2Message } from "../ui/achievementsV2.js";
 import { buildProfileBadgesV2Message, getProfileBadgePage } from "../ui/profileBadgesV2.js";
@@ -2417,8 +2419,10 @@ function noodleRecipesMenuRow(userId, { kitchenUnlocked = false, kitchenJustUnlo
     : (kitchenJustUnlocked ? ButtonStyle.Success : ButtonStyle.Secondary);
   const kitchenEmoji = active === "kitchen" && kitchenUnlocked ? getButtonEmoji("refresh") : getButtonEmoji("kitchen");
   const recipesStyle = active === "recipes" ? ButtonStyle.Primary : ButtonStyle.Secondary;
+  // From the Kitchen, Recipes opens on the Broths section, which has a button back.
+  const recipesId = active === "kitchen" ? `noodle:nav:recipes:${userId}:broths` : `noodle:nav:recipes:${userId}`;
   return new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`noodle:nav:recipes:${userId}`).setLabel("Recipes").setEmoji(getButtonEmoji("recipes")).setStyle(recipesStyle),
+    new ButtonBuilder().setCustomId(recipesId).setLabel("Recipes").setEmoji(getButtonEmoji("recipes")).setStyle(recipesStyle),
     new ButtonBuilder().setCustomId(`noodle:nav:regulars:${userId}`).setLabel("Regulars").setEmoji(getButtonEmoji("regulars")).setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`noodle:nav:kitchen:${userId}`)
@@ -9507,7 +9511,8 @@ if (sub === "pantry") {
           const name = getItemNameCached(id);
           const starQty = category === "broth" ? Math.min(qty, getStarBrothCount(p, id)) : 0;
           const starPart = starQty > 0 ? ` ${getIcon("star", "⭐")} (${starQty})` : "";
-          return `• ${formatSpecialItemName(name, id, liveSpecial)}: **${qty}**${starPart}`;
+          const simmered = getSpecialIngredientCount(p, liveSpecial, id);
+          return `• ${formatSpecialPantryName(name, id, liveSpecial, simmered)}: **${qty}**${starPart}`;
         });
       const have = countsByType[category] ?? 0;
       const cap = perTypeCap[category] ?? perTypeCap.topping ?? 0;
@@ -11066,12 +11071,13 @@ if (sub === "recipes") {
   const recipeStart = recipePageIndex * recipesPerPage;
   const recipeSlice = knownLines.slice(recipeStart, recipeStart + recipesPerPage);
 
+  const kitchenUnlocked = getKitchenAccess(p).unlocked;
   let pageTitle = `**Discovered Recipes (${unlockedTotal}/${totalRecipes})**${recipePages > 1 ? ` — Page ${recipePageIndex + 1}/${recipePages}` : ""}`;
   let pageBody = recipeSlice.join("\n\n") || "_None yet._";
   if (isBrothPage) {
     pageTitle = `**Broths (${brothLines.length})**${brothPages > 1 ? ` — Page ${brothPageIndex + 1}/${brothPages}` : ""}`;
     pageBody = [
-      getKitchenAccess(p).unlocked ? null : `${getIcon("lock")} Reach shop level ${KITCHEN_UNLOCK_LEVEL} to unlock the kitchen.`,
+      kitchenUnlocked ? null : `${getIcon("lock")} Reach shop level ${KITCHEN_UNLOCK_LEVEL} to unlock the kitchen.`,
       ...brothLines.slice(brothPageIndex * recipesPerPage, (brothPageIndex + 1) * recipesPerPage)
     ].filter(Boolean).join("\n\n");
   } else if (isCluePage) {
@@ -11126,6 +11132,15 @@ if (sub === "recipes") {
       .setEmoji(getButtonEmoji("scroll"))
       .setStyle(isCluePage ? ButtonStyle.Primary : ButtonStyle.Secondary)
   );
+  if (isBrothPage && kitchenUnlocked) {
+    navButtons.push(
+      new ButtonBuilder()
+        .setCustomId(`noodle:nav:kitchen:${userId}`)
+        .setLabel("Kitchen")
+        .setEmoji(getButtonEmoji("kitchen"))
+        .setStyle(ButtonStyle.Secondary)
+    );
+  }
   const navRow = new ActionRowBuilder().addComponents(...navButtons);
 
   return commit({

@@ -220,7 +220,25 @@ test("Recipes has a Broths section with the Kitchen ingredients of each known br
   assert.match(text(await press(noodleCommand, button(page, "Next").custom_id, userId)), /Clues Collected/);
 
   const beginner = addPlayer({ known_recipes: ["classic_soy_ramen"], shop_level: 5 });
-  assert.match(text(await nav("recipes", beginner, "broths")), /Broths \(1\)[\s\S]*Reach shop level 45/);
+  const locked = await nav("recipes", beginner, "broths");
+  assert.match(text(locked), /Broths \(1\)[\s\S]*Reach shop level 45/);
+  assert.equal(button(locked, "Kitchen"), undefined);
+});
+
+test("the Kitchen's Recipes button opens the Broths section, and every broth page leads back", async () => {
+  const userId = addPlayer({ known_recipes: yearRound });
+  let page = await press(noodleCommand, button(await nav("kitchen", userId), "Recipes").custom_id, userId);
+  const pages = Number(text(page).match(/Broths \(\d+\)\*\* — Page 1\/(\d+)/)[1]);
+  assert.ok(pages > 1);
+  for (let index = 1; index <= pages; index += 1) {
+    assert.match(text(page), new RegExp(`Broths \\(\\d+\\)\\*\\* — Page ${index}/`));
+    assert.match(text(await press(noodleCommand, button(page, "Kitchen").custom_id, userId)), /Kitchen Status/);
+    page = await press(noodleCommand, button(page, "Next").custom_id, userId);
+  }
+  assert.match(text(page), /Clues Collected/);
+  assert.equal(button(page, "Kitchen"), undefined);
+  // The Pantry's Recipes button still opens the first recipe page.
+  assert.match(text(await press(noodleCommand, button(await nav("pantry", userId), "Recipes").custom_id, userId)), /Discovered Recipes/);
 });
 
 test("drop-down menus list their options by name", async () => {

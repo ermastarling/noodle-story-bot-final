@@ -47,8 +47,20 @@ export function formatSpecialRewardSummary(rewards, bundle) {
   ].filter(Boolean).join(" · ");
 }
 
+// Broth events score only the broths a player simmered. The Market sells the same broths, so those items are
+// never marked by name; the Pantry marks the simmered ones.
+function isMarkedItem(itemId, live) {
+  return live?.eligibleItemIds.includes(itemId) === true && live.special.score_source !== SCORE_SOURCES.KITCHEN_BOWLS;
+}
+
 export function formatSpecialItemName(name, itemId, live) {
-  return live?.eligibleItemIds.includes(itemId) ? `${name} ${getIcon(live.special.icon)} Event` : name;
+  return isMarkedItem(itemId, live) ? `${name} ${getIcon(live.special.icon)} Event` : name;
+}
+
+// `simmered` is how many broths of this stack can still score in a broth event.
+export function formatSpecialPantryName(name, itemId, live, simmered) {
+  if (live?.special.score_source !== SCORE_SOURCES.KITCHEN_BOWLS) return formatSpecialItemName(name, itemId, live);
+  return simmered > 0 ? `${name} ${getIcon(live.special.icon)} Event (${simmered})` : name;
 }
 
 // `name` is already formatted, so the marker stays outside its bold text.
@@ -57,7 +69,7 @@ export function formatSpecialOrderName(name, order, live) {
 }
 
 export function formatSpecialItemPickerName(name, itemId, live) {
-  return live?.eligibleItemIds.includes(itemId) ? `${name} ★ Event` : name;
+  return isMarkedItem(itemId, live) ? `${name} ★ Event` : name;
 }
 
 const MAX_LISTED_RECIPES = 5;

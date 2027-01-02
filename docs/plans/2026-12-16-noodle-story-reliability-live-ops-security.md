@@ -904,6 +904,7 @@ Activation gate: calendar, cadence, fixed sequence, full-pool rotation policy, r
 ### Assets and indicators
 
 - Eligible items show `{item_name} {event_icon} Event`; pickers unable to render icons use `{item_name} ★ Event`.
+  - Exception, decided by the maintainer 2027-01-02: in Brothmaker's Weekend the Market, its shopping list and bought broths have no marker, because only simmered broths score. The Pantry marks simmered broths with their number: `{item_name} {event_icon} Event ({count})`.
 - Art assets to create and register in `content/icons.json`:
   - [x] Counting banner — `scene_banner_counting`.
   - [x] Work-ping banner — `scene_banner_work_ping`.
@@ -1661,6 +1662,13 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Linked the Kitchen and the Broths section, and removed the event marker from bought broths (maintainer's requests in the tester run)
+  - Date: 2027-01-02
+  - File(s): `src/commands/noodle.js`, `src/ui/specialsView.js`, `test/menu-pickers.test.js`, `test/specials-events.test.js`, both plans
+  - Change: In the Kitchen, **Recipes** opens the Broths section, and every page of that section has a **Kitchen** button. During Brothmaker's Weekend the Market and its shopping list show no marker, and the Pantry marks only simmered broths that can still score, with their number.
+  - Behavior impact: Scoring is unchanged. **Recipes** in the Pantry still opens the first recipe page. The **Kitchen** button is hidden while the Kitchen is locked. Other events keep their markers, because there the marked items do score.
+  - Risk and mitigation: Navigation and display only. Older open menus keep working, because both button IDs already existed.
+  - Verification: The new checks fail against the previous source. The full suite and the other checks run on the commit with this entry.
 - [x] Made timed orders more common during Golden Ladle Rush (maintainer's request in the tester run)
   - Date: 2027-01-02
   - File(s): `content/specials.json`, `src/game/specials.js`, `src/commands/noodle.js`, `test/specials.test.js`, `test/specials-events.test.js`, both plans

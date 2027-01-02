@@ -302,11 +302,24 @@ test("Brothmaker's Weekend: a new player can simmer, cook and serve an event bro
   const kitchen = await run("simmerer", "kitchen");
   assert.match(kitchen, /temporarily unlocks Kitchen for you/);
   assert.match(await run("simmerer", "event"), /You don't have any event broths yet\./);
+  // Bought broths do not score, so neither the Market nor the bought stock is marked.
+  save("shopper", (player) => {
+    player.orders = { accepted: { BROTH3X1: {
+      accepted_at: Date.now(), expires_at: null,
+      order: { order_id: "BROTH3X1", recipe_id: "classic_soy_ramen", tier: "common", npc_archetype: "sleepy_traveler", is_limited_time: false, speed_window_seconds: 180, order_index: 1 }
+    } } };
+  });
+  const market = await run("shopper", "buy");
+  assert.match(market, /"label":"Soy Broth — /);
+  assert.match(market, /• Soy Broth — need/);
+  assert.doesNotMatch(market, / Event/);
+  assert.match(await run("simmerer", "pantry"), /Soy Broth: \*\*2\*\*/);
   for (let batch = 0; batch < 3; batch += 1) await run("simmerer", "kitchen_start", { strings: { broth_id: "broth_soy" } });
   mock.timers.setTime(live.startsAt + 20 * MINUTE);
   await run("simmerer", "kitchen_collect");
   assert.equal(profile("simmerer").specials.ingredients.broth_soy, 3);
   assert.equal(profile("simmerer").inv_ingredients.broth_soy, 5);
+  assert.match(await run("simmerer", "pantry"), /Soy Broth <:event_brothmakers_weekend:\d+> Event \(3\): \*\*5\*\*/);
   assert.match(await run("simmerer", "event"), /Your recipes that score: Classic Soy Ramen\\nReady to use: Soy Broth × 3/);
 
   await run("simmerer", "cook", { strings: { recipe: "classic_soy_ramen" }, integers: { quantity: 5 } });

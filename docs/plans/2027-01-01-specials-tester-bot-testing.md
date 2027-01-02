@@ -23,7 +23,7 @@ Progress: `[ ]` not started, `[~]` in progress, `[x]` complete, `[!]` blocked.
 
 ## Test calendar
 
-The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the repository on purpose. It is the real content with other dates. Every event runs for 30 minutes, in the order below. Garden Bloom is last and runs for 75 minutes, because Scallions need an hour to grow. The round repeats twice: the second starts at 10:45 pm and the third at 3:30 am, in the same order.
+The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the repository on purpose. It is the real content with other dates. Every event runs for 30 minutes, in the order below. Garden Bloom is last and runs for 75 minutes, because Scallions need an hour to grow. Brothmaker's Weekend has a second slot of one hour at 10:45 pm, because there was not enough time to gather ingredients in the first one. The round then repeats twice, from 11:45 pm and from 4:30 am, in the same order.
 
 | Pacific, January 1 | UTC, January 2 | Event |
 |---|---|---|
@@ -35,6 +35,7 @@ The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the r
 | 8:30–9:00 pm | 04:30–05:00 | Shared Table Relay |
 | 9:00–9:30 pm | 05:00–05:30 | Dockside Derby |
 | 9:30–10:45 pm | 05:30–06:45 | Garden Bloom Festival |
+| 10:45–11:45 pm | 06:45–07:45 | Brothmaker's Weekend, second slot |
 
 ## Phase 0 - Set up the tester bot
 
@@ -99,8 +100,9 @@ No slash command changes in #280, so the live bot needs no new registration.
 
 Write down the time, the account, what you pressed and what you saw.
 
+- [~] 2027-01-01, Brothmaker's Weekend: it was hard to see which broths can be made, and the marker on broths in the Market suggested that buying them scores. The Kitchen's **Recipes** button now opens the broth recipes, with a **Kitchen** button back. Only simmered broths are marked, in the Pantry. The event itself is tested in the second slot.
 - [x] 2027-01-01, Moonlit Night Market: the five-point reward could be claimed during the event. The maintainer wants every event reward to wait for the end and to be claimed together, with progress-only cards during the event. Changed in #280 with tests.
-- [x] 2027-01-01, Golden Ladle Rush: every order of a batch scored, and a timed order could not be recognised before accepting it. Now only timed orders score, and they have the event marker while the event runs. The maintainer confirmed both, and asked for more timed orders during the event: half of the board instead of one in five.
+- [x] 2027-01-01, Golden Ladle Rush: every order of a batch scored, and a timed order could not be recognised before accepting it. Now only timed orders score, and they have the event marker while the event runs. The maintainer confirmed both, and asked for more timed orders during the event: half of the board instead of one in five. The maintainer approved that amount.
 - [x] 2027-01-01, claiming: the maintainer confirmed that the button disappears when everything fits, and that one claim pays two events.
 - [x] 2027-01-01, Forager's Moon: the maintainer confirmed the forage fix, the results and the message about pantry space. With a full pantry, the button changed from **Claim Rewards** to **Claim Reward** on the open page, so the page does refresh with the click.
 - [x] 2027-01-01, Forager's Moon: **Forage Stroll** returned the same finds on every trip of a day. The saved trips of all three accounts confirm it. The roll was seeded with the player and the day since the first version of the game, so the live bot has it too, and a player whose finds held no marked item could not score with it all day. Each trip now has its own roll, like fishing.
