@@ -1668,7 +1668,7 @@ Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliabil
   - File(s): `test/specials-events.test.js`
   - Change: The Gardener's auto-harvest already gave one point per emptied featured plot, but no test covered it. The test checks the Forage and Garden menus, a crop that is not featured, no points outside the event, and no auto-harvest with temporary Garden access.
   - Behavior impact: None.
-  - Verification: The test fails when the auto-harvest credit is removed. RESULT
+  - Verification: The test fails when the auto-harvest credit is removed. On a clean clone, all checks and the full suite pass (990 passed, 0 failed).
 
 - [x] Quieter console: menus in channels the bot can't access, and the giveaway check
   - Timestamp: 2027-01-02 07:43 UTC
