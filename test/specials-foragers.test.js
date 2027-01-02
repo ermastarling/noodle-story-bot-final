@@ -120,7 +120,7 @@ test("other ingredients and a full pantry earn nothing, and a failed save undoes
   assert.equal(score("full"), 0);
 });
 
-test("five finds earn the participation reward without the exclusive recipe", async () => {
+test("five finds reach the milestone, and the reward waits for the end of the event", async () => {
   for (const [userId, finds] of [["leader", 6], ["second", 5], ["winter-cook", 5], ["full-stack", 5]]) {
     save(userId, (player) => {
       if (userId === "winter-cook") player.known_recipes = ["classic_soy_ramen", "winter_hearth_noodles"];
@@ -132,13 +132,9 @@ test("five finds earn the participation reward without the exclusive recipe", as
     }
     assert.equal(score(userId), finds);
     assert.match(fifth, /Forager’s Moon participation milestone reached!/);
-    assert.match(fifth, /750c · 1500 SXP · Night Herbs × 10 · Ember Peppers × 10/);
-    const outcome = await claim(userId);
-    assert.equal(outcome.status, "claimed");
-    assert.deepEqual(outcome.items, { night_herbs: 10, ember_peppers: 10 });
-    for (const recipeId of ["herb_hill_udon", "hot_pepper_ramen"]) assert.ok(profile(userId).known_recipes.includes(recipeId));
-    assert.ok(!profile(userId).known_recipes.includes(EXCLUSIVE));
-    assert.equal((await claim(userId)).status, "already_claimed");
+    assert.doesNotMatch(fifth, /to claim/);
+    assert.equal((await claim(userId)).status, "none");
+    assert.equal(profile(userId).inv_ingredients.night_herbs ?? 0, 0);
   }
 });
 
@@ -148,9 +144,9 @@ test("ranks 1 to 5 receive Star Anise and the exclusive recipe, also with anothe
     const outcome = await claim(userId);
     // First place also wins the badge.
     assert.deepEqual(outcome.badges.map((badge) => badge.badge_id), userId === "leader" ? ["event_foragers_moon"] : []);
-    assert.deepEqual(outcome.items, { star_anise: 10, black_garlic: 10, dew_greens: 10, petal_garnish: 10 });
+    assert.deepEqual(outcome.items, { night_herbs: 10, ember_peppers: 10, star_anise: 10, black_garlic: 10, dew_greens: 10, petal_garnish: 10 });
     assert.ok(outcome.recipeGrants[0].recipes.includes(EXCLUSIVE));
-    for (const recipeId of ["mushroom_miso", "braised_tofu_miso", EXCLUSIVE]) assert.ok(profile(userId).known_recipes.includes(recipeId));
+    for (const recipeId of ["herb_hill_udon", "hot_pepper_ramen", "mushroom_miso", "braised_tofu_miso", EXCLUSIVE]) assert.ok(profile(userId).known_recipes.includes(recipeId));
     assert.equal((await claim(userId)).status, "already_claimed");
     assert.equal(profile(userId).known_recipes.filter((id) => id === EXCLUSIVE).length, 1);
   }

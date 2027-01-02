@@ -272,10 +272,10 @@ test("a grant is split by both the category and the stack limit", () => {
 });
 
 test("milestone cards appear once, when the score passes each milestone", () => {
-  const cards = (before, after) => buildSpecialMilestoneCards({ live: first, before, after, rewardSummary: "750c" });
+  const cards = (before, after) => buildSpecialMilestoneCards({ live: first, before, after });
   assert.equal(cards(0, 4).length, 0);
   const [participation] = cards(4, 6);
-  assert.equal(participation.details[0], "**Moonlit Night Market participation milestone reached!** Your reward is ready to claim: 750c\nOpen `/noodle event` to claim it. Your event progress is currently 6/15.");
+  assert.equal(participation.details[0], "**Moonlit Night Market participation milestone reached!** Your event progress is currently 6/15.");
   assert.equal(cards(5, 14).length, 0);
   assert.match(cards(14, 15)[0].details[0], /You have 15 event points\. Keep going! The next milestone is 30\./);
   assert.equal(cards(29, 31)[0].details[0], "**Moonlit Night Market progress milestone reached!** You have 31 event points.");
@@ -288,7 +288,8 @@ test("event pages use the event banner and the approved states", () => {
   const live = render(buildSpecialsPage({ userId: "1", live: first, standing: { score: 6, rank: 2 }, claimableCount: 1, showLeaderboard: true, bundle }));
   assert.match(live, /scene_banner_event_moonlit_night_market\.png/);
   assert.match(live, /Ends <t:1799049600:f>\./);
-  assert.match(live, /Points eligible: Wheat Noodles, Ramen Noodles, Rich Stock, Grilled Chicken, Sesame Oil/);
+  assert.match(live, /\*\*Scoring rules:\*\* One point for each bowl/);
+  assert.match(live, /\*\*Points eligible:\*\* Wheat Noodles, Ramen Noodles, Rich Stock, Grilled Chicken, Sesame Oil/);
   assert.match(live, /You don't have any event ingredients yet\./);
   assert.match(live, /"style":3,"label":"Claim Reward"/);
   assert.doesNotMatch(render(buildSpecialsPage({ userId: "1", live: first, standing: { score: 4, rank: 2 }, bundle })), /Claim Reward/);
@@ -301,7 +302,7 @@ test("event pages use the event banner and the approved states", () => {
   assert.deepEqual(card.details, ["**Moonlit Night Market has ended!**", "You finished 12th with 3 points."]);
   const cards = JSON.stringify(buildComponentsV2PayloadWithNoticeCards({
     mainComponents: [{ type: 10, content: "Done" }],
-    notices: [card, ...buildSpecialMilestoneCards({ live: first, before: 4, after: 5, rewardSummary: "750c" })],
+    notices: [card, ...buildSpecialMilestoneCards({ live: first, before: 4, after: 5 })],
     ownerId: "1"
   }));
   assert.equal(cards.match(/scene_banner_event_moonlit_night_market\.png/g)?.length, 2);
@@ -322,7 +323,7 @@ test("the fullest event message stays inside Discord's limits", () => {
     mainComponents: [...page, ...navigation],
     notices: [
       buildSpecialEndedCard({ eventName: first.special.name, scoreName: "points", score: 12345, rank: 1, rewards }, bundle),
-      ...buildSpecialMilestoneCards({ live: first, before: 0, after: 16, rewardSummary: "x".repeat(200) })
+      ...buildSpecialMilestoneCards({ live: first, before: 0, after: 16 })
     ],
     ownerId: "1".repeat(20)
   });
@@ -422,7 +423,7 @@ test("the Forager's Moon page shows what the player can forage", () => {
   }));
   const starter = render(["scallions"]);
   assert.match(starter, /scene_banner_event_foragers_moon\.png/);
-  assert.match(starter, /Scoring rules: One point each time you forage and find an eligible ingredient\.\\nPoints eligible: Scallions, Carrots, Citrus Slices, Dew Greens, Black Garlic/);
+  assert.match(starter, /\*\*Scoring rules:\*\* One point each time you forage and find an eligible ingredient\.\\n\*\*Points eligible:\*\* Scallions, Carrots, Citrus Slices, Dew Greens, Black Garlic/);
   assert.match(starter, /You can forage: Scallions\\nLearn recipes that use the other eligible ingredients/);
   assert.match(starter, /"label":"Forage","custom_id":"noodle:nav:forage:1"/);
   assert.doesNotMatch(starter, /"label":"Buy"|event ingredients yet/);
@@ -517,7 +518,7 @@ test("every event page names its scoring rule, goal and the menu to open", () =>
     }));
     assert.ok(page.includes(`"custom_id":"${customId}"`), eventId);
     assert.ok(page.includes(live.special.scoring_rule), eventId);
-    assert.match(page, /Points eligible: [A-Z]/);
+    assert.match(page, /\*\*Points eligible:\*\* [A-Z]/);
     assert.doesNotMatch(page, /undefined|null/);
     assert.equal(/Your server's goal: \*\*12\/60\*\*/.test(page), eventId === "community_cook_off");
   }

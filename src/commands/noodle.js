@@ -887,7 +887,7 @@ function enqueuePersistentV2NoticeCards(player, notices = []) {
 
 // Saves event points and queues milestone cards. Runs inside the transaction of the action that earned them.
 function awardSpecial(player, options) {
-  enqueuePersistentV2NoticeCards(player, creditSpecialPoints(db, player, { ...options, bundle: content }));
+  enqueuePersistentV2NoticeCards(player, creditSpecialPoints(db, options));
 }
 
 function resolvePersistentV2NoticeCards(player, menuKey) {

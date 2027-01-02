@@ -4528,8 +4528,8 @@ async function handleComponent(interaction) {
                 type: "serve", amount: servings, recipeTier
               }, completedAt, questOptions);
               applySxpLevelUp(player);
-              const cards = creditSpecialPoints(db, player, {
-                live: liveSpecial, serverId, userId: contributorId, points: specialPoints, now: completedAt, bundle: content
+              const cards = creditSpecialPoints(db, {
+                live: liveSpecial, serverId, userId: contributorId, points: specialPoints, now: completedAt
               });
               for (const card of cards) queuePersistentV2NoticeCard(player, card);
               upsertPlayer(db, serverId, contributorId, player, null, player.schema_version);

@@ -139,7 +139,12 @@ test("cooking carries event stock onto the bowls and serving them reaches the mi
   const reply = await run(userId, "serve", { strings: { order_id: accept(userId, 5) } });
   assert.equal(score(userId), 5);
   assert.match(reply, /participation milestone reached!/);
-  assert.match(reply, /750c · 1500 SXP · Glowing Miso Broth × 10 · Hand-Pulled Noodles × 10/);
+  assert.doesNotMatch(reply, /to claim/);
+  // The reward waits for the end of the event, also for a claim button from an older message.
+  assert.doesNotMatch(await run(userId, "event"), /special_claim/);
+  const early = await claimSpecialRewards(db, { serverId: guildId, userId, bundle, badges, getEffects: () => ({}) });
+  assert.equal(early.status, "none");
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM special_claims").get().n, 0);
 });
 
 test("multi-buy and Prep Chef purchases are tracked like a single purchase", async () => {
@@ -255,32 +260,6 @@ test("Take Out Counter serves score once per interaction", async () => {
   assert.equal(profile(userId).inv_bowls.slow_simmered_noodles.qty, 1);
 });
 
-test("participation is claimable during the event and full stacks keep the rest", async () => {
-  const claim = () => claimSpecialRewards(db, { serverId: guildId, userId: "cook", bundle, badges, getEffects: () => ({}) });
-  const before = profile("cook");
-  before.inv_ingredients = { noodles_thick: 44 };
-  upsertPlayer(db, guildId, "cook", before, null, before.schema_version);
-  const [first, concurrent] = await Promise.all([claim(), claim()]);
-  assert.equal(first.status, "claimed");
-  assert.equal(first.pending, true);
-  assert.deepEqual(first.items, { broth_glowing_miso: 10, noodles_hand_pulled: 6 });
-  assert.deepEqual(first.recipeGrants, [{ eventName: "Moonlit Night Market", recipes: ["moonlit_miso"] }]);
-  assert.equal(concurrent.status, "no_room");
-  let player = profile("cook");
-  assert.equal(player.coins, before.coins + 750);
-  assert.equal(player.sxp_total, before.sxp_total + 1500);
-  player.inv_ingredients.noodles_thick = 0;
-  upsertPlayer(db, guildId, "cook", player, null, player.schema_version);
-  const rest = await claim();
-  assert.deepEqual(rest.items, { noodles_hand_pulled: 4 });
-  assert.equal(rest.coins, 0);
-  assert.equal(rest.pending, false);
-  assert.equal((await claim()).status, "already_claimed");
-  player = profile("cook");
-  assert.equal(player.coins, before.coins + 750);
-  assert.equal(player.inv_ingredients.noodles_hand_pulled, 10);
-});
-
 test("closing the event freezes dense ranks, rewards every tie and shows one result card", async () => {
   const storageServerId = getPlayerStorageServerId(guildId);
   const add = db.prepare("INSERT INTO special_scores VALUES (?,?,?,?,?)");
@@ -323,7 +302,41 @@ test("closing the event freezes dense ranks, rewards every tie and shows one res
   const claimed = await claimSpecialRewards(db, { serverId: guildId, userId: "tie-a", bundle, badges, getEffects: () => ({ ingredient_capacity: 200 }) });
   assert.equal(claimed.coins, 3750);
   assert.equal(claimed.pending, false);
-  assert.deepEqual(claimed.recipeGrants.map((entry) => entry.recipes), [["moonlit_miso"], ["spicy_black_garlic_ramen", "ember_spice_ramen", "mist_garden_udon", "brisket_rich_ramen"]]);
+  assert.deepEqual(claimed.recipeGrants.map((entry) => entry.recipes), [["moonlit_miso", "spicy_black_garlic_ramen", "ember_spice_ramen", "mist_garden_udon", "brisket_rich_ramen"]]);
+});
+
+test("the participation reward is paid after the event and full stacks keep the rest", async () => {
+  const claim = () => claimSpecialRewards(db, { serverId: guildId, userId: "cook", bundle, badges, getEffects: () => ({}) });
+  const before = profile("cook");
+  before.inv_ingredients = { noodles_thick: 44 };
+  upsertPlayer(db, guildId, "cook", before, null, before.schema_version);
+  const [first, concurrent] = await Promise.all([claim(), claim()]);
+  assert.equal(first.status, "claimed");
+  assert.equal(first.pending, true);
+  assert.deepEqual(first.items, { broth_glowing_miso: 10, noodles_hand_pulled: 6 });
+  assert.deepEqual(first.recipeGrants, [{ instanceId, eventName: "Moonlit Night Market", recipes: ["moonlit_miso"] }]);
+  assert.equal(concurrent.status, "no_room");
+  let player = profile("cook");
+  assert.equal(player.coins, before.coins + 750);
+  assert.equal(player.sxp_total, before.sxp_total + 1500);
+  player.inv_ingredients.noodles_thick = 0;
+  upsertPlayer(db, guildId, "cook", player, null, player.schema_version);
+  const rest = await claim();
+  assert.deepEqual(rest.items, { noodles_hand_pulled: 4 });
+  assert.equal(rest.coins, 0);
+  assert.equal(rest.pending, false);
+  assert.equal((await claim()).status, "already_claimed");
+  player = profile("cook");
+  assert.equal(player.coins, before.coins + 750);
+  assert.equal(player.inv_ingredients.noodles_hand_pulled, 10);
+});
+
+test("a participation reward claimed before the event ended is not paid again", async () => {
+  const claimed = JSON.stringify({ coins: 750, sxp: 1500, rep: 0, items: {} });
+  db.prepare(`INSERT INTO special_claims (instance_id,server_id,user_id,component,reward_json,pending_items_json,claimed_at,completed_at)
+    VALUES (?,?,?,'participation',?,'{}',1,1)`).run(instanceId, getPlayerStorageServerId(guildId), "tie-b", claimed);
+  const outcome = await claimSpecialRewards(db, { serverId: guildId, userId: "tie-b", bundle, badges, getEffects: () => ({ ingredient_capacity: 200 }) });
+  assert.equal(outcome.coins, 3000);
 });
 
 test("first place gets the event badge once through the claim button", async () => {

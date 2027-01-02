@@ -56,7 +56,6 @@ export function formatSpecialItemPickerName(name, itemId, live) {
 }
 
 const MAX_LISTED_RECIPES = 5;
-const NUMBER_WORDS = { 5: "five" };
 
 // Tells the player which of their recipes score and what to do next.
 function buildScoringHelp({ live, recipeNames, stock, bundle }) {
@@ -148,7 +147,7 @@ export function buildSpecialsPage({ userId, live = null, next = null, standing =
   return [
     text(`## Live Story Special: ${special.name}`),
     text(`✨ **${special.name} is live!**\n*${special.tagline}*\n${special.description}\nEnds ${formatSpecialDate(live.endsAt)}.`),
-    text(`Scoring rules: ${special.scoring_rule}\nPoints eligible: ${eligible}`),
+    text(`**Scoring rules:** ${special.scoring_rule}\n**Points eligible:** ${eligible}`),
     ...(help ? [text(help)] : []),
     text([
       community ? `Your server's goal: **${community.score}/${community.target}**` : "",
@@ -196,7 +195,8 @@ export function buildSpecialsLeaderboardPage({ userId, eventName, leaderboard, s
 /* ---------------- Notice cards ---------------- */
 // A title that names an event is replaced by its banner, so the details repeat the headline.
 
-export function buildSpecialMilestoneCards({ live, before, after, rewardSummary }) {
+// Progress only: rewards are paid after the event, so no card mentions them while it runs.
+export function buildSpecialMilestoneCards({ live, before, after }) {
   const name = live.special.name;
   const title = `Live Story Special: ${name}`;
   const cards = [];
@@ -204,7 +204,7 @@ export function buildSpecialMilestoneCards({ live, before, after, rewardSummary 
     const next = live.milestones.find((milestone) => milestone > after);
     cards.push({
       title,
-      details: [`**${name} participation milestone reached!** Your reward is ready to claim: ${rewardSummary}\nOpen \`/noodle event\` to claim it. Your event progress is currently ${after}${next ? `/${next}` : ""}.`],
+      details: [`**${name} participation milestone reached!** Your event progress is currently ${after}${next ? `/${next}` : ""}.`],
       tone: "success"
     });
   }
@@ -234,13 +234,10 @@ export function buildSpecialEndedCard(result, bundle) {
   };
 }
 
-export function buildSpecialCommunityCard(goal, bundle) {
+export function buildSpecialCommunityCard(goal) {
   return {
     title: `Live Story Special: ${goal.eventName}`,
-    details: [
-      `**${goal.eventName} goal reached!** Your server reached ${goal.score}/${goal.target}.\n`
-        + `Shop owners with at least ${NUMBER_WORDS[goal.minimum] ?? goal.minimum} qualifying actions can claim ${formatSpecialRewardSummary([goal.reward], bundle)}! Open \`/noodle event\` to claim it.`
-    ],
+    details: [`**${goal.eventName} goal reached!** Your server reached ${goal.score}/${goal.target}.`],
     tone: "success"
   };
 }

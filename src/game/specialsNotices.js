@@ -4,20 +4,17 @@ import {
   buildSpecialCommunityCard,
   buildSpecialEndedCard,
   buildSpecialMilestoneCards,
-  buildSpecialTrialCard,
-  formatSpecialRewardSummary
+  buildSpecialTrialCard
 } from "../ui/specialsView.js";
 import { prepareSpecialTrial, takeTrialPayouts, takeTrialStart } from "./specialTrial.js";
 import { getLiveSpecial } from "./specials.js";
-import { awardSpecialPoints, getParticipationReward, settleReward, takeCommunityGoals, takeEndedSpecialResults } from "./specialsLedger.js";
+import { awardSpecialPoints, takeCommunityGoals, takeEndedSpecialResults } from "./specialsLedger.js";
 import { specialsSchedule } from "./specialsSchedule.js";
 
 // Saves event points and returns the milestone cards to queue.
-export function creditSpecialPoints(db, player, { live, serverId, userId, points, now, bundle }) {
+export function creditSpecialPoints(db, { live, serverId, userId, points, now }) {
   const score = awardSpecialPoints(db, { live, serverId, userId, points, now });
-  if (!score) return [];
-  const rewardSummary = formatSpecialRewardSummary([settleReward(player, getParticipationReward(live))], bundle);
-  return buildSpecialMilestoneCards({ live, ...score, rewardSummary });
+  return score ? buildSpecialMilestoneCards({ live, ...score }) : [];
 }
 
 // Cards for everything that happened since the player's last request: ended events, a finished skill
@@ -34,13 +31,13 @@ export function takeSpecialNotices(db, player, { serverId, userId, now, bundle }
     else ended.push({ eventName, rank: null, rewards: [{ coins }] });
   }
   const started = takeTrialStart(player, live);
-  const goals = takeCommunityGoals(db, player, { serverId, userId, now });
+  const goals = takeCommunityGoals(db, { serverId, userId, now });
   return {
     changed: Boolean(payouts.length || started || ended.length || goals.length),
     cards: [
       ...ended.map((entry) => buildSpecialEndedCard(entry, bundle)),
       ...(started ? [buildSpecialTrialCard(started)] : []),
-      ...goals.map((goal) => buildSpecialCommunityCard(goal, bundle))
+      ...goals.map(buildSpecialCommunityCard)
     ]
   };
 }

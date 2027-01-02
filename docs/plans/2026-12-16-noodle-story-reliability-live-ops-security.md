@@ -96,7 +96,7 @@ The `v0-7-1` post announces Specials, Courier, counting and settings. Maintainer
 - Courier levels increase how many matching orders one Courier action can automatically serve; the approved per-level batch size is recorded in §6.
 - The Courier button uses its green/success style whenever at least one cooked bowl matches an order on the current menu; do not print a remaining-match count or prompt.
 - In normal cooking flow, the Serve button uses green/success style whenever at least one accepted order has a cooked bowl ready to serve.
-- Event rewards use the confirmed amount table below and remain claimable until claimed.
+- Event rewards use the confirmed amount table below. None can be claimed while the event runs: the five-point, community and rank rewards become claimable together when it ends, and stay claimable until claimed (changed by the maintainer 2027-01-01). Cards shown during the event tell progress only.
 - The daily order board menu can be cleared, which returns the order board to every discovered recipe (requested 2026-12-31; rules and copy in 2I and §3).
 - Social commands build containers directly instead of building an embed and converting it (requested 2026-12-31; 2J).
 - Counting overview posts once on the next startup after this feature's deployment, then is not posted again on later startups or deployments. Reconcile or retry a failed or uncertain initial delivery only under Contract 3.
@@ -369,7 +369,7 @@ Event names, taglines, descriptions:
 {description}  
 Ends {ends_at}.` (`{ends_at}` is a Discord timestamp, like the season dates; changed 2026-12-31 at the maintainer's request)
     - [x] Approved
-  - Scoring block: `Scoring rules: {scoring_rule}` and `Points eligible: {eligible_item_or_action_list}`.
+  - Scoring block: `**Scoring rules:** {scoring_rule}` and `**Points eligible:** {eligible_item_or_action_list}` (labels bold since 2027-01-01).
     - [x] Approved
   - No-active state: `No Story Special is live right now.`
     - [x] Approved
@@ -381,9 +381,8 @@ Ends {ends_at}.` (`{ends_at}` is a Discord timestamp, like the season dates; cha
     - [x] Approved individually before implementation
 
 - **Event notices and claims**
-  - Five-point: `**{event_name} participation milestone reached!** Your reward is ready to claim: {reward_summary}  
-Open ``/noodle event`` to claim it. Your event progress is currently {score}/{next_milestone}.`
-    - [x] Approved
+  - Five-point: `**{event_name} participation milestone reached!** Your event progress is currently {score}/{next_milestone}.`
+    - [x] Approved; the reward and claim text was removed at the maintainer's request on 2027-01-01
     - Delivery:
       - [x] Notice card
       - [ ] Ephemeral notice
@@ -398,9 +397,8 @@ Open ``/noodle event`` to claim it. Your event progress is currently {score}/{ne
       - [x] Notice card
       - [ ] Ephemeral notice
       - [ ] Edit current player container
-  - Community: `**{event_name} goal reached!** Your server reached {guild_score}/{guild_target}.  
-Shop owners with at least five qualifying actions can claim {community_reward_summary}! Open ``/noodle event`` to claim it.`
-    - [x] Approved
+  - Community: `**{event_name} goal reached!** Your server reached {guild_score}/{guild_target}.`
+    - [x] Approved; the reward and claim text was removed at the maintainer's request on 2027-01-01
     - Delivery:
       - [x] Notice card
       - [ ] Ephemeral notice
@@ -1470,7 +1468,7 @@ Implementation notes (2027-01-01):
   - Mixed batches: the batch keeps its share of event portions, rounded down, and the best-quality bowls carry it. An ingredient kept by a save roll still counts for the bowl it was used in.
   - Bundles: 6 of the 12 rare Market items can be covered by recipes that work all year without Fishing. Three are used only by out-of-season recipes and three only by Fishing recipes. Small is Glowing Miso Broth and Hand-Pulled Noodles; standard is Black Garlic Broth, Fire Broth, Floral Broth and Brisket, so a player who earns both receives six different items.
   - First place receives the event badge. All eight Special badges are in `content/badges.json`, named `{event name} Emblem` like the seasonal ones, and content validation rejects a Special without its badge. A repeat winner receives a recipe clue, or 500 coins when no clue is available.
-  - Every player starts with Classic Soy Ramen, which always uses a featured item, so everyone can score. A profile without any learned recipe already receives it. The event page lists the player's scoring recipes and event stock, and has a Buy button. Its claim button appears only while there is a reward to claim, and the open page is refreshed when the player claims. A bowl with several featured ingredients counts once.
+  - Every player starts with Classic Soy Ramen, which always uses a featured item, so everyone can score. A profile without any learned recipe already receives it. The event page lists the player's scoring recipes and event stock, and has a Buy button. Its claim button appears only after an event, while there is a reward to claim, and the open page is refreshed when the player claims. A bowl with several featured ingredients counts once.
   - Results are frozen and result cards are queued the next time any player uses the bot after the event ends, so no new scheduled job is needed.
   - The seasonal event's details moved from `/noodle event` to `/noodle season`.
   - Wording approved by the maintainer 2026-12-31:

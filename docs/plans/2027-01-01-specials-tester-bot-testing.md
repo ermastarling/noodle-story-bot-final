@@ -59,19 +59,18 @@ Exit criteria: every event has its items [x], or an entry under Findings
 
 For every event:
 - [ ] The Events page shows the name, banner, rule, time left, score and rank. There is no claim button yet.
-- [ ] Five points bring one milestone card. The claim button appears, is green, and disappears after the claim.
-- [ ] The five-point reward is 750c, 1,500 SXP and two items, ten of each.
-- [ ] After the end, the next command shows one result card. First place, which needs only one point if nobody else plays, can claim 5,000c, 7,500 SXP, 500 REP, the event's emblem badge and four items, ten of each.
+- [ ] Five points bring one milestone card. It tells the progress only, and there is still no claim button.
+- [ ] After the end, the next command shows one result card with all rewards added up, and a green claim button appears. One claim pays everything, and the button then disappears. The five-point reward in that total is 750c, 1,500 SXP and two items, ten of each. First place, which needs only one point if nobody else plays, can claim 5,000c, 7,500 SXP, 500 REP, the event's emblem badge and four items, ten of each.
 
 Each event:
 - [ ] **Moonlit Night Market:** buy a marked item, cook with it, serve it: one point. A bowl made only from older stock gives none.
 - [ ] **Forager's Moon:** forage a marked item: one point per trip. There is a five-minute wait between trips, so start at once to reach five points in 30 minutes.
-- [ ] **Community Cook-Off:** the goal starts at 0/25. Every bowl served adds one. At 25 the goal card appears, and the community reward is 2,000c, 3,000 SXP, 200 REP and six items.
+- [ ] **Community Cook-Off:** the goal starts at 0/25. Every bowl served adds one. At 25 the goal card appears. The community reward of 2,000c, 3,000 SXP, 200 REP and six items is part of the total after the end.
 - [ ] **Golden Ladle Rush:** each accepted order served gives one point. An expired order gives none.
 - [ ] **Garden Bloom Festival:** below level 25 a card says that the Garden is unlocked for now, with five Scallion seeds and five compost bags. Plant all five at once; they take one hour. Do Phase 2 while they grow. Each emptied plot gives one point. Garden upgrades stay locked.
   - [ ] After the end, the harvested Scallions are paid out at 25c per five, even some hours later, and the Garden is locked again.
 - [ ] **Brothmaker's Weekend:** below level 45 the Kitchen is unlocked for now. A broth takes 15 minutes, so start one in the first minutes. Cooking with it and serving the bowl gives one point. At least one broth is paid out after the end.
-- [ ] **Shared Table Relay:** A starts a shared order, A and B both add ingredients, A completes it: one point for each. Claiming the five-point reward needs five orders; one or two are enough to check the score.
+- [ ] **Shared Table Relay:** A starts a shared order, A and B both add ingredients, A completes it: one point for each. The five-point milestone needs five orders; one or two are enough to check the score.
 - [ ] **Dockside Derby:** below level 65 Fishing is unlocked for now. Each trip with a marked catch gives one point. No fish recipe is learned, and the reward has no fish. Caught fish are paid out after the end.
 
 ## Phase 2 - News and the update post
@@ -100,7 +99,9 @@ No slash command changes in #280, so the live bot needs no new registration.
 
 Write down the time, the account, what you pressed and what you saw.
 
-- None yet.
+- [x] 2027-01-01, Moonlit Night Market: the five-point reward could be claimed during the event. The maintainer wants every event reward to wait for the end and to be claimed together, with progress-only cards during the event. Changed in #280 with tests.
+- [x] 2027-01-01, Events page: "Scoring rules" and "Points eligible" are bold now.
+- [x] 2027-01-01: the maintainer confirmed the layout, the star in the market and how points are counted.
 
 ## Change Log (update after every code change)
 

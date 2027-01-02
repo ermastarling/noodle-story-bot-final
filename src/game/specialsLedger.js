@@ -65,10 +65,6 @@ function buildInstanceConfig(live) {
   };
 }
 
-export function getParticipationReward(live) {
-  return resolveReward(live.rewards.participation, live.special);
-}
-
 function dayNumber(timestamp) {
   return Math.floor(timestamp / DAY_MS);
 }
@@ -122,7 +118,7 @@ function getGoalScope(serverId) {
 // Every reached goal that this player helped with enough.
 function listReachedCommunityGoals(db, { serverId, userId }) {
   const guildId = getGoalScope(serverId);
-  return db.prepare(`SELECT s.instance_id, c.score, c.target, s.notified_at, i.config_json, i.ends_at, s.score AS own_score
+  return db.prepare(`SELECT s.instance_id, c.score, c.target, s.notified_at, i.config_json, i.ends_at, i.finalized_at, s.score AS own_score
     FROM special_community_scores s
     JOIN special_communities c ON c.instance_id=s.instance_id AND c.guild_id=s.guild_id
     JOIN special_instances i ON i.instance_id=s.instance_id
@@ -131,9 +127,9 @@ function listReachedCommunityGoals(db, { serverId, userId }) {
     .filter((row) => row.own_score >= row.config.community.minimum);
 }
 
-// Goals reached since the player last looked. One card and one reward per event, also when the player
-// helped in several servers.
-export function takeCommunityGoals(db, player, { serverId, userId, now = nowTs() }) {
+// Goals reached since the player last looked. One card per event, also when the player helped in several
+// servers.
+export function takeCommunityGoals(db, { serverId, userId, now = nowTs() }) {
   const guildId = getGoalScope(serverId);
   const goals = new Map();
   for (const row of listReachedCommunityGoals(db, { serverId, userId })) {
@@ -144,10 +140,7 @@ export function takeCommunityGoals(db, player, { serverId, userId, now = nowTs()
   return [...goals.values()].filter((goal) => !goal.notified).map(({ row }) => {
     db.prepare("UPDATE special_community_scores SET notified_at=? WHERE instance_id=? AND user_id=? AND (? IS NULL OR guild_id=?)")
       .run(now, row.instance_id, userId, guildId, guildId);
-    return {
-      eventName: row.config.name, score: row.score, target: row.target, minimum: row.config.community.minimum,
-      reward: settleReward(player, row.config.community.reward)
-    };
+    return { eventName: row.config.name, score: row.score, target: row.target };
   });
 }
 
@@ -223,6 +216,7 @@ export function getLatestEndedSpecial(db, now = nowTs()) {
   return row ? { instanceId: row.instance_id, name: JSON.parse(row.config_json).name } : null;
 }
 
+// Everything a player earned becomes claimable together, once the event has ended and its result is final.
 export function listClaimableSpecialRewards(db, { serverId, userId }) {
   const storageServerId = getPlayerStorageServerId(serverId);
   const claimable = [];
@@ -236,7 +230,7 @@ export function listClaimableSpecialRewards(db, { serverId, userId }) {
   for (const row of db.prepare(`SELECT s.instance_id, s.score, i.config_json, c.pending_items_json
     FROM special_scores s JOIN special_instances i ON i.instance_id=s.instance_id
     LEFT JOIN special_claims c ON c.instance_id=s.instance_id AND c.server_id=s.server_id AND c.user_id=s.user_id AND c.component='participation'
-    WHERE s.server_id=? AND s.user_id=? AND c.completed_at IS NULL ORDER BY i.ends_at`).all(storageServerId, userId)) {
+    WHERE s.server_id=? AND s.user_id=? AND i.finalized_at IS NOT NULL AND c.completed_at IS NULL ORDER BY i.ends_at`).all(storageServerId, userId)) {
     const config = JSON.parse(row.config_json);
     if (row.score >= config.participation_minimum) add(row, "participation", config, config.participation);
   }
@@ -248,7 +242,7 @@ export function listClaimableSpecialRewards(db, { serverId, userId }) {
   }
   const listed = new Set();
   for (const row of listReachedCommunityGoals(db, { serverId, userId })) {
-    if (listed.has(row.instance_id)) continue;
+    if (row.finalized_at === null || listed.has(row.instance_id)) continue;
     listed.add(row.instance_id);
     const claim = db.prepare(`SELECT pending_items_json, completed_at FROM special_claims
       WHERE instance_id=? AND server_id=? AND user_id=? AND component='community'`).get(row.instance_id, storageServerId, userId);
@@ -355,7 +349,12 @@ export async function claimSpecialRewards(db, { serverId, userId, bundle, badges
         outcome.items[itemId] = (outcome.items[itemId] ?? 0) + quantity;
       }
       recipes.push(...grantItemRecipes(player, entry.reward, accepted, bundle));
-      if (recipes.length) outcome.recipeGrants.push({ eventName: entry.eventName, recipes });
+      if (recipes.length) {
+        // One card per event, also when several of its rewards taught a recipe.
+        const grant = outcome.recipeGrants.find(({ instanceId }) => instanceId === entry.instanceId);
+        if (grant) grant.recipes.push(...recipes);
+        else outcome.recipeGrants.push({ instanceId: entry.instanceId, eventName: entry.eventName, recipes });
+      }
       const complete = Object.keys(remaining).length === 0;
       if (!complete) outcome.pending = true;
       if (!first && !Object.keys(accepted).length) continue;

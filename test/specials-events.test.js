@@ -127,29 +127,32 @@ test("Community Cook-Off: the server goal follows its active players and pays ev
   assert.match(await run("visitor", "event", { guildId: other }), /Your server's goal: \*\*6\/25\*\*/);
   assert.match(await run("cook-a", "event"), /Your server's goal: \*\*20\/30\*\*/);
   await serve("few", 4);
-  assert.match(await serve("cook-b", 6), /\*\*Community Cook-Off goal reached!\*\* Your server reached 30\/30\.\\nShop owners with at least five qualifying actions can claim 2000c · 3000 SXP · 200 REP · .+! Open `\/noodle event` to claim it\./);
+  const goal = await serve("cook-b", 6);
+  assert.match(goal, /\*\*Community Cook-Off goal reached!\*\* Your server reached 30\/30\./);
+  assert.doesNotMatch(goal, /to claim/);
   assert.match(await run("cook-a", "help"), /goal reached!/);
   assert.doesNotMatch(await run("cook-a", "orders"), /goal reached!/);
   assert.doesNotMatch(await run("few", "help"), /goal reached!/);
   assert.doesNotMatch(await run("visitor", "help"), /goal reached!/);
 
-  const before = profile("cook-a").coins;
-  const outcome = await claim("cook-a");
-  assert.deepEqual([outcome.coins, outcome.sxp, outcome.rep], [2750, 4500, 200]);
-  assert.equal(outcome.items.broth_chicken, 20);
-  assert.equal(outcome.items.broth_herbal, 10);
-  assert.equal(profile("cook-a").coins, before + 2750);
-  assert.equal((await claim("cook-a")).status, "already_claimed");
-  assert.equal((await claim("few")).status, "none");
-  assert.deepEqual(listClaimableSpecialRewards(db, { serverId: home, userId: "visitor" }).map((entry) => entry.component), ["participation"]);
+  // Every reward waits for the end of the event, the community reward too.
+  assert.equal((await claim("cook-a")).status, "none");
+  assert.doesNotMatch(await run("cook-a", "event"), /special_claim/);
 
   // Helping in a second server that also reaches its goal does not pay twice.
   await serve("cook-a", 30, { guildId: other });
   assert.doesNotMatch(await run("cook-a", "help", { guildId: other }), /goal reached!/);
-  assert.equal((await claim("cook-a")).status, "already_claimed");
 
   mock.timers.setTime(live.endsAt);
   assert.match(await run("cook-b", "help"), /Community Cook-Off has ended!.+You finished 2nd with 6 points\..+Rewards: 5750c · 9500 SXP · 500 REP/);
+  const components = (userId) => listClaimableSpecialRewards(db, { serverId: home, userId }).map((entry) => entry.component);
+  assert.deepEqual(components("cook-a"), ["participation", "rank", "community"], "two goals, one community reward");
+  assert.deepEqual(components("few"), ["rank"]);
+  const before = profile("cook-a").coins;
+  const outcome = await claim("cook-a");
+  assert.deepEqual([outcome.coins, outcome.sxp, outcome.rep], [7750, 12000, 700]);
+  assert.equal(profile("cook-a").coins, before + 7750);
+  assert.equal((await claim("cook-a")).status, "already_claimed");
   assert.equal(cleanupOldServeActivity(db, live.endsAt + 40 * DAY) > 0, true);
 });
 
@@ -347,15 +350,10 @@ test("Dockside Derby: a trial player scores without learning fish recipes or rec
   const milestone = await fish("captain", "crab");
   assert.equal(score("angler", live), 5);
   assert.equal(score("captain", live), 5);
-  assert.match(milestone, /Salmon × 10 · Crab × 10/);
+  assert.match(milestone, /participation milestone reached!\*\* Your event progress is currently 5\/15\./);
   assert.deepEqual(profile("angler").known_recipes, known);
   assert.ok(profile("captain").known_recipes.includes("harbor_crab_ramen"));
   assert.equal(purchaseUpgrade({ ...profile("angler"), coins: 1e6 }, "u_fishing_protein_storage", upgrades).message, "Unlocks at shop level 65.");
-
-  const reward = await claim("angler");
-  assert.deepEqual(reward.items, { topping_brisket: 10, noodles_hand_pulled: 10 });
-  assert.deepEqual(reward.recipeGrants[0].recipes, ["brisket_rich_ramen", "moonlit_miso"]);
-  assert.deepEqual((await claim("captain")).items, { salmon: 10, crab: 10 });
 
   const coins = profile("angler").coins;
   const { crab, basa, tilapia } = profile("angler").inv_ingredients;
@@ -367,6 +365,13 @@ test("Dockside Derby: a trial player scores without learning fish recipes or rec
   assert.ok(!after.inv_ingredients.crab && !after.inv_ingredients.basa);
   assert.ok(profile("captain").inv_ingredients.crab > 0);
   assert.match(await run("angler", "fishing"), /Unlocks at shop level/);
+
+  const reward = await claim("angler");
+  assert.ok(reward.items.topping_brisket >= 10 && reward.items.noodles_hand_pulled >= 10);
+  assert.deepEqual(Object.keys(reward.items).filter((itemId) => bundle.items[itemId].acquisition === "fishing"), []);
+  for (const recipeId of ["brisket_rich_ramen", "moonlit_miso"]) assert.ok(reward.recipeGrants[0].recipes.includes(recipeId));
+  const caught = (await claim("captain")).items;
+  assert.ok(caught.salmon >= 10 && caught.crab >= 10);
 });
 
 test("a trial left open since an earlier event is settled before the first action of the next one", async () => {
