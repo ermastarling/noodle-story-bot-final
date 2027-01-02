@@ -65,20 +65,20 @@ Exit criteria: all items [x]
 Exit criteria: every event has its items [x], or an entry under Findings
 
 For every event:
-- [ ] The Events page shows the name, banner, rule, time left, score and rank. There is no claim button yet.
-- [ ] Five points bring one milestone card. It tells the progress only, and there is still no claim button.
-- [ ] After the end, the next command shows one result card with all rewards added up, and a green claim button appears. One claim pays everything, and the button then disappears. The five-point reward in that total is 750c, 1,500 SXP and two items, ten of each. First place, which needs only one point if nobody else plays, can claim 5,000c, 7,500 SXP, 500 REP, the event's emblem badge and four items, ten of each.
+- [x] The Events page shows the name, banner, rule, time left, score and rank. There is no claim button yet.
+- [x] Five points bring one milestone card. It tells the progress only, and there is still no claim button.
+- [x] After the end, the next command shows one result card with all rewards added up, and a green claim button appears. One claim pays everything, and the button then disappears. The five-point reward in that total is 750c, 1,500 SXP and two items, ten of each. First place, which needs only one point if nobody else plays, can claim 5,000c, 7,500 SXP, 500 REP, the event's emblem badge and four items, ten of each.
 
 Each event:
 - [x] **Moonlit Night Market:** buy a marked item, cook with it, serve it: one point. A bowl made only from older stock gives none.
 - [x] **Forager's Moon:** forage a marked item: one point per trip. There is a two-minute wait between trips.
-- [~] **Community Cook-Off:** the goal starts at 0/25. Every bowl served adds one. At 25 the goal card appears. The community reward of 2,000c, 3,000 SXP, 200 REP and six items is part of the total after the end.
+- [x] **Community Cook-Off:** the goal starts at 0/25. Every bowl served adds one. At 25 the goal card appears. The community reward of 2,000c, 3,000 SXP, 200 REP and six items is part of the total after the end.
 - [x] **Golden Ladle Rush:** each timed order served gives one point. Timed orders are marked on the order board before they are accepted. Other orders and expired ones give none.
-- [ ] **Garden Bloom Festival:** below level 25 a card says that the Garden is unlocked for now, with five Scallion seeds and five compost bags. Plant all five at once; they take one hour. Do Phase 2 while they grow. Each emptied plot gives one point. Garden upgrades stay locked.
-  - [ ] After the end, the harvested Scallions are paid out at 25c per five, even some hours later. Each leftover Scallion seed and compost bag pays 5c, and a Scallion plot that is still growing 10c. Then the Garden is locked again.
-- [ ] **Brothmaker's Weekend:** below level 45 the Kitchen is unlocked for now. A broth takes 15 minutes, so start one in the first minutes. Cooking with it and serving the bowl gives one point. At least one broth is paid out after the end.
+- [x] **Garden Bloom Festival:** below level 25 a card says that the Garden is unlocked for now, with five Scallion seeds and five compost bags. Plant all five at once; they take one hour. Do Phase 2 while they grow. Each emptied plot gives one point. Garden upgrades stay locked.
+  - [x] After the end, the harvested Scallions are paid out at 25c per five, even some hours later. Each leftover Scallion seed and compost bag pays 5c, and a Scallion plot that is still growing 10c. Then the Garden is locked again.
+- [x] **Brothmaker's Weekend:** below level 45 the Kitchen is unlocked for now. A broth takes 15 minutes, so start one in the first minutes. Cooking with it and serving the bowl gives one point. At least one broth is paid out after the end.
 - [x] **Shared Table Relay:** A starts a shared order, A and B both add ingredients, A completes it: one point for each. The five-point milestone needs five orders; one or two are enough to check the score.
-- [ ] **Dockside Derby:** below level 65 Fishing is unlocked for now. Each trip with a marked catch gives one point. No fish recipe is learned, and the reward has no fish. Caught fish are paid out after the end.
+- [x] **Dockside Derby:** below level 65 Fishing is unlocked for now. Each trip with a marked catch gives one point. No fish recipe is learned, and the reward has no fish. Caught fish are paid out after the end.
 
 ## Phase 2 - News and the update post
 
@@ -94,7 +94,7 @@ Exit criteria: all items [x]
 The maintainer decided on 2027-01-02 to release #280 before the remaining events are tested, because those start weeks later. Shared Table Relay, Dockside Derby, Garden Bloom Festival and Brothmaker's Weekend are tested afterwards on the tester bot. Changes from those tests get their own pull request, which must be live before the event it concerns.
 
 - [x] Every finding so far is fixed in #280 with a test.
-- [ ] The remaining events are tested, and their findings are fixed in a follow-up pull request or accepted below.
+- [~] The remaining events are tested, and their findings are fixed in a follow-up pull request or accepted below.
 - [x] #280 has no open review comments, and its checks pass.
 - [x] `content/specials.json` in #280 still has the real dates. The first is 2027-01-02 08:00 UTC.
 - [x] Merge #280 into `main` (`b0f571d`, 2027-01-02 04:36 UTC).
@@ -109,14 +109,15 @@ No slash command changes in #280, so the live bot needs no new registration.
 
 Write down the time, the account, what you pressed and what you saw.
 
+- [x] 2027-01-02, all events: the maintainer finished testing and approved every event. Brothmaker's Weekend worked as expected on all accounts. Another tester tries the events now and then until the calendar ends on January 7, 3:00 am Pacific. This branch stays open until then, in case they find something; its pull request follows.
 - [x] 2027-01-01, live bot console: one channel the bot can't access filled the log with "Missing Access", and the giveaway check logged a line every five minutes. Menus there are updated through the click, so nothing is lost. Both are quiet now, on `fix/specials-tester-findings`.
-- [~] 2027-01-01, Garden Bloom Festival: all four accounts harvested before the end. With a full pantry, two plots waited until there was room again. Expected garden coins at the end: 135, 115, 65 and 50. The 50 is right: 15 of those Scallions were cooked, and used harvests are not paid.
+- [x] 2027-01-01, Garden Bloom Festival: all four accounts harvested before the end. With a full pantry, two plots waited until there was room again. Expected garden coins at the end: 135, 115, 65 and 50. The 50 is right: 15 of those Scallions were cooked, and used harvests are not paid.
 - [x] 2027-01-01, Garden Bloom Festival: a temporary garden can find seeds while foraging, but leftover seeds, bags and growing crops ended without coins. They are paid now, on `fix/specials-tester-findings`.
 - [x] 2027-01-01, Dockside Derby: the fish list did not mark the eligible fish. Fixed on `fix/specials-tester-findings`, together with the Garden's seed and harvest lists.
 - [x] 2027-01-01, `game_update_preview`: the gift card looked like a part of the post. It is only in the preview, and its first line now says so.
 - [x] 2027-01-01, Shared Table Relay: three accounts reached the milestone. The maintainer has no changes.
 - [x] 2027-01-01 8:39 pm, live release restart: 761 profiles can claim the update gift. Four saved profiles had Seasonal Supper Rush. One was assigned this winter and is completed, with its reward ready to claim. The other three are labelled for another season, so the approved rule leaves them out.
-- [~] 2027-01-01, Brothmaker's Weekend: it was hard to see which broths can be made, and the marker on broths in the Market suggested that buying them scores. The Kitchen's **Recipes** button now opens the broth recipes, with a **Kitchen** button back. The Kitchen's broth list marks the broths that score, and the Pantry marks only simmered ones. The event itself is tested in the second slot.
+- [x] 2027-01-01, Brothmaker's Weekend: it was hard to see which broths can be made, and the marker on broths in the Market suggested that buying them scores. The Kitchen's **Recipes** button now opens the broth recipes, with a **Kitchen** button back. The Kitchen's broth list marks the broths that score, and the Pantry marks only simmered ones. The event itself is tested in the second slot.
 - [x] 2027-01-01, Moonlit Night Market: the five-point reward could be claimed during the event. The maintainer wants every event reward to wait for the end and to be claimed together, with progress-only cards during the event. Changed in #280 with tests.
 - [x] 2027-01-01, Golden Ladle Rush: every order of a batch scored, and a timed order could not be recognised before accepting it. Now only timed orders score, and they have the event marker while the event runs. The maintainer confirmed both, and asked for more timed orders during the event: half of the board instead of one in five. The maintainer approved that amount.
 - [x] 2027-01-01, claiming: the maintainer confirmed that the button disappears when everything fits, and that one claim pays two events.
@@ -127,6 +128,15 @@ Write down the time, the account, what you pressed and what you saw.
 - [x] 2027-01-01: the maintainer confirmed the layout, the star in the market and how points are counted.
 
 ## Change Log (update after every code change)
+
+- [x] Recorded the approval of all events
+  - Timestamp: 2027-01-02 10:10 UTC
+  - File(s): this plan
+  - Checklist item(s) updated: the event items of Phase 1, and Findings
+  - Behavior impact statement: No gameplay behavior change
+  - Verification run: none needed; the last full run was at `85b9a14`
+  - Result: 990 tests passed and 0 failed at `85b9a14`
+  - Next step: start the tester bot when the other tester is available; open the pull request after January 7
 
 - [x] Event rewards wait for the end of the event; bold labels on the Events page
   - Timestamp: 2027-01-02 02:10 UTC
