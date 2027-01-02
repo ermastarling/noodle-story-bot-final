@@ -69,7 +69,7 @@ Each event:
 - [~] **Community Cook-Off:** the goal starts at 0/25. Every bowl served adds one. At 25 the goal card appears. The community reward of 2,000c, 3,000 SXP, 200 REP and six items is part of the total after the end.
 - [x] **Golden Ladle Rush:** each timed order served gives one point. Timed orders are marked on the order board before they are accepted. Other orders and expired ones give none.
 - [ ] **Garden Bloom Festival:** below level 25 a card says that the Garden is unlocked for now, with five Scallion seeds and five compost bags. Plant all five at once; they take one hour. Do Phase 2 while they grow. Each emptied plot gives one point. Garden upgrades stay locked.
-  - [ ] After the end, the harvested Scallions are paid out at 25c per five, even some hours later, and the Garden is locked again.
+  - [ ] After the end, the harvested Scallions are paid out at 25c per five, even some hours later. Each leftover Scallion seed and compost bag pays 5c, and a Scallion plot that is still growing 10c. Then the Garden is locked again.
 - [ ] **Brothmaker's Weekend:** below level 45 the Kitchen is unlocked for now. A broth takes 15 minutes, so start one in the first minutes. Cooking with it and serving the bowl gives one point. At least one broth is paid out after the end.
 - [x] **Shared Table Relay:** A starts a shared order, A and B both add ingredients, A completes it: one point for each. The five-point milestone needs five orders; one or two are enough to check the score.
 - [ ] **Dockside Derby:** below level 65 Fishing is unlocked for now. Each trip with a marked catch gives one point. No fish recipe is learned, and the reward has no fish. Caught fish are paid out after the end.
@@ -94,7 +94,7 @@ The maintainer decided on 2027-01-02 to release #280 before the remaining events
 - [x] Merge #280 into `main` (`b0f571d`, 2027-01-02 04:36 UTC).
 - [x] On the live bot, set `NOODLE_RELEASE_RESTART_UPDATE_ID=v0-7-1`, then deploy and restart.
 - [x] The log line `[startup] Release restart:` shows the compensation as `complete`. Then remove the setting.
-- [ ] Schedule the post with `/noodle-dev admin game_update_schedule`. The update gift opens once the post is delivered. Scheduled by the maintainer for 2027-01-01 10:00 pm Pacific (06:00 UTC); delivery is not confirmed yet.
+- [x] Schedule the post with `/noodle-dev admin game_update_schedule`. The update gift opens once the post is delivered. It was posted on 2027-01-01 at 10:00 pm Pacific (06:00 UTC), and the maintainer claimed the gift on two accounts.
 - [ ] Turn the tester bot off, or put the real `content/specials.json` back.
 
 No slash command changes in #280, so the live bot needs no new registration.
@@ -103,6 +103,7 @@ No slash command changes in #280, so the live bot needs no new registration.
 
 Write down the time, the account, what you pressed and what you saw.
 
+- [x] 2027-01-01, Garden Bloom Festival: a temporary garden can find seeds while foraging, but leftover seeds, bags and growing crops ended without coins. They are paid now, on `fix/specials-tester-findings`.
 - [x] 2027-01-01, Dockside Derby: the fish list did not mark the eligible fish. Fixed on `fix/specials-tester-findings`, together with the Garden's seed and harvest lists.
 - [x] 2027-01-01, `game_update_preview`: the gift card looked like a part of the post. It is only in the preview, and its first line now says so.
 - [x] 2027-01-01, Shared Table Relay: three accounts reached the milestone. The maintainer has no changes.

@@ -261,8 +261,9 @@ test("Garden Bloom Festival: a level 5 player gets the garden for the weekend on
   assert.deepEqual([refused.success, refused.message], [false, "Unlocks at shop level 25."]);
   edit("gardener", (player) => {
     player.coins = coins;
-    player.garden.seeds = { scallions: 2 };
+    player.garden.seeds = { scallions: 2, flower_bush: 1, night_herbs: 1 };
     player.garden.compost_bags = 1;
+    player.garden.plots[0] = { seed_id: "scallions", remaining: { scallions: 5 }, total_yield: { scallions: 5 }, harvest_ready_at: live.endsAt + 1 };
   });
   assert.equal(profile("gardener").special_trial.items.scallions, 25);
   // Ordinary stock leaves first, so 8 of the 25 harvested are still there.
@@ -270,15 +271,18 @@ test("Garden Bloom Festival: a level 5 player gets the garden for the weekend on
 
   mock.timers.setTime(live.endsAt);
   const ended = await run("gardener", "help");
-  // 8 common items are two plots' worth: 2 x 25c.
-  assert.match(ended, /Garden Bloom Festival has ended!.+You finished 1st with 5 points\..+Rewards: 5800c/);
+  // 8 common items are two plots' worth: 2 x 25c. Leftover seeds: 2 common, 1 uncommon and 1 rare. One bag. The plot
+  // that was still growing counts as its seed and its bag.
+  const trialCoins = 2 * 25 + (2 * 5 + 10 + 20) + 5 + (5 + 5);
+  assert.match(ended, /Garden Bloom Festival has ended!.+You finished 1st with 5 points\..+Rewards: 5855c/);
+  assert.equal(5750 + trialCoins, 5855);
   const after = profile("gardener");
-  assert.equal(after.coins, coins + 50);
+  assert.equal(after.coins, coins + trialCoins);
   assert.equal(after.inv_ingredients.scallions, undefined);
   assert.equal(after.special_trial, undefined);
   assert.deepEqual([after.garden.seeds, after.garden.compost_bags, after.garden.plots], [{}, 0, []]);
   await run("gardener", "help");
-  assert.equal(profile("gardener").coins, coins + 50, "the trial is paid once");
+  assert.equal(profile("gardener").coins, coins + trialCoins, "the trial is paid once");
   assert.match(await run("gardener", "garden"), /Unlocks at shop level/);
   await run("owner", "help");
   assert.ok(profile("owner").inv_ingredients.scallions >= 5, "permanent owners keep their harvest");
@@ -462,12 +466,13 @@ test("a trial left open since an earlier event is settled before the first actio
 
   mock.timers.setTime(march.startsAt);
   const reply = await run("returner", "plant", { strings: { seed: "scallions" } });
-  assert.match(reply, /Garden Bloom Festival has ended!.+Rewards: 50c/);
+  // Two harvested plots, and three unused seeds and bags.
+  assert.match(reply, /Garden Bloom Festival has ended!.+Rewards: 80c/);
   assert.match(reply, /temporarily unlocks Garden for you/);
   const planted = profile("returner");
   assert.equal(planted.garden.plots.filter((plot) => plot?.seed_id).length, 1, "the new plot survives the old trial");
   assert.deepEqual([planted.garden.seeds.scallions, planted.garden.compost_bags], [4, 4]);
-  assert.equal(planted.coins, coins + 50);
+  assert.equal(planted.coins, coins + 80);
   assert.equal(planted.special_trial.instance_id, march.instanceId);
   assert.equal(planted.special_trial_payouts, undefined);
 
@@ -475,7 +480,7 @@ test("a trial left open since an earlier event is settled before the first actio
   assert.doesNotMatch(await run("returner", "harvest"), /has ended!/);
   assert.equal(score("returner", march), 1);
   assert.equal(profile("returner").special_trial.items.scallions, 5, "the harvest belongs to the new trial");
-  assert.equal(profile("returner").coins, coins + 50, "the old trial is paid once");
+  assert.equal(profile("returner").coins, coins + 80, "the old trial is paid once");
 });
 
 test("the first catch of a new event is recorded when an older trial was still open", async () => {
@@ -553,7 +558,7 @@ test("trial harvests do not spoil at the end of the event, however late the play
   random.mock.restore();
   assert.ok((profile("owner-latecomer").inv_ingredients.scallions ?? 0) < 20, "the same stock spoils for a Garden owner");
   assert.match(reply, /Garden Bloom Festival has ended!/);
-  assert.equal(profile("latecomer").coins, coins + 4 * 25);
+  assert.equal(profile("latecomer").coins, coins + 4 * 25 + 10); // and one unused seed and bag
 });
 
 test("an old contribution button cannot spend harvests of a finished trial before they are paid out", async () => {
@@ -585,7 +590,7 @@ test("an old contribution button cannot spend harvests of a finished trial befor
   assert.match(JSON.stringify(replies), /You only have 0\./);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM shared_order_contributions WHERE shared_order_id=?").get(sharedOrderId).n, 0);
   await run("helper", "help");
-  assert.equal(profile("helper").coins, coins + 4 * 25);
+  assert.equal(profile("helper").coins, coins + 4 * 25 + 10); // and one unused seed and bag
 });
 
 test("an old claim button pays a finished trial before the reward can unlock the skill for good", async () => {

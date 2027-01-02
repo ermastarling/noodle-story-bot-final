@@ -3,7 +3,7 @@
 // checks (`isGardenUnlocked` and so on) still decide upgrades, staff, fish recipes and rewards.
 // `player.special_trial` only remembers what the player gathered, which is paid out once at the end.
 import { getLiveSpecial } from "./specials.js";
-import { isGardenUnlocked } from "./garden.js";
+import { getSeedTier, isGardenUnlocked } from "./garden.js";
 import { isKitchenUnlocked } from "./kitchen.js";
 import { isFishingUnlocked } from "./fishing.js";
 
@@ -69,9 +69,21 @@ function addItems(total, items) {
   for (const [itemId, quantity] of Object.entries(items ?? {})) total[itemId] = (total[itemId] ?? 0) + quantity;
 }
 
+// Garden supplies that never became a harvest: unused seeds and compost bags, and one of each for every crop
+// that was still growing. Each is worth one unit of a harvest: a seed by the tier of what it grows, a bag as common.
+function getGardenLeftoverCoins(garden, trial, bundle) {
+  const unitCoins = (tier) => Math.floor((trial.conversion[tier] ?? 0) / trial.units_per_batch);
+  const growing = (garden.plots ?? []).filter((plot) => plot?.seed_id && plot.harvest_ready_at > trial.ends_at);
+  const seeds = [...Object.entries(garden.seeds ?? {}), ...growing.map((plot) => [plot.seed_id, 1])];
+  const bags = Math.max(0, garden.compost_bags ?? 0) + growing.length;
+  return seeds.reduce((sum, [seedId, quantity]) => (
+    sum + Math.max(0, quantity) * unitCoins(getSeedTier(seedId, bundle))
+  ), bags * unitCoins("common"));
+}
+
 // Ends a finished trial. Spoilage that has not been applied yet is not deducted, so staying away after the
 // event costs nothing: gathered items still in the pantry and everything that was ready to collect
-// become coins, and the trial's garden or kitchen is emptied. A player who reached the permanent unlock
+// become coins, as do leftover garden supplies, and the trial's garden or kitchen is emptied. A player who reached the permanent unlock
 // keeps it all instead. Returns null while there is nothing to settle.
 function settleSpecialTrial(player, { now, bundle }) {
   const trial = player.special_trial;
@@ -82,6 +94,7 @@ function settleSpecialTrial(player, { now, bundle }) {
   }
   if (now < trial.ends_at) return null;
   const gathered = {};
+  let leftoverCoins = 0;
   for (const [itemId, count] of Object.entries(trial.items)) {
     const kept = Math.min(count, Math.max(0, player.inv_ingredients?.[itemId] ?? 0));
     if (!kept) continue;
@@ -93,6 +106,7 @@ function settleSpecialTrial(player, { now, bundle }) {
     for (const plot of player.garden.plots ?? []) {
       if (plot?.seed_id && plot.harvest_ready_at <= trial.ends_at) addItems(gathered, plot.remaining);
     }
+    leftoverCoins = getGardenLeftoverCoins(player.garden, trial, bundle);
     Object.assign(player.garden, { seeds: {}, compost_bags: 0, plots: [] });
   }
   if (trial.skill === "kitchen" && player.kitchen) {
@@ -104,7 +118,7 @@ function settleSpecialTrial(player, { now, bundle }) {
   }
   const coins = Object.entries(gathered).reduce((sum, [itemId, quantity]) => (
     sum + Math.ceil(quantity / trial.units_per_batch) * (trial.conversion[bundle.items[itemId]?.tier] ?? 0)
-  ), 0);
+  ), leftoverCoins);
   player.coins = (player.coins ?? 0) + coins;
   player.lifetime ??= {};
   player.lifetime.coins_earned = (player.lifetime.coins_earned ?? 0) + coins;

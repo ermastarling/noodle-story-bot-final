@@ -1505,7 +1505,7 @@ Implementation notes (2027-01-01):
       - Shared Table Relay: everyone who contributed, when the leader completes an order with at least two contributors.
       - Dockside Derby: each fishing trip that brings in an eligible catch.
     - **Community goal.** Only bowls served during the Cook-Off count toward the goal; the score starts at 0 when it opens. Earlier bowls only decide how high the goal is: active players are those who served five bowls in that server in the 14 full UTC days before the event, and the target is fixed with the first point. Bowls per day are recorded in `serve_activity` from this deployment on and kept for 30 days. A player who helped in several servers receives one community reward per event.
-    - **Temporary access.** It follows the event clock and is never saved as an unlock. Upgrades, staff, fish recipes and rewards check the permanent unlock. There is no temporary access during the tutorial. At the end, what the player gathered and still has is converted once to coins and shown in the normal reward line. Maintainer decision 2027-01-01: garden harvests do not spoil at the end of the event, however late the player returns. The trial garden or kitchen is emptied. A player who reaches the normal unlock during the event keeps everything.
+    - **Temporary access.** It follows the event clock and is never saved as an unlock. Upgrades, staff, fish recipes and rewards check the permanent unlock. There is no temporary access during the tutorial. At the end, what the player gathered and still has is converted once to coins and shown in the normal reward line. Maintainer decision 2027-01-01: garden harvests do not spoil at the end of the event, however late the player returns. Maintainer decision 2027-01-02: leftover garden supplies are paid as well. A seed is worth 5c (common), 10c (uncommon) or 20c (rare), a compost bag 5c, and a crop that is still growing counts as its seed and its bag. The trial garden or kitchen is emptied. A player who reaches the normal unlock during the event keeps everything.
     - **Calendar.** All 16 dates are now in `instances`; `announced` is empty.
     - **Changed from §5, because the original choice could not work:**
       - Garden, January 30: Scallions instead of Citrus Peels. March 27: Scallions instead of Night Spices. Same reasons as for Forager's Moon.
@@ -1663,6 +1663,13 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Paid out leftover seeds, compost bags and growing crops of a temporary garden (maintainer's request in the tester run)
+  - Date: 2027-01-02
+  - File(s): `src/game/specialTrial.js`, `test/specials-events.test.js`, both plans
+  - Change: When a garden trial ends, unused seeds and bags become coins, and a crop that is still growing counts as its seed and its bag. Each is worth one unit of a harvest (`conversion / units_per_batch`), so the approved amounts need no new setting.
+  - Behavior impact: Before, they were removed without coins. An untouched starter kit pays 50c. Players who own the Garden keep everything, as before.
+  - Risk and mitigation: Paid once, in the same step that ends the trial. It also applies to a trial that is already running. Making bags from foraged ingredients pays 5c per five ingredients.
+  - Verification: The garden tests fail against the previous source. The full suite and the other checks run on the commit with this entry.
 - [x] Put the event marker in every list that scores, and labelled the gift preview (maintainer's requests in the tester run)
   - Date: 2027-01-02
   - File(s): `src/commands/noodle.js`, `src/ui/specialsView.js`, `src/jobs/gameUpdates.js`, `test/specials-events.test.js`, `test/game-updates.test.js`, both plans
