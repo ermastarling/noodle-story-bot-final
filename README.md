@@ -73,7 +73,7 @@ For development and linting, ESLint requires Node.js 20.19+, 22.13+, or 24+.
 - `npm run sim` — exercise the simulation harness (see below)
 - `npm run mobile:baseline` — run tests and create a baseline migration tag (`mobile-base-v1` by default)
 - `npm run mobile:bootstrap` — clone and bootstrap a dedicated mobile repository with `gh`
-- `npm run review:guard` — run local pre-review safety checks (env-doc drift, new stream-safety patterns, script memory-risk patterns)
+- `npm run review:guard` — run local pre-review safety checks (env-doc drift, new stream-safety patterns, script memory-risk patterns) on all committed, staged, unstaged and untracked changes since `origin/main`; add `-- --all` to audit every JavaScript file, including legacy code
 - `npm run review:audit-gate` — fail unless `NOODLE_AUDIT_VERDICT=COMPLETE` and unresolved, non-outdated PR review threads are `0`
 - `npm run review:one-command` — run lint + tests + review guard + audit gate in one command
 - `npm run review:all` — run lint + tests + pre-review guard

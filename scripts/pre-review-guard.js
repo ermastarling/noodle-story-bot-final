@@ -1,74 +1,81 @@
 #!/usr/bin/env node
 import fs from "fs";
 import path from "path";
-import { execFileSync, execSync } from "child_process";
+import { execFileSync } from "child_process";
 
-const cwd = process.cwd();
 const args = new Set(process.argv.slice(2));
+const scanAll = args.has("--all");
 
-function safeExec(command) {
+// Failures propagate on purpose: a git error must not look like "nothing to check".
+function git(gitArgs, dir = cwd) {
+  return execFileSync("git", gitArgs, {
+    cwd: dir,
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+}
+
+function tryGit(gitArgs) {
   try {
-    return execSync(command, {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
+    return git(gitArgs).trim();
   } catch {
     return "";
   }
 }
 
+function gitPaths(gitArgs) {
+  return git([...gitArgs, "-z"]).split("\0").filter(Boolean);
+}
+
+// Git reports paths relative to the repository root, so work from there.
+const cwd = git(["rev-parse", "--show-toplevel"], process.cwd()).replace(/\r?\n$/, "");
+
+function getDiffBase() {
+  const mergeBase = tryGit(["merge-base", "HEAD", "origin/main"]);
+  if (mergeBase) return mergeBase;
+
+  const parent = tryGit(["rev-parse", "--verify", "--quiet", "HEAD~1"]);
+  warnings.push(
+    parent
+      ? "No merge-base with origin/main. Of the committed changes, only the last commit was checked."
+      : "No merge-base with origin/main. Committed changes were not checked."
+  );
+  return parent || "HEAD";
+}
+
 function getChangedFiles() {
-  if (args.has("--all")) {
-    const all = safeExec("git ls-files");
-    return all ? all.split("\n").filter(Boolean) : [];
-  }
+  if (scanAll) return unique([...gitPaths(["ls-files"]), ...untracked]);
 
-  const unstaged = safeExec("git diff --name-only --diff-filter=ACMRTUXB");
-  const staged = safeExec("git diff --cached --name-only --diff-filter=ACMRTUXB");
-  const local = unique([
-    ...(unstaged ? unstaged.split("\n").filter(Boolean) : []),
-    ...(staged ? staged.split("\n").filter(Boolean) : [])
+  const nameOnly = ["--name-only", "--diff-filter=ACMRTUXB"];
+  return unique([
+    ...gitPaths(["diff", ...nameOnly, diffBase]),
+    ...gitPaths(["diff", "--cached", ...nameOnly, diffBase]),
+    ...untracked
   ]);
-  if (local.length) return local;
+}
 
-  const mergeBase = safeExec("git merge-base HEAD origin/main");
-  if (mergeBase) {
-    const out = safeExec(`git diff --name-only --diff-filter=ACMRTUXB ${mergeBase}...HEAD`);
-    if (out) return out.split("\n").filter(Boolean);
+function parseAddedLines(diff) {
+  const lines = [];
+  let inHunk = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) inHunk = false;
+    else if (line.startsWith("@@")) inHunk = true;
+    else if (inHunk && line.startsWith("+")) lines.push(line.slice(1));
   }
-
-  const fallback = safeExec("git diff --name-only --diff-filter=ACMRTUXB HEAD~1...HEAD");
-  return fallback ? fallback.split("\n").filter(Boolean) : [];
+  return lines;
 }
 
 function getAddedLines(relPath) {
-  let diff = "";
-  try {
-    diff = execFileSync("git", ["diff", "--cached", "--unified=0", "--", relPath], {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    });
-  } catch {
-    try {
-      diff = execFileSync("git", ["diff", "--unified=0", "--", relPath], {
-        cwd,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"]
-      });
-    } catch {
-      diff = "";
-    }
-  }
-  if (!diff) return [];
-  const lines = [];
-  for (const line of diff.split("\n")) {
-    if (!line.startsWith("+")) continue;
-    if (line.startsWith("+++")) continue;
-    lines.push(line.slice(1));
-  }
-  return lines;
+  if (scanAll || untracked.has(relPath)) return (read(relPath) ?? "").split("\n");
+
+  const diffArgs = ["--no-color", "--no-ext-diff", "--unified=0", diffBase, "--", relPath];
+  const workingTree = git(["diff", ...diffArgs]);
+  const index = git(["diff", "--cached", ...diffArgs]);
+  // The index can hold lines the working tree no longer has, and they would still be committed.
+  return index === workingTree
+    ? parseAddedLines(workingTree)
+    : [...parseAddedLines(workingTree), ...parseAddedLines(index)];
 }
 
 function read(relPath) {
@@ -84,13 +91,21 @@ function unique(arr) {
   return [...new Set(arr)].sort();
 }
 
-const changed = getChangedFiles();
-const changedJs = changed.filter((f) => /\.(js|mjs|cjs)$/.test(f));
-const changedReadable = changed.length ? changed.join(", ") : "(none)";
-
 const errors = [];
 const warnings = [];
-const addedByFile = new Map(changed.map((f) => [f, getAddedLines(f)]));
+const untracked = new Set(gitPaths(["ls-files", "--others", "--exclude-standard"]));
+const diffBase = scanAll ? null : getDiffBase();
+const changed = getChangedFiles();
+const changedJs = changed.filter((f) => /\.(js|mjs|cjs)$/.test(f));
+const addedByFile = new Map(changedJs.map((f) => [f, getAddedLines(f)]));
+const scope = scanAll
+  ? "full content of all tracked and untracked files"
+  : `committed, staged, unstaged and untracked changes since ${diffBase.slice(0, 12)}`;
+const summary = [
+  `Scope: ${scope}.`,
+  `Checked ${changedJs.length} JavaScript file(s)${scanAll || !changedJs.length ? "" : `: ${changedJs.join(", ")}`}`,
+  `Skipped ${changed.length - changedJs.length} other file(s); the guard only has JavaScript rules.`
+].join("\n");
 
 function hasV2BuilderOverwritePattern(addedSource = "") {
   if (!addedSource) return false;
@@ -323,12 +338,12 @@ if (warnings.length) {
 
 if (errors.length) {
   process.stderr.write("Pre-review guard failed.\n");
-  process.stderr.write(`Changed files: ${changedReadable}\n`);
-  process.stderr.write(`- ${errors.join("\n- ")}\n`);
+  process.stderr.write(`${summary}\n`);
+  process.stderr.write(`- ${unique(errors).join("\n- ")}\n`);
+  if (!scanAll) {
+    process.stderr.write("Staged content is checked too, so stage your fixes before rerunning.\n");
+  }
   process.exit(1);
 }
 
-process.stdout.write("Pre-review guard passed.\n");
-if (changed.length) {
-  process.stdout.write(`Scanned changed files: ${changedReadable}\n`);
-}
+process.stdout.write(`Pre-review guard passed.\n${summary}\n`);
