@@ -7330,7 +7330,8 @@ return { selectedNames, btnRow };
 /*  Core runner (shared by slash + component nav)                      */
 /* ------------------------------------------------------------------ */
 
-async function runNoodle(interaction, { sub, group = null, overrides = {} } = {}) {
+// `throwErrors` is for a caller that has its own message for a menu that cannot be shown in full.
+async function runNoodle(interaction, { sub, group = null, overrides = {}, throwErrors = false } = {}) {
 const serverId = interaction.guildId;
 if (!serverId) {
 return interaction.reply({
@@ -7462,7 +7463,7 @@ const commit = async (payload, { skipProfilePreparation = false } = {}) => {
         })
         : resolvePersistentV2NoticeCards(ensurePlayer(serverId, userId), `noodle:${sub}`);
     } catch (error) {
-      if (error?.code !== "ERR_LOCK_BUSY") throw error;
+      if (throwErrors || error?.code !== "ERR_LOCK_BUSY") throw error;
       console.warn("Persistent notice delivery deferred: player profile is busy.", { serverId, userId });
     }
     if (persistentNoticeState?.notices.length > 0) {
@@ -14986,6 +14987,7 @@ return respond().then(async (response) => {
 });
 
 } catch (e) {
+if (throwErrors) throw e;
 if (e?.code !== "ERR_LOCK_BUSY") console.error("NOODLE CMD ERROR:", e?.stack ?? e);
 return commit({ content: cozyError(e), ephemeral: true }, { skipProfilePreparation: e?.code === "ERR_LOCK_BUSY" });
 }
@@ -17377,10 +17379,11 @@ if (kind === "action") {
     // The refreshed event page shows the claim as a card, without a claim button once nothing is left.
     if (outcome) {
       try {
-        const page = await runNoodle(interaction, { sub: "event" });
+        const page = await runNoodle(interaction, { sub: "event", throwErrors: true });
         if (outcome.status === "claimed") return page;
       } catch (error) {
-        console.error("[specials] Event page refresh failed:", error?.stack ?? error);
+        // The claim is saved by now, so the player still gets its message below.
+        if (error?.code !== "ERR_LOCK_BUSY") console.error("[specials] Event page refresh failed:", error?.stack ?? error);
       }
     }
     return componentCommit(interaction, { content: buildSpecialClaimMessage(outcome, content), ephemeral: true });

@@ -8,6 +8,8 @@ import { newServerState } from "../game/server.js";
 import { loadQuestsContent, loadDailyRewards } from "../content/index.js";
 import { claimDailyReward } from "../game/daily.js";
 import { claimCompletedQuests, getQuestSummary } from "../game/quests.js";
+import { prepareProfileTrial } from "../game/specialsSchedule.js";
+import { nowTs } from "../util/time.js";
 import { getIcon } from "../ui/icons.js";
 import { sendSlashInteractionPayload } from "../infra/slashInteractionResponse.js";
 import {
@@ -130,6 +132,7 @@ export async function noodleQuestsHandler(interaction) {
     if (!player) player = newPlayerProfile(userId);
     if (!server) server = newServerState(serverId);
 
+    prepareProfileTrial(player, nowTs());
     trackLastKitchen(player, serverId, interaction.channelId);
 
     const sub = interaction.options.getSubcommand();

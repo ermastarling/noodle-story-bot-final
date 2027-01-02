@@ -1,6 +1,7 @@
 import { getPlayer, invalidatePlayerCache, upsertPlayer } from "../db/index.js";
 import { applyDiscovery, getDiscoverableRecipes } from "./discovery.js";
 import { applySxpLevelUp } from "./serve.js";
+import { prepareProfileTrial } from "./specialsSchedule.js";
 import { nowTs } from "../util/time.js";
 
 function normalizeReward(reward) {
@@ -101,6 +102,7 @@ export function grantCountingMilestoneReward(db, { guildId, channelId, userId, m
       return { status: "profile_missing", userId: pending.user_id, milestone };
     }
     const updatedPlayer = structuredClone(player);
+    prepareProfileTrial(updatedPlayer, nowTs());
     const reward = applyCountingReward(updatedPlayer, JSON.parse(pending.reward_json), content, milestone);
     if (!reward) {
       db.prepare(`

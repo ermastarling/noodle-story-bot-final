@@ -25,10 +25,13 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 10) });
 
-const { getPlayer, getPlayerLite, openDb, upsertPlayer } = await load("src/db/index.js");
+const { getPlayer, getPlayerLite, getPlayerStorageServerId, openDb, upsertPlayer } = await load("src/db/index.js");
 const { newPlayerProfile } = await load("src/game/player.js");
 const { noodleCommand } = await load("src/commands/noodle.js");
 const { noodleSocialCommand } = await load("src/commands/noodleSocial.js");
+const { noodleQuestsHandler } = await load("src/commands/noodleQuests.js");
+const { grantCountingMilestoneReward } = await load("src/game/countingRewards.js");
+const { claimUpdateGift } = await load("src/game/updateGiftClaim.js");
 const { claimSpecialRewards, listClaimableSpecialRewards } = await load("src/game/specialsLedger.js");
 const { hasSkillAccess } = await load("src/game/specialTrial.js");
 const { specialsSchedule, getSpecialsOptions } = await load("src/game/specialsSchedule.js");
@@ -609,4 +612,79 @@ test("an old claim button pays a finished trial before the reward can unlock the
     .reduce((sum, row) => sum + JSON.parse(row.reward_json).coins, 0);
   assert.equal(player.coins, reward + 5 * 25);
   assert.equal(player.special_trial, undefined);
+});
+
+test("every reward that loads a profile itself pays a finished trial before it can unlock the skill for good", async () => {
+  const live = event("garden_bloom_festival");
+  mock.timers.setTime(live.endsAt + HOUR);
+  // One SXP short of the Garden, with five Scallions from a trial that has ended.
+  const waiting = (userId) => save(userId, (player) => {
+    player.shop_level = 24;
+    player.sxp_progress = sxpToNext(24) - 1;
+    player.inv_ingredients = { scallions: 5 };
+    player.special_trial = {
+      instance_id: live.instanceId, event_name: live.special.name, skill: "garden", ends_at: live.endsAt,
+      units_per_batch: live.special.trial.units_per_batch, conversion: live.special.trial.conversion, items: { scallions: 5 }
+    };
+  });
+  const paid = (userId) => {
+    const player = profile(userId);
+    assert.ok(player.shop_level >= 25, `${userId}: level ${player.shop_level}`);
+    assert.equal(player.special_trial, undefined, userId);
+    assert.deepEqual(player.special_trial_payouts, [{ instanceId: live.instanceId, eventName: live.special.name, coins: 25 }], userId);
+    assert.equal(player.inv_ingredients.scallions, undefined, userId);
+  };
+  const respond = async () => ({ id: "message" });
+  const interaction = (userId, extra) => {
+    const user = { id: userId, username: "tester" };
+    return {
+      id: `reward-${sequence += 1}`, guildId: home, guild: { id: home }, channelId: "channel", user,
+      member: { id: userId, user, displayName: "tester" }, message: { id: "message", flags: 0 }, deferred: true, replied: false,
+      reply: respond, editReply: respond, update: respond, followUp: respond, deferUpdate: async () => {}, deleteReply: async () => {}, ...extra
+    };
+  };
+
+  const pair = ["order-leader", "order-member"];
+  pair.forEach(waiting);
+  const { partyId } = createParty(db, home, pair[0], "rewards");
+  joinParty(db, home, partyId, pair[1]);
+  const { sharedOrderId } = createSharedOrder(db, partyId, "simple_broth", home, 5);
+  for (const ingredient of bundle.recipes.simple_broth.ingredients) {
+    contributeToSharedOrder(db, sharedOrderId, pair[0], ingredient.item_id, ingredient.qty * 2);
+    contributeToSharedOrder(db, sharedOrderId, pair[1], ingredient.item_id, ingredient.qty * 3);
+  }
+  await noodleSocialCommand.handleComponent(interaction(pair[0], {
+    customId: `noodle-social:action:shared_order_confirm_complete:${pair[0]}`,
+    isButton: () => true, isModalSubmit: () => false, isMessageComponent: () => true, isSelectMenu: () => false
+  }));
+  paid(pair[1]);
+  assert.ok(profile(pair[0]).shop_level >= 25);
+  assert.equal(profile(pair[0]).special_trial, undefined);
+  assert.equal(profile(pair[0]).inv_ingredients.scallions, undefined);
+
+  waiting("daily");
+  await noodleQuestsHandler(interaction("daily", { isChatInputCommand: () => true, options: { getSubcommand: () => "daily" } }));
+  paid("daily");
+
+  waiting("counter");
+  db.prepare(`INSERT INTO counting_milestone_rewards(guild_id, channel_id, milestone, user_id, reward_json, status, created_at)
+    VALUES (?, 'counting', 10, 'counter', '{"type":"sxp","amount":100}', 'pending', 1)`).run(home);
+  grantCountingMilestoneReward(db, { guildId: home, channelId: "counting", userId: "counter", milestone: 10, content: bundle });
+  paid("counter");
+
+  waiting("gifted");
+  const gift = { coins: 0, sxp: 100, rep: 0, items: {}, recipes: [] };
+  const storageId = getPlayerStorageServerId(home);
+  db.prepare(`INSERT INTO scheduled_game_updates
+    (schedule_id,guild_id,update_id,scheduled_at,payload_json,status,message_id,attempt_canary,created_by,created_at,updated_at)
+    VALUES ('schedule',?,'release',1,?,'sent','12345678901234567',0,'dev',1,1)`).run(home, JSON.stringify({ gift: { update_id: "release", reward: gift } }));
+  db.prepare(`INSERT INTO update_gift_campaigns
+    (update_id,reward_json,reward_frozen_at,snapshot_status,snapshot_completed_at,snapshot_mode,
+     production_delivered_at,production_schedule_id,production_message_id,created_at)
+    VALUES ('release',?,1,'capturing',NULL,?,1,'schedule','12345678901234567',1)`)
+    .run(JSON.stringify(gift), storageId === "__global__" ? "global" : "per_guild");
+  db.prepare("INSERT INTO update_gift_eligibility VALUES ('release',?,'gifted')").run(storageId);
+  db.prepare("UPDATE update_gift_campaigns SET snapshot_status='complete', snapshot_completed_at=1").run();
+  assert.equal((await claimUpdateGift(db, { updateId: "release", serverId: home, userId: "gifted", bundle })).status, "claimed");
+  paid("gifted");
 });

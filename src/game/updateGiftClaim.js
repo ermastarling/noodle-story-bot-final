@@ -5,6 +5,7 @@ import { nowTs } from "../util/time.js";
 import { unlockRecipeForPlayer } from "./discovery.js";
 import { canFitIngredients } from "./inventory.js";
 import { applySxpLevelUp } from "./serve.js";
+import { prepareProfileTrial } from "./specialsSchedule.js";
 import { calculateStaffEffects } from "./staff.js";
 import { calculateCombinedEffects } from "./upgrades.js";
 import { canonicalGiftReward, validateUpdateGiftsContent } from "./updateGiftCampaign.js";
@@ -87,6 +88,7 @@ export async function claimUpdateGift(db, {
 
       const player = getPlayer(db, serverId, userId, { fresh: true });
       if (!player) throw new Error("Eligible update gift profile is unavailable");
+      prepareProfileTrial(player, now);
       let reward;
       try {
         reward = JSON.parse(campaign.reward_json);

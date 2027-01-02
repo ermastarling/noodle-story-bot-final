@@ -380,6 +380,34 @@ test("first place gets the event badge once through the claim button", async () 
   assert.match(JSON.stringify(replies.at(-1)), /already been claimed/);
 });
 
+test("a paid claim is confirmed when the profile is busy while the page refreshes", async () => {
+  const claimed = (userId) => db.prepare("SELECT COUNT(*) AS n FROM special_claims WHERE user_id=?").get(userId).n;
+  const userId = db.prepare(`SELECT user_id FROM special_results WHERE instance_id=? AND score>=5
+    AND user_id NOT IN (SELECT user_id FROM special_claims)`).get(instanceId).user_id;
+  const replies = [];
+  const respond = async (payload) => { replies.push(payload); return { id: "message" }; };
+  const user = { id: userId, username: "tester" };
+  // Another action takes the lock as soon as the claim lets go of it.
+  db.exec(`CREATE TRIGGER busy_after_claim AFTER DELETE ON locks WHEN OLD.key='lock:user:${userId}' AND OLD.owner <> 'other'
+    AND EXISTS (SELECT 1 FROM special_claims WHERE user_id='${userId}')
+    BEGIN INSERT INTO locks(key,owner,expires_at) VALUES (OLD.key,'other',${Date.now() + HOUR}); END`);
+  try {
+    await noodleCommand.handleComponent({
+      guildId, channelId: "channel", id: "busy-claim", customId: `noodle:action:special_claim:${userId}`, user,
+      member: { id: userId, user, displayName: "tester" }, message: { id: "source" }, deferred: true, replied: false,
+      isButton: () => true, isSelectMenu: () => false, isModalSubmit: () => false, isChatInputCommand: () => false,
+      reply: respond, editReply: respond, followUp: respond, update: respond
+    });
+  } finally {
+    db.exec("DROP TRIGGER busy_after_claim");
+    db.prepare("DELETE FROM locks WHERE owner='other'").run();
+  }
+  assert.ok(claimed(userId) > 0);
+  const shown = JSON.stringify(replies);
+  assert.match(shown, /Your \*\*Moonlit Night Market bundle\*\* has been claimed!/);
+  assert.doesNotMatch(shown, /already busy/);
+});
+
 test("a first-place winner who already owns the badge gets a recipe clue instead", async () => {
   const again = "moonlit_night_market:again";
   db.prepare(`INSERT INTO special_instances (instance_id,event_id,starts_at,ends_at,config_json)

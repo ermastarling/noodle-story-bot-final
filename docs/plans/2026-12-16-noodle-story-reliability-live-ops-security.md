@@ -1662,6 +1662,13 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Fixed two reward findings from the review of #280
+  - Date: 2027-01-02
+  - File(s): `src/game/specialsSchedule.js`, `src/game/countingRewards.js`, `src/game/updateGiftClaim.js`, `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `src/commands/noodleQuests.js`, `test/specials-events.test.js`, `test/specials-integration.test.js`, this plan
+  - Change: A finished skill trial is paid out before shared-order completion, counting milestones, the update gift and `/noodle-quests` grant their rewards. When the profile is busy while the Events page refreshes after a paid claim, the player gets the claim message as a private reply.
+  - Behavior impact: Before, such a reward could reach the level that unlocks the skill for good, so the gathered items stayed in the pantry, where they spoil, and no coins were paid. A paid claim could be answered with "Your shop is already busy".
+  - Risk and mitigation: The payout uses the same single function as every other path and runs inside the transaction that grants the reward, so it happens once.
+  - Verification: Both new tests fail against the previous source. The full suite and the other checks run on the commit with this entry.
 - [x] Linked the Kitchen and the Broths section, and removed the event marker from bought broths (maintainer's requests in the tester run)
   - Date: 2027-01-02
   - File(s): `src/commands/noodle.js`, `src/ui/specialsView.js`, `test/menu-pickers.test.js`, `test/specials-events.test.js`, both plans

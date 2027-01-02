@@ -58,8 +58,7 @@ import {
 import { getActiveEvent, withEventRecipes } from "../game/events.js";
 import { getActionPoints, getLiveSpecial, SCORE_SOURCES } from "../game/specials.js";
 import { creditSpecialPoints, takeSpecialNotices } from "../game/specialsNotices.js";
-import { specialsSchedule } from "../game/specialsSchedule.js";
-import { prepareSpecialTrial } from "../game/specialTrial.js";
+import { prepareProfileTrial, specialsSchedule } from "../game/specialsSchedule.js";
 import { resolveEffectiveSeason } from "../game/seasons.js";
 import { buildSettingsMap } from "../settings/resolve.js";
 import { grantEventBadgesForKnownRecipes } from "../game/badges.js";
@@ -1738,11 +1737,11 @@ function ensurePlayer(serverId, userId, { fresh = false } = {}) {
   return p;
 }
 
-// Inside the contribution lock. A finished skill trial is paid out before its items can be spent.
+// Inside the profile lock. A finished skill trial is paid out before its items can be spent or a reward
+// can unlock the skill for good.
 function loadContributor(serverId, userId) {
   const player = ensurePlayer(serverId, userId, { fresh: true });
-  const now = nowTs();
-  prepareSpecialTrial(player, getLiveSpecial(specialsSchedule, now), { now, bundle: content });
+  prepareProfileTrial(player, nowTs());
   return player;
 }
 
@@ -4503,9 +4502,7 @@ async function handleComponent(interaction) {
             const specialPoints = getActionPoints(liveSpecial, SCORE_SOURCES.SHARED_ORDERS, contributorIds.length >= 2 ? 1 : 0);
             for (const contributorId of contributorIds) {
               const { coinsReward, repReward, sxpReward } = contributorRewards[contributorId];
-              const player = getPlayer(db, serverId, contributorId, { fresh: true }) ?? newPlayerProfile(contributorId);
-              clearExpiredBlessings(player);
-              grantEventBadgesForKnownRecipes(player, content, badgesContent);
+              const player = loadContributor(serverId, contributorId);
               if (!player.lifetime) player.lifetime = {};
               player.lifetime.orders_served = (player.lifetime.orders_served || 0) + servings;
               player.lifetime.bowls_served_total = (player.lifetime.bowls_served_total || 0) + servings;
