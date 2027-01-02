@@ -272,7 +272,10 @@ function simulateDay({
     timeSection(metrics, "quests_assign", () => ensureQuests(player, questsContent, player.user_id, dayTs, { storyKey: storyAnchor, seasonKey: seasonAnchor }));
 
     const forageDrops = timeSection(metrics, "forage", () =>
-      rollForageDrops({ serverId, userId: player.user_id, picks: 2 })
+      rollForageDrops({
+        picks: 2,
+        rng: makeStreamRng({ mode: "seeded", seed: 12345, streamName: "forage", serverId, userId: player.user_id, extra: dayTs })
+      })
     );
     timeSection(metrics, "forage_apply", () => applyDropsToInventory(player, forageDrops));
     applyQuestProgress(player, questsContent, player.user_id, { type: "forage", amount: 1 }, dayTs);

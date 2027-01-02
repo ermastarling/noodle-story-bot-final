@@ -64,7 +64,7 @@ For every event:
 
 Each event:
 - [ ] **Moonlit Night Market:** buy a marked item, cook with it, serve it: one point. A bowl made only from older stock gives none.
-- [ ] **Forager's Moon:** forage a marked item: one point per trip. There is a five-minute wait between trips, so start at once to reach five points in 30 minutes.
+- [ ] **Forager's Moon:** forage a marked item: one point per trip. There is a two-minute wait between trips.
 - [ ] **Community Cook-Off:** the goal starts at 0/25. Every bowl served adds one. At 25 the goal card appears. The community reward of 2,000c, 3,000 SXP, 200 REP and six items is part of the total after the end.
 - [ ] **Golden Ladle Rush:** each accepted order served gives one point. An expired order gives none.
 - [ ] **Garden Bloom Festival:** below level 25 a card says that the Garden is unlocked for now, with five Scallion seeds and five compost bags. Plant all five at once; they take one hour. Do Phase 2 while they grow. Each emptied plot gives one point. Garden upgrades stay locked.
@@ -100,6 +100,7 @@ No slash command changes in #280, so the live bot needs no new registration.
 Write down the time, the account, what you pressed and what you saw.
 
 - [x] 2027-01-01, Moonlit Night Market: the five-point reward could be claimed during the event. The maintainer wants every event reward to wait for the end and to be claimed together, with progress-only cards during the event. Changed in #280 with tests.
+- [x] 2027-01-01, Forager's Moon: **Forage Stroll** returned the same finds on every trip of a day. The saved trips of all three accounts confirm it. The roll was seeded with the player and the day since the first version of the game, so the live bot has it too, and a player whose finds held no marked item could not score with it all day. Each trip now has its own roll, like fishing.
 - [x] 2027-01-01, claiming: the maintainer claimed on three accounts after Moonlit. Coins, badge, items and recipes were right. The claim button stayed visible until the next menu. The log shows no error, and the cause was not found. The claim is now one update of the menu: the page without the button and a card that names the bundle. The recipe card follows on the next menu.
 - [x] 2027-01-01, Events page: "Scoring rules" and "Points eligible" are bold now.
 - [x] 2027-01-01: the maintainer confirmed the layout, the star in the market and how points are counted.

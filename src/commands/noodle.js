@@ -12498,8 +12498,6 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
     let drops;
     try {
       drops = rollForageDrops({
-        serverId,
-        userId: interaction.user.id,
         picks: 2 + bonusItems,
         itemId,
         quantity,

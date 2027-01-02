@@ -1661,6 +1661,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Gave every Forage Stroll its own finds (maintainer's finding in the tester run)
+  - Date: 2027-01-02
+  - File(s): `src/game/forage.js`, `src/commands/noodle.js`, `src/sim/runSimulation.js`, `test/forage-fishing-cooldown-pity.test.js`, both plans
+  - Change: The roll no longer uses the player and the day as a fixed seed. Fishing already worked this way. The simulation passes its own seeded roll.
+  - Behavior impact: Finds differ from trip to trip. Before, a player got the same finds all day. Weights, amounts, the cooldown and the guaranteed rare find are unchanged, and a picked ingredient still returns exactly that ingredient.
+  - Risk and mitigation: A repeated click cannot roll again, because the saved action returns its stored result.
+  - Verification: The new test fails against the previous source. The full suite and the other checks run on the commit with this entry.
+
 - [x] Showed a claimed event reward as a card on the refreshed Events page (maintainer's request in the tester run)
   - Date: 2027-01-02
   - File(s): `src/commands/noodle.js`, `src/ui/specialsView.js`, `src/ui/componentsV2.js`, three `test/specials*.test.js` files, both plans
