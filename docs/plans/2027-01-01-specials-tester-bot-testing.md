@@ -10,7 +10,7 @@ Progress: `[ ]` not started, `[~]` in progress, `[x]` complete, `[!]` blocked.
 - Branch: `feature/release-e`
 - PR: #280
 - Owner: Repository maintainer
-- Start date: 2027-01-01, 5:30 pm Pacific (2027-01-02 01:30 UTC)
+- Start date: 2027-01-01, 5:45 pm Pacific (2027-01-02 01:45 UTC)
 - Target merge date: #280 merges after Phase 3, before Community Cook-Off on 2027-01-16
 - Scope summary: the eight Specials, temporary skill access, rewards, and the 0.7.1 News entry and post preview
 - Non-goals summary: no test on the live bot, no balance changes, no new features
@@ -23,18 +23,18 @@ Progress: `[ ]` not started, `[~]` in progress, `[x]` complete, `[!]` blocked.
 
 ## Test calendar
 
-The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the repository on purpose. It is the real content with other dates. Every event runs for 30 minutes, in the order below. Garden Bloom is last and runs for 75 minutes, because Scallions need an hour to grow. The round repeats twice: the second starts at 10:15 pm and the third at 3:00 am, in the same order.
+The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the repository on purpose. It is the real content with other dates. Every event runs for 30 minutes, in the order below. Garden Bloom is last and runs for 75 minutes, because Scallions need an hour to grow. The round repeats twice: the second starts at 10:30 pm and the third at 3:15 am, in the same order.
 
 | Pacific, January 1 | UTC, January 2 | Event |
 |---|---|---|
-| 5:30–6:00 pm | 01:30–02:00 | Moonlit Night Market |
-| 6:00–6:30 pm | 02:00–02:30 | Forager's Moon |
-| 6:30–7:00 pm | 02:30–03:00 | Community Cook-Off |
-| 7:00–7:30 pm | 03:00–03:30 | Golden Ladle Rush |
-| 7:30–8:00 pm | 03:30–04:00 | Brothmaker's Weekend |
-| 8:00–8:30 pm | 04:00–04:30 | Shared Table Relay |
-| 8:30–9:00 pm | 04:30–05:00 | Dockside Derby |
-| 9:00–10:15 pm | 05:00–06:15 | Garden Bloom Festival |
+| 5:45–6:15 pm | 01:45–02:15 | Moonlit Night Market |
+| 6:15–6:45 pm | 02:15–02:45 | Forager's Moon |
+| 6:45–7:15 pm | 02:45–03:15 | Community Cook-Off |
+| 7:15–7:45 pm | 03:15–03:45 | Golden Ladle Rush |
+| 7:45–8:15 pm | 03:45–04:15 | Brothmaker's Weekend |
+| 8:15–8:45 pm | 04:15–04:45 | Shared Table Relay |
+| 8:45–9:15 pm | 04:45–05:15 | Dockside Derby |
+| 9:15–10:30 pm | 05:15–06:30 | Garden Bloom Festival |
 
 ## Phase 0 - Set up the tester bot
 
