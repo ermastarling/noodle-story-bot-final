@@ -85,7 +85,10 @@ Exit criteria: all items [x]
 
 Exit criteria: all items [x]
 
-- [ ] Every finding is fixed in #280 with a test, or accepted below.
+The maintainer decided on 2027-01-02 to release #280 before the remaining events are tested, because those start weeks later. Shared Table Relay, Dockside Derby, Garden Bloom Festival and Brothmaker's Weekend are tested afterwards on the tester bot. Changes from those tests get their own pull request, which must be live before the event it concerns.
+
+- [x] Every finding so far is fixed in #280 with a test.
+- [ ] The remaining events are tested, and their findings are fixed in a follow-up pull request or accepted below.
 - [ ] #280 has no open review comments, and its checks pass.
 - [ ] `content/specials.json` in #280 still has the real dates. The first is 2027-01-02 08:00 UTC.
 - [ ] Merge #280 into `main`.
@@ -100,7 +103,7 @@ No slash command changes in #280, so the live bot needs no new registration.
 
 Write down the time, the account, what you pressed and what you saw.
 
-- [~] 2027-01-01, Brothmaker's Weekend: it was hard to see which broths can be made, and the marker on broths in the Market suggested that buying them scores. The Kitchen's **Recipes** button now opens the broth recipes, with a **Kitchen** button back. Only simmered broths are marked, in the Pantry. The event itself is tested in the second slot.
+- [~] 2027-01-01, Brothmaker's Weekend: it was hard to see which broths can be made, and the marker on broths in the Market suggested that buying them scores. The Kitchen's **Recipes** button now opens the broth recipes, with a **Kitchen** button back. The Kitchen's broth list marks the broths that score, and the Pantry marks only simmered ones. The event itself is tested in the second slot.
 - [x] 2027-01-01, Moonlit Night Market: the five-point reward could be claimed during the event. The maintainer wants every event reward to wait for the end and to be claimed together, with progress-only cards during the event. Changed in #280 with tests.
 - [x] 2027-01-01, Golden Ladle Rush: every order of a batch scored, and a timed order could not be recognised before accepting it. Now only timed orders score, and they have the event marker while the event runs. The maintainer confirmed both, and asked for more timed orders during the event: half of the board instead of one in five. The maintainer approved that amount.
 - [x] 2027-01-01, claiming: the maintainer confirmed that the button disappears when everything fits, and that one claim pays two events.

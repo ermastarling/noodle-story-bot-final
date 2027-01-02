@@ -301,7 +301,15 @@ test("Brothmaker's Weekend: a new player can simmer, cook and serve an event bro
   mock.timers.setTime(live.startsAt);
   const kitchen = await run("simmerer", "kitchen");
   assert.match(kitchen, /temporarily unlocks Kitchen for you/);
+  assert.match(kitchen, /"label":"Soy Broth ★ Event"/);
   assert.match(await run("simmerer", "event"), /You don't have any event broths yet\./);
+  save("learned", (player) => {
+    player.shop_level = 50;
+    player.known_recipes = ["classic_soy_ramen", "slow_simmered_noodles"];
+  });
+  const list = await run("learned", "kitchen");
+  assert.match(list, /"label":"Soy Broth ★ Event"/);
+  assert.match(list, /"label":"Rich Stock"/);
   // Bought broths do not score, so neither the Market nor the bought stock is marked.
   save("shopper", (player) => {
     player.orders = { accepted: { BROTH3X1: {
@@ -347,6 +355,11 @@ test("Brothmaker's Weekend: a new player can simmer, cook and serve an event bro
   assert.equal(after.coins, coins + (kept + 1) * 25);
   assert.deepEqual(after.kitchen.active_batches, []);
   assert.match(await run("simmerer", "kitchen"), /Unlocks at shop level/);
+  // Moonlit Night Market features Rich Stock, but only when it is bought.
+  mock.timers.setTime(event("moonlit_night_market").startsAt);
+  const moonlit = await run("learned", "kitchen");
+  assert.match(moonlit, /"label":"Rich Stock"/);
+  assert.doesNotMatch(moonlit, /★ Event/);
 });
 
 test("Shared Table Relay: a completed order scores once for each of at least two contributors", async () => {

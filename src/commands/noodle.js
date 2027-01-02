@@ -379,6 +379,7 @@ import {
   buildSpecialsLeaderboardPage,
   buildSpecialsPage,
   buildSpecialsSchedulePage,
+  formatSpecialBrothPickerName,
   formatSpecialItemName,
   formatSpecialItemPickerName,
   formatSpecialOrderName,
@@ -3727,6 +3728,7 @@ function buildKitchenViewPayload({ player, user, userId, server = null, pendingM
     }
   }
 
+  const liveSpecial = getLiveSpecial(specialsSchedule, now);
   const options = pagePlans.map(({ item, plan: _plan, recipe, craftableCount }) => {
     const ingTokens = (recipe ?? []).map((ing) => {
       const have = Math.max(0, Number(player?.inv_ingredients?.[ing.item_id] ?? 0));
@@ -3740,7 +3742,7 @@ function buildKitchenViewPayload({ player, user, userId, server = null, pendingM
       : `Max ${maxCraft}`;
     const description = descRaw.length > 100 ? `${descRaw.slice(0, 97)}…` : descRaw;
     const craftableFlag = maxCraft > 0;
-    const labelRaw = `${item?.name ?? item?.item_id ?? "Unknown"}`;
+    const labelRaw = formatSpecialBrothPickerName(`${item?.name ?? item?.item_id ?? "Unknown"}`, item?.item_id, liveSpecial);
     const label = labelRaw.length > 100 ? `${labelRaw.slice(0, 97)}…` : labelRaw;
 
     const option = {

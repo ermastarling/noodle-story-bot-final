@@ -48,7 +48,7 @@ export function formatSpecialRewardSummary(rewards, bundle) {
 }
 
 // Broth events score only the broths a player simmered. The Market sells the same broths, so those items are
-// never marked by name; the Pantry marks the simmered ones.
+// never marked by name; the Kitchen's broth list and the simmered broths in the Pantry are.
 function isMarkedItem(itemId, live) {
   return live?.eligibleItemIds.includes(itemId) === true && live.special.score_source !== SCORE_SOURCES.KITCHEN_BOWLS;
 }
@@ -70,6 +70,12 @@ export function formatSpecialOrderName(name, order, live) {
 
 export function formatSpecialItemPickerName(name, itemId, live) {
   return isMarkedItem(itemId, live) ? `${name} ★ Event` : name;
+}
+
+// The Kitchen's broth list. Simmering scores only in broth events.
+export function formatSpecialBrothPickerName(name, itemId, live) {
+  const scores = live?.special.score_source === SCORE_SOURCES.KITCHEN_BOWLS && live.eligibleItemIds.includes(itemId);
+  return scores ? `${name} ★ Event` : name;
 }
 
 const MAX_LISTED_RECIPES = 5;
