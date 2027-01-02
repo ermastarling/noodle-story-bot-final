@@ -1,3 +1,19 @@
+import { GARDEN_UNLOCK_LEVEL, isGardenUnlocked } from "./garden.js";
+import { FISHING_UNLOCK_LEVEL, isFishingUnlocked } from "./fishing.js";
+import { KITCHEN_UNLOCK_LEVEL, isKitchenUnlocked } from "./kitchen.js";
+
+// Upgrades for a skill need its permanent unlock; temporary access during a Special is not enough.
+// The menus already hide them, so this only stops controls on old messages.
+function getUpgradeSkillLock(player, upgrade) {
+  const isSimmerUpgrade = Object.keys(upgrade.effects_per_level ?? {}).some((key) => key.startsWith("kitchen_simmer"));
+  const level = [
+    [upgrade.category === "garden", isGardenUnlocked, GARDEN_UNLOCK_LEVEL],
+    [isSimmerUpgrade, isKitchenUnlocked, KITCHEN_UNLOCK_LEVEL],
+    [upgrade.category === "fishing", isFishingUnlocked, FISHING_UNLOCK_LEVEL]
+  ].find(([applies, isUnlocked]) => applies && !isUnlocked(player))?.[2];
+  return level ? `Unlocks at shop level ${level}.` : null;
+}
+
 /**
  * Calculate upgrade cost for next level
  * @param {Object} upgrade - Upgrade definition from upgrades.json
@@ -42,6 +58,9 @@ export function purchaseUpgrade(player, upgradeId, upgradesContent) {
       newLevel: currentLevel 
     };
   }
+
+  const skillLock = getUpgradeSkillLock(player, upgrade);
+  if (skillLock) return { success: false, message: skillLock, cost: 0, newLevel: currentLevel };
 
   // Non-consumable requirements (e.g., reputation gates)
   const requirements = upgrade.requirements || {};

@@ -192,7 +192,7 @@ function resolveSceneBannerFromHeading(heading = "") {
 
   // Special names can contain other scene keywords ("market"), so their own banner is tried first.
   // Banner keys leave out apostrophes: "Forager’s Moon" is `foragers_moon`.
-  const special = normalizeHeadingSceneKey(heading.replace(/['’]/g, "")).match(/^live_story_special_(.+)$|^(.+)_has_ended$/);
+  const special = normalizeHeadingSceneKey(heading.replace(/['’]/g, "")).match(/^live_story_special_(.+)$|^(.+)_(?:has_ended|bundle_claimed)$/);
   if (special) candidates.unshift(`event_${special[1] ?? special[2]}`, "event");
 
   const uniqueCandidates = [...new Set(candidates.filter(Boolean))];

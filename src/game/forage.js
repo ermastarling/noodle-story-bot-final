@@ -77,25 +77,13 @@ export function canForage(player, nowMs, cooldownMs = 5 * 60 * 1000) {
  * If allowedItemIds is provided, forage is restricted to ONLY those item ids.
  */
 export function rollForageDrops({
-  serverId,
-  userId,
   picks = 2,
   itemId = null,
   quantity = 1,
-  allowedItemIds = null
+  allowedItemIds = null,
+  // Not seeded, so that each trip finds something else. The simulation passes its own.
+  rng = makeStreamRng({ streamName: "forage" })
 }) {
-  const dayKey = dayKeyUTC();
-
-  // Per-user seeded stream so it’s stable and fair-ish for random rolls.
-  const rng = makeStreamRng({
-    mode: "seeded",
-    seed: 12345,
-    streamName: "forage",
-    serverId,
-    dayKey,
-    userId
-  });
-
   // Normalize allowed set (null = no gating)
   const allowedSet =
     Array.isArray(allowedItemIds) && allowedItemIds.length

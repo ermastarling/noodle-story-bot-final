@@ -355,6 +355,7 @@ export function harvestGardenPlots(
   const results = [];
   const totalAdded = {};
   const seedBonus = {};
+  const completedYields = [];
   let anyHarvestable = false;
 
   for (const idx of targets) {
@@ -365,6 +366,7 @@ export function harvestGardenPlots(
     if (!plot || !seedId || remainingTotal <= 0) continue;
     if (onlyReady && plot.harvest_ready_at && plot.harvest_ready_at > now) continue;
     anyHarvestable = true;
+    const plotYield = Object.keys(getPlotTotalYield(plot));
 
     if (plot.harvest_ready_at && plot.harvest_ready_at > now) {
       results.push({
@@ -409,6 +411,8 @@ export function harvestGardenPlots(
 
     const addedTotal = getYieldTotal(addedItems);
     const leftoverTotal = getYieldTotal(leftoverItems);
+    // A plot left partly full by pantry capacity counts once, on the harvest that empties it.
+    if (addedTotal > 0 && leftoverTotal === 0) completedYields.push(plotYield);
 
     results.push({
       plotIndex: idx,
@@ -438,8 +442,8 @@ export function harvestGardenPlots(
     added: totalAdded,
     seedBonus,
     anyHarvestable,
-    // A plot left partly full by pantry capacity counts once, on the harvest that empties it.
-    completedPlots: results.filter((r) => r.added > 0 && r.leftover === 0).length
+    completedPlots: completedYields.length,
+    completedYields
   };
 }
 
@@ -449,6 +453,7 @@ export function autoHarvestReadyPlots(player, content, effects = {}, { now = Dat
   return {
     harvested,
     completedPlots: result.completedPlots,
+    completedYields: result.completedYields,
     seedBonus: result.seedBonus,
     added: result.added
   };

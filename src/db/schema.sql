@@ -565,6 +565,36 @@ CREATE TABLE IF NOT EXISTS special_claims (
   PRIMARY KEY (instance_id, server_id, user_id, component)
 );
 
+-- Community goals are per Discord server. The target is set once, with the first point in that server.
+CREATE TABLE IF NOT EXISTS special_communities (
+  instance_id TEXT NOT NULL,
+  guild_id TEXT NOT NULL,
+  active_players INTEGER NOT NULL,
+  target INTEGER NOT NULL,
+  score INTEGER NOT NULL,
+  PRIMARY KEY (instance_id, guild_id)
+);
+
+CREATE TABLE IF NOT EXISTS special_community_scores (
+  instance_id TEXT NOT NULL,
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  score INTEGER NOT NULL,
+  notified_at INTEGER,
+  PRIMARY KEY (instance_id, guild_id, user_id)
+);
+
+-- Bowls served per player, server and UTC day (days since 1970). Only used to count active players.
+CREATE TABLE IF NOT EXISTS serve_activity (
+  guild_id TEXT NOT NULL,
+  day INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  bowls INTEGER NOT NULL,
+  PRIMARY KEY (guild_id, day, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_serve_activity_day ON serve_activity(day);
+CREATE INDEX IF NOT EXISTS idx_special_community_scores_user ON special_community_scores(user_id, instance_id);
 CREATE INDEX IF NOT EXISTS idx_special_scores_rank ON special_scores(instance_id, score DESC);
 CREATE INDEX IF NOT EXISTS idx_special_scores_user ON special_scores(user_id, server_id);
 CREATE INDEX IF NOT EXISTS idx_special_results_user ON special_results(user_id, server_id);

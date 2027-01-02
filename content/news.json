@@ -26,12 +26,33 @@
   },
   "pinned": {
     "label": "Latest Update",
-    "version": "0.6.1",
-    "date": "2026-12-20",
+    "version": "0.7.1",
+    "date": "2027-01-01",
     "classification": "player_update",
-    "summary": "Staff benefits now progress more smoothly, and eligible shops will receive a 50% cost refund."
+    "summary": "More Ways to Cook, Grow, and Play"
   },
   "sections": [
+    {
+      "title": "January 2027",
+      "entries": [
+        {
+          "version": "0.7.1",
+          "date": "2027-01-01",
+          "classification": "player_update",
+          "changes": [
+            "**Noodle Story Specials** bring eight themed weekend events with goals and rewards: Moonlit Night Market, Forager’s Moon, Community Cook-Off, Golden Ladle Rush, Garden Bloom Festival, Brothmaker’s Weekend, Shared Table Relay, and Dockside Derby. Visit **Events** for more!",
+            "**Noodle Courier** is a rare staff member who serves cooked bowls matching available orders for your usual rewards. Level up your Courier to serve more orders per trip!",
+            "**Community Counting Channel** brings the Official Server together for milestones rewarding coins, REP, SXP, and recipe clues.",
+            "**Quest progress** is getting extra care! Missing seasonal quest credit will be compensated to eligible shops. Slash-command blessings count toward related quests and achievements, manual and automatic harvests count toward daily harvest quests.",
+            "**Upgrade and recovery flows** now explain when coins are short and offer clearer rescue and sell guidance.",
+            "**Cooking menus** show active-order ingredients in Forage and Fishing, a broths section has been added to Recipes, drop-downs are all alphabetized, and select all actionable orders on a page up to your order limit.",
+            "**Shared order menu** can now display who has contributed each ingredient for your party's success.",
+            "**Player Settings** let you manage reminders and optional buttons, party leaders can also allow members to start shared orders.",
+            "**Update gifts** - When Noodle Story receives a massive update like this one, expect a gift from the developer to claim in the **News** menu!"
+          ]
+        }
+      ]
+    },
     {
       "title": "December 2026",
       "entries": [
@@ -131,10 +152,8 @@
     {
       "title": "Upcoming Updates",
       "items": [
-        "**Counting Channel** - count together with the community in the Official Server and reach milestones to earn coins, REP, SXP, and recipe clues for your shop.",
         "**Recipe Creation** - design your own recipes and share them with your party.",
-        "**More Events & Minigames** - participate in limited-time events with unique recipes, bonuses, and challenges.",
-        "**Player Settings** - set your preferences for notifications, button display, and other gameplay options.",
+        "**Weekday Events & Minigames** - participate in limited-time events with unique recipes, bonuses, and challenges.",
         "**Deeper Shop Customization** - more details to come!",
         "**Shop Pets** - more details to come!"
       ]

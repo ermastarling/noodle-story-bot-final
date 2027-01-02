@@ -442,6 +442,7 @@ function buildPlayerLite(fullPlayer) {
     resilience: fullPlayer?.resilience?.temp_recipes ? { temp_recipes: fullPlayer.resilience.temp_recipes } : {},
     profile: fullPlayer?.profile?.badges ? { badges: fullPlayer.profile.badges } : {},
     shop_level: fullPlayer?.shop_level,
+    tutorial: { active: fullPlayer?.tutorial?.active === true },
     kitchen: fullPlayer?.kitchen
   };
 }

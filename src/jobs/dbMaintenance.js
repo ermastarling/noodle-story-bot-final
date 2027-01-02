@@ -12,6 +12,9 @@ const DEFAULT_INTERVAL_MS = 60_000;
 // days. A pruned row would let a late duplicate apply twice, so keep this longer than that bound.
 export const ACTION_LEDGER_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 export const ACTION_LEDGER_PRUNE_BATCH = 5000;
+
+// Community goals look back two weeks from the start of an event that lasts up to three days.
+const SERVE_ACTIVITY_RETENTION_DAYS = 30;
 const ACTION_LEDGER_TABLES = Object.freeze(["quest_producer_actions", "blessing_actions", "tip_actions"]);
 
 // Each pass deletes at most `batchSize` rows per ledger so a backlog cannot stall the event loop;
@@ -32,6 +35,11 @@ export function cleanupExpiredActionLedgers(db, now = nowTs(), {
   return removed;
 }
 
+export function cleanupOldServeActivity(db, now = nowTs()) {
+  const cutoff = Math.floor(now / (24 * 60 * 60 * 1000)) - SERVE_ACTIVITY_RETENTION_DAYS;
+  return Number(db.prepare("DELETE FROM serve_activity WHERE day<?").run(cutoff)?.changes ?? 0);
+}
+
 export function startDbMaintenanceScheduler(db, {
   intervalMs = DEFAULT_INTERVAL_MS,
   runOnStart = true
@@ -43,6 +51,7 @@ export function startDbMaintenanceScheduler(db, {
       cleanupExpiredLocks(db);
       cleanupExpiredIdempotency(db);
       cleanupExpiredActionLedgers(db);
+      cleanupOldServeActivity(db);
       return true;
     } catch (error) {
       console.error("DB maintenance cleanup failed:", error?.stack ?? error);

@@ -86,12 +86,15 @@ test("Forage success updates cooldown once and pity resets only on rare drops", 
   assert.equal(player.forage_pity_rare_count, 0);
 });
 
+test("Forage trips on the same day find different things", () => {
+  const trips = Array.from({ length: 50 }, () => JSON.stringify(rollForageDrops({ serverId: "srv-test", userId: "user-test" })));
+  assert.ok(new Set(trips).size > 1, "every trip returned the same finds");
+});
+
 test("Specific forage target roll returns only requested item", () => {
   const targetItem = "scallions";
 
   const drops = rollForageDrops({
-    serverId: "srv-test",
-    userId: "user-test",
     itemId: targetItem,
     quantity: 1,
     allowedItemIds: [targetItem, ...RARE_FORAGE_ITEM_IDS]

@@ -4,8 +4,21 @@
 
 import { STARTER_PROFILE } from "../constants.js";
 
-// What earns points: serving bowls made with featured Market items, or foraging featured items.
-export const SCORE_SOURCES = Object.freeze({ MARKET_BOWLS: "market_bowls", FORAGE_GATHERS: "forage_gathers" });
+// What earns points. Sources with an item pool feature five items per occurrence; the others count every
+// completed action.
+export const SCORE_SOURCES = Object.freeze({
+  MARKET_BOWLS: "market_bowls",
+  FORAGE_GATHERS: "forage_gathers",
+  GARDEN_HARVESTS: "garden_harvests",
+  KITCHEN_BOWLS: "kitchen_bowls",
+  FISHING_CATCHES: "fishing_catches",
+  BOWLS_SERVED: "bowls_served",
+  ORDERS_SERVED: "orders_served",
+  SHARED_ORDERS: "shared_orders"
+});
+
+const TRIAL_SKILLS = ["garden", "kitchen", "fishing"];
+const TRIAL_TIERS = ["common", "uncommon", "rare", "epic"];
 
 const EMPTY_SCHEDULE = Object.freeze([]);
 const SCHEDULE_PAGE_WINDOW_MS = 31 * 24 * 60 * 60 * 1000;
@@ -33,9 +46,14 @@ function assertReward(reward, bundles, label) {
 }
 
 // Everyone must be able to score: each item is used by a recipe that works all year, and at least one
-// by the starter recipe, because players can only forage what their recipes use. Market items also
-// span several categories.
-function assertScorableItems(eligible, bundle, label, source) {
+// by the starter recipe, because players can only forage or serve what their recipes use. Market items
+// also span several categories, and broths must not need fish. Any fish can be picked when fishing.
+function assertScorableItems(eligible, bundle, label, source, { brothRecipes, fishingItemIds }) {
+  if (source === SCORE_SOURCES.FISHING_CATCHES) return;
+  if (source === SCORE_SOURCES.KITCHEN_BOWLS) {
+    const needsFish = eligible.find((itemId) => brothRecipes[itemId].some(({ item_id: id }) => fishingItemIds.includes(id)));
+    if (needsFish) throw new Error(`Special broth needs Fishing: ${needsFish}`);
+  }
   if (source === SCORE_SOURCES.MARKET_BOWLS && new Set(eligible.map((itemId) => bundle.items[itemId].category)).size < 3) {
     throw new Error(`Special items must span at least three categories: ${label}`);
   }
@@ -55,11 +73,49 @@ export function getSpecialRecipeIds(eligibleItemIds, recipeIds, bundle) {
     bundle.recipes?.[recipeId]?.ingredients?.some((ingredient) => eligibleItemIds.includes(ingredient.item_id)));
 }
 
+function assertBundle(name, contents, bundle) {
+  const covered = new Set();
+  for (const recipeId of contents.recipes ?? []) {
+    const recipe = bundle.recipes?.[recipeId];
+    if (!recipe || recipe.season || recipe.event_id) throw new Error(`Special bundle recipe must work outside events: ${recipeId}`);
+    if (isEventRewardRecipe(recipe)) throw new Error(`Special bundle recipe must be tied to its item: ${recipeId}`);
+    for (const ingredient of recipe.ingredients) covered.add(ingredient.item_id);
+  }
+  for (const [itemId, recipeId] of Object.entries(contents.recipes_with_item ?? {})) {
+    const recipe = bundle.recipes?.[recipeId];
+    if (!contents.items?.[itemId] || !isEventRewardRecipe(recipe) || recipe.season || recipe.event_id
+      || !recipe.ingredients.some((ingredient) => ingredient.item_id === itemId)) {
+      throw new Error(`Invalid Special item recipe: ${recipeId}`);
+    }
+    covered.add(itemId);
+  }
+  for (const [itemId, quantity] of Object.entries(contents.items ?? {})) {
+    if (!bundle.items?.[itemId] || !Number.isSafeInteger(quantity) || quantity <= 0) throw new Error(`Invalid Special bundle item: ${itemId}`);
+    if (!covered.has(itemId)) throw new Error(`Special bundle ${name} has no recipe for ${itemId}`);
+  }
+}
+
+function assertCommunity(special) {
+  const { floor, per_player: perPlayer, minimum, active_days: activeDays, reward } = special.community;
+  if ([floor, perPlayer, minimum, activeDays].some((value) => !Number.isSafeInteger(value) || value <= 0)) {
+    throw new Error(`Invalid Special community goal: ${special.event_id}`);
+  }
+  assertReward(reward, special.bundles, `${special.event_id} community`);
+}
+
+function assertTrial(special) {
+  const { skill, units_per_batch: unitsPerBatch, conversion } = special.trial;
+  if (!TRIAL_SKILLS.includes(skill) || !Number.isSafeInteger(unitsPerBatch) || unitsPerBatch <= 0
+    || TRIAL_TIERS.some((tier) => !Number.isSafeInteger(conversion?.[tier]) || conversion[tier] < 0)) {
+    throw new Error(`Invalid Special skill trial: ${special.event_id}`);
+  }
+}
+
 function announcedId(entry) {
   return `${entry.event_id}:${String(entry.starts_at).slice(0, 10)}`;
 }
 
-export function validateSpecialsContent(specials, { bundle, marketItemIds, forageItemIds, badges }) {
+export function validateSpecialsContent(specials, { bundle, marketItemIds, forageItemIds, fishingItemIds, brothRecipes, badges }) {
   if (specials?.version !== 1 || !Array.isArray(specials.specials) || !Array.isArray(specials.instances)) {
     throw new Error("Specials content must have version 1, specials and instances");
   }
@@ -70,7 +126,11 @@ export function validateSpecialsContent(specials, { bundle, marketItemIds, forag
   }
   const itemPools = {
     [SCORE_SOURCES.MARKET_BOWLS]: new Set(marketItemIds),
-    [SCORE_SOURCES.FORAGE_GATHERS]: new Set(forageItemIds)
+    [SCORE_SOURCES.FORAGE_GATHERS]: new Set(forageItemIds),
+    // Every forage item also grows in the garden.
+    [SCORE_SOURCES.GARDEN_HARVESTS]: new Set(forageItemIds),
+    [SCORE_SOURCES.KITCHEN_BOWLS]: new Set(Object.keys(brothRecipes)),
+    [SCORE_SOURCES.FISHING_CATCHES]: new Set(fishingItemIds)
   };
   const badgeIds = new Set((badges?.badges ?? []).map((badge) => badge.badge_id));
   if (!specials.rewards?.ranks?.some((reward) => reward.from === 1 && reward.badge)) {
@@ -83,30 +143,25 @@ export function validateSpecialsContent(specials, { bundle, marketItemIds, forag
       if (typeof special[key] !== "string" || !special[key].trim()) throw new Error(`Missing Special ${key}: ${special.event_id}`);
     }
     if (!badgeIds.has(special.badge_id)) throw new Error(`Missing Special badge: ${special.event_id}`);
-    if (!Object.hasOwn(itemPools, special.score_source)) throw new Error(`Unsupported Special scoring: ${special.event_id}`);
+    if (!Object.values(SCORE_SOURCES).includes(special.score_source)) throw new Error(`Unsupported Special scoring: ${special.event_id}`);
     for (const [name, contents] of Object.entries(special.bundles ?? {})) {
-      const covered = new Set();
-      for (const recipeId of contents.recipes ?? []) {
-        const recipe = bundle.recipes?.[recipeId];
-        if (!recipe || recipe.season || recipe.event_id) throw new Error(`Special bundle recipe must work outside events: ${recipeId}`);
-        if (isEventRewardRecipe(recipe)) throw new Error(`Special bundle recipe must be tied to its item: ${recipeId}`);
-        for (const ingredient of recipe.ingredients) covered.add(ingredient.item_id);
-      }
-      for (const [itemId, recipeId] of Object.entries(contents.recipes_with_item ?? {})) {
-        const recipe = bundle.recipes?.[recipeId];
-        if (!contents.items?.[itemId] || !isEventRewardRecipe(recipe) || recipe.season || recipe.event_id
-          || !recipe.ingredients.some((ingredient) => ingredient.item_id === itemId)) {
-          throw new Error(`Invalid Special item recipe: ${recipeId}`);
-        }
-        covered.add(itemId);
-      }
-      for (const [itemId, quantity] of Object.entries(contents.items ?? {})) {
-        if (!bundle.items?.[itemId] || !Number.isSafeInteger(quantity) || quantity <= 0) throw new Error(`Invalid Special bundle item: ${itemId}`);
-        if (!covered.has(itemId)) throw new Error(`Special bundle ${name} has no recipe for ${itemId}`);
-      }
+      assertBundle(name, contents, bundle);
+      if (!contents.without_fishing) continue;
+      assertBundle(`${name} without Fishing`, contents.without_fishing, bundle);
+      const fish = Object.keys(contents.without_fishing.items).find((itemId) => fishingItemIds.includes(itemId));
+      if (fish) throw new Error(`Special bundle ${name} gives fish to players without Fishing: ${fish}`);
+    }
+    if (special.community) assertCommunity(special);
+    if (special.trial) assertTrial(special);
+    const timedChance = special.timed_order_chance;
+    if (timedChance !== undefined && !(typeof timedChance === "number" && timedChance > 0 && timedChance <= 1)) {
+      throw new Error(`Invalid Special timed order chance: ${special.event_id}`);
     }
     assertReward(specials.rewards?.participation, special.bundles, "participation");
     for (const reward of specials.rewards?.ranks ?? []) assertReward(reward, special.bundles, `rank ${reward.from}`);
+    if (!itemPools[special.score_source] && !special.eligible_actions?.trim()) {
+      throw new Error(`Special without items must describe its eligible actions: ${special.event_id}`);
+    }
     byId.set(special.event_id, special);
   }
   for (const entry of specials.announced ?? []) {
@@ -133,11 +188,15 @@ export function validateSpecialsContent(specials, { bundle, marketItemIds, forag
     if (instance.announced) continue;
     const source = byId.get(instance.event_id).score_source;
     const eligible = instance.eligible_item_ids;
+    if (!itemPools[source]) {
+      if (eligible !== undefined) throw new Error(`Special does not use eligible items: ${instance.instance_id}`);
+      continue;
+    }
     if (!Array.isArray(eligible) || eligible.length !== 5 || new Set(eligible).size !== 5
       || eligible.some((itemId) => !itemPools[source].has(itemId) || !bundle.items?.[itemId])) {
       throw new Error(`Special needs five distinct items from its source: ${instance.instance_id}`);
     }
-    assertScorableItems(eligible, bundle, instance.instance_id, source);
+    assertScorableItems(eligible, bundle, instance.instance_id, source, { brothRecipes, fishingItemIds });
   }
   return specials;
 }
@@ -163,7 +222,7 @@ export function buildSpecialsSchedule(specials, options) {
       instanceId: instance.instance_id,
       startsAt: Date.parse(instance.starts_at),
       endsAt: Date.parse(instance.ends_at),
-      eligibleItemIds: Object.freeze([...instance.eligible_item_ids]),
+      eligibleItemIds: Object.freeze([...(instance.eligible_item_ids ?? [])]),
       milestones: specials.milestones,
       participationMinimum: specials.participation_minimum,
       rewards: specials.rewards,
@@ -203,15 +262,40 @@ export function getNextMonthSpecials(schedule, now, env = process.env) {
   return getUpcomingSpecials(schedule, now, env).filter((entry) => entry.startsAt <= now + SCHEDULE_PAGE_WINDOW_MS);
 }
 
-// A successful forage scores once, however many featured items it finds. `added` is what reached the pantry.
-export function getForagePoints(live, added) {
-  if (live?.special.score_source !== SCORE_SOURCES.FORAGE_GATHERS) return 0;
+// Points for completed actions in events that count every one of them.
+export function getActionPoints(live, source, count) {
+  return live?.special.score_source === source ? wholeNumber(count) : 0;
+}
+
+// Golden Ladle Rush: only timed orders score. An order that has expired cannot be served at all.
+export function isSpecialOrder(live, order) {
+  return live?.special.score_source === SCORE_SOURCES.ORDERS_SERVED && order?.is_limited_time === true;
+}
+
+// Makes timed orders more common while the event runs. The board keeps the same orders, because the chance
+// only decides which of them are timed, and a server that set a higher chance keeps it.
+export function withSpecialOrderSettings(settings, live) {
+  const chance = live?.special.timed_order_chance;
+  if (!chance) return settings;
+  return { ...settings, LIMITED_TIME_CHANCE: Math.max(chance, Number(settings.LIMITED_TIME_CHANCE) || 0) };
+}
+
+// A successful forage or catch scores once, however many featured items it finds. `added` is what
+// reached the pantry.
+export function getGatherPoints(live, source, added) {
+  if (live?.special.score_source !== source) return 0;
   return live.eligibleItemIds.some((itemId) => wholeNumber(added?.[itemId]) > 0) ? 1 : 0;
 }
 
+// `completedYields` lists, for each plot emptied by a harvest, the items it grew.
+export function getHarvestPoints(live, completedYields) {
+  if (live?.special.score_source !== SCORE_SOURCES.GARDEN_HARVESTS) return 0;
+  return completedYields.filter((itemIds) => itemIds.some((itemId) => live.eligibleItemIds.includes(itemId))).length;
+}
+
 /* ---------------- Provenance ---------------- */
-// Only for events that score Market bowls.
-// `player.specials.ingredients[itemId]` counts the units of a stack bought during one event, and
+// Only for events that score bowls made with Market items or Kitchen broths.
+// `player.specials.ingredients[itemId]` counts the units of a stack bought or simmered during one event, and
 // `bowl.special.qty` counts the bowls of a stack made with them. Counts for another event are ignored.
 
 export function getSpecialIngredientCount(player, live, itemId) {
@@ -232,8 +316,22 @@ function setSpecialIngredientCount(player, live, itemId, count) {
 
 // Call after the purchased units are in `inv_ingredients`.
 export function recordSpecialPurchase(player, live, purchased) {
-  if (live?.special.score_source !== SCORE_SOURCES.MARKET_BOWLS) return;
-  for (const [itemId, rawQuantity] of Object.entries(purchased ?? {})) {
+  if (live?.special.score_source === SCORE_SOURCES.MARKET_BOWLS) addSpecialIngredients(player, live, purchased);
+}
+
+// Call after the collected broths are in `inv_ingredients`. A batch makes one broth, so counting broths
+// also counts distinct batches. Only batches started during the event score.
+export function recordSpecialBroths(player, live, batches) {
+  if (live?.special.score_source !== SCORE_SOURCES.KITCHEN_BOWLS) return;
+  const simmered = {};
+  for (const batch of batches) {
+    if (batch.started_at >= live.startsAt) simmered[batch.broth_id] = (simmered[batch.broth_id] ?? 0) + 1;
+  }
+  addSpecialIngredients(player, live, simmered);
+}
+
+function addSpecialIngredients(player, live, quantities) {
+  for (const [itemId, rawQuantity] of Object.entries(quantities ?? {})) {
     const quantity = wholeNumber(rawQuantity);
     if (!quantity || !live.eligibleItemIds.includes(itemId)) continue;
     const stockBefore = Math.max(0, wholeNumber(player.inv_ingredients?.[itemId]) - quantity);
@@ -244,19 +342,23 @@ export function recordSpecialPurchase(player, live, purchased) {
 
 // Event stock is used first. Call before `consume` units leave the stack. Returns how many of the
 // cooked portions contain at least one event unit; a unit kept by an ingredient-save roll was still used.
+// A kept Market unit can be used again, but a broth batch scores only once.
 export function useSpecialIngredient(player, live, { itemId, perBowl, need, consume }) {
   const available = getSpecialIngredientCount(player, live, itemId);
   if (!available) return 0;
-  setSpecialIngredientCount(player, live, itemId, available - Math.min(available, wholeNumber(consume)));
+  const spent = live.special.score_source === SCORE_SOURCES.KITCHEN_BOWLS ? need : consume;
+  setSpecialIngredientCount(player, live, itemId, available - Math.min(available, wholeNumber(spent)));
   return Math.ceil(Math.min(available, wholeNumber(need)) / Math.max(1, wholeNumber(perBowl)));
 }
 
 // Splits event bowls over the cooked qualities, best quality first because that is served first.
-// Bonus and failed bowls keep the batch's proportion, rounded down.
-export function allocateSpecialBowls(qualityCounts, { portions, quantity }) {
+// Bonus and failed bowls keep the batch's proportion, rounded down. With `baseBowls`, the bowls that the
+// paid portions became, bonus bowls never count.
+export function allocateSpecialBowls(qualityCounts, { portions, quantity, baseBowls = null }) {
   const order = ["excellent", "good", "standard", "salvage"];
   const produced = order.reduce((sum, quality) => sum + wholeNumber(qualityCounts?.[quality]), 0);
   let remaining = portions >= quantity ? produced : Math.floor(produced * portions / Math.max(1, quantity));
+  if (baseBowls !== null) remaining = Math.min(remaining, portions, baseBowls);
   const allocated = {};
   for (const quality of order) {
     const taken = Math.min(remaining, wholeNumber(qualityCounts?.[quality]));
@@ -316,6 +418,12 @@ export function capSpecialStock(player) {
       else delete ingredients[itemId];
     }
     if (!Object.keys(ingredients).length) delete player.specials;
+  }
+  const trialItems = player?.special_trial?.items;
+  for (const [itemId, count] of Object.entries(trialItems ?? {})) {
+    const capped = Math.min(wholeNumber(count), wholeNumber(player.inv_ingredients?.[itemId]));
+    if (capped > 0) trialItems[itemId] = capped;
+    else delete trialItems[itemId];
   }
   for (const bowl of Object.values(player?.inv_bowls ?? {})) {
     if (!bowl?.special) continue;

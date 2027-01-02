@@ -67,6 +67,13 @@ test("game-update content is editable, validated, and missing IDs are handled ex
     "**Balance:** Several staff benefits now progress more smoothly, with clearer limits and effect descriptions.",
     "**Refund:** Eligible shops will receive a 50% cost refund for affected staff levels and your levels stay the same."
   ]);
+  const news = loadNewsContent();
+  const release = news.sections[0].entries[0];
+  assert.deepEqual([release.version, release.date], [news.pinned.version, news.pinned.date]);
+  assert.ok(findGameUpdate(shipped, `v${release.version.replaceAll(".", "-")}`), "the latest News entry has its update post");
+  const upcoming = news.sections.find((section) => section.title === "Upcoming Updates").items;
+  // Discord allows 4,000 characters per message; the rest of the News menu needs about 1,000.
+  assert.ok([...release.changes, ...upcoming].join("\n").length < 3000);
   const parsed = parseGameUpdatesMarkdown("intro\n\n---\nid: a\ntitle: T\nrollout_summary: false\n---\nOne\n---\nTwo\n\n---\nid: b\ntitle: U\nrollout_summary: true\n---\nThree\n");
   assert.deepEqual(parsed.updates.map((u) => [u.id, u.rollout_summary, u.body]), [["a", false, "One\n---\nTwo"], ["b", true, "Three"]]);
   assert.throws(() => validateGameUpdatesContent({ updates: [{ id: "same", title: "A", body: "B" }, { id: "same", title: "C", body: "D" }] }), /duplicate ID/);
