@@ -108,6 +108,7 @@
       "scoring_rule": "One point for each timed order you serve before it expires.",
       "score_name": "points",
       "eligible_actions": "Timed orders from your order board, including those Noodle Courier serves",
+      "timed_order_chance": 0.5,
       "bundles": {
         "small": {
           "items": { "topping_grilled_chicken": 10, "spice_sesame_oil": 10 },

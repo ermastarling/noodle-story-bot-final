@@ -153,6 +153,10 @@ export function validateSpecialsContent(specials, { bundle, marketItemIds, forag
     }
     if (special.community) assertCommunity(special);
     if (special.trial) assertTrial(special);
+    const timedChance = special.timed_order_chance;
+    if (timedChance !== undefined && !(typeof timedChance === "number" && timedChance > 0 && timedChance <= 1)) {
+      throw new Error(`Invalid Special timed order chance: ${special.event_id}`);
+    }
     assertReward(specials.rewards?.participation, special.bundles, "participation");
     for (const reward of specials.rewards?.ranks ?? []) assertReward(reward, special.bundles, `rank ${reward.from}`);
     if (!itemPools[special.score_source] && !special.eligible_actions?.trim()) {
@@ -266,6 +270,14 @@ export function getActionPoints(live, source, count) {
 // Golden Ladle Rush: only timed orders score. An order that has expired cannot be served at all.
 export function isSpecialOrder(live, order) {
   return live?.special.score_source === SCORE_SOURCES.ORDERS_SERVED && order?.is_limited_time === true;
+}
+
+// Makes timed orders more common while the event runs. The board keeps the same orders, because the chance
+// only decides which of them are timed, and a server that set a higher chance keeps it.
+export function withSpecialOrderSettings(settings, live) {
+  const chance = live?.special.timed_order_chance;
+  if (!chance) return settings;
+  return { ...settings, LIMITED_TIME_CHANCE: Math.max(chance, Number(settings.LIMITED_TIME_CHANCE) || 0) };
 }
 
 // A successful forage or catch scores once, however many featured items it finds. `added` is what

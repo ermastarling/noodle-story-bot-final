@@ -99,7 +99,8 @@ import {
   recordSpecialPurchase,
   SCORE_SOURCES,
   takeSpecialBowl,
-  useSpecialIngredient
+  useSpecialIngredient,
+  withSpecialOrderSettings
 } from "../game/specials.js";
 import {
   claimSpecialRewards,
@@ -5971,7 +5972,8 @@ function compareOrderEntries(a, b) {
 }
 
 function buildAcceptPickerSceneEntries({ serverId, userId, p, s, page = 0, pageSize = 7 }) {
-  const set = buildSettingsMap(settingsCatalog, s.settings);
+  const liveSpecial = getLiveSpecial(specialsSchedule, nowTs());
+  const set = withSpecialOrderSettings(buildSettingsMap(settingsCatalog, s.settings), liveSpecial);
   syncServerSeasonFromSettings(s, set);
   const activeEventEffects = getActiveEventEffects(eventsContent, s);
   const activeEventId = s.active_event_id ?? null;
@@ -5991,7 +5993,6 @@ function buildAcceptPickerSceneEntries({ serverId, userId, p, s, page = 0, pageS
 
   const orderTokenByShortId = {};
   const allEntries = [];
-  const liveSpecial = getLiveSpecial(specialsSchedule, nowTs());
   const pagesToScan = availableBoardPages.length > 0 ? availableBoardPages : Array.from({ length: totalBoardPages }, (_, idx) => idx);
   for (const boardPage of pagesToScan) {
     const pageData = generateOrderPageForPlayer({
@@ -11435,7 +11436,7 @@ const lockedPayload = await withLock(db, `lock:user:${userId}`, actionOwner, 800
   unlockNoticePlayer = p;
 
   const now = nowTs();
-  const set = buildSettingsMap(settingsCatalog, s.settings);
+  const set = withSpecialOrderSettings(buildSettingsMap(settingsCatalog, s.settings), getLiveSpecial(specialsSchedule, now));
   syncServerSeasonFromSettings(s, set);
   const activeEventId = s.active_event_id ?? null;
   const questOptions = buildQuestOptions(s.season, activeEventId);

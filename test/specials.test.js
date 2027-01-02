@@ -29,8 +29,10 @@ import {
   recordSpecialPurchase,
   SCORE_SOURCES,
   takeSpecialBowl,
-  useSpecialIngredient
+  useSpecialIngredient,
+  withSpecialOrderSettings
 } from "../src/game/specials.js";
+import { generateOrderBoard } from "../src/game/orders.js";
 import {
   buildSpecialClaimedCard,
   buildSpecialClaimMessage,
@@ -309,6 +311,29 @@ test("event pages use the event banner and the approved states", () => {
   }));
   assert.equal(cards.match(/scene_banner_event_moonlit_night_market\.png/g)?.length, 2);
   assert.doesNotMatch(cards, /Market\.png/);
+});
+
+test("Golden Ladle Rush makes more of the same orders timed, and only while it runs", () => {
+  const ladle = schedule.find((entry) => entry.special.event_id === "golden_ladle_rush");
+  const settings = { LIMITED_TIME_CHANCE: 0.2, ORDERS_BASE_COUNT: 100 };
+  assert.deepEqual(withSpecialOrderSettings(settings, ladle), { ...settings, LIMITED_TIME_CHANCE: 0.5 });
+  assert.equal(withSpecialOrderSettings({ LIMITED_TIME_CHANCE: 0.8 }, ladle).LIMITED_TIME_CHANCE, 0.8, "a higher server setting stays");
+  for (const live of [null, first]) assert.equal(withSpecialOrderSettings(settings, live), settings);
+
+  const board = (live) => generateOrderBoard({
+    serverId: "s", dayKey: "2027-01-23", settings: withSpecialOrderSettings(settings, live), content: bundle,
+    activeSeason: "winter", playerRecipePool: new Set(["classic_soy_ramen"])
+  });
+  const usual = board(null);
+  const event = board(ladle);
+  const timed = (orders) => orders.filter((order) => order.is_limited_time).map((order) => order.order_id);
+  assert.deepEqual(event.map((order) => order.order_id), usual.map((order) => order.order_id));
+  assert.ok(timed(usual).every((id) => timed(event).includes(id)));
+  assert.ok(timed(event).length > timed(usual).length * 1.5, `${timed(usual).length} -> ${timed(event).length} of ${usual.length}`);
+
+  const broken = loadSpecialsContent();
+  broken.specials.find((special) => special.event_id === "golden_ladle_rush").timed_order_chance = 50;
+  assert.throws(() => buildSpecialsSchedule(broken, options), /timed order chance/);
 });
 
 test("the claimed card names each bundle and says what still waits for room", () => {

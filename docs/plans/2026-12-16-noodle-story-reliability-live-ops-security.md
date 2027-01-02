@@ -1497,7 +1497,7 @@ Implementation notes (2027-01-01):
   - [~] **The other six** built 2027-01-01 on `feature/release-e`. Wording and values approved 2027-01-01. Open: deployment, and a live check at each start.
     - **How points are earned.** Every source scores inside the transaction of the action that earned it, so a repeated click cannot score twice.
       - Community Cook-Off: each bowl served, through `/serve`, Courier or the Take Out Counter.
-      - Golden Ladle Rush: each timed order served in time (changed by the maintainer 2027-01-01; before, every accepted order). Expired orders cannot be served and do not score. During this event timed orders carry the event marker on the order board, also before they are accepted.
+      - Golden Ladle Rush: each timed order served in time (changed by the maintainer 2027-01-01; before, every accepted order). Expired orders cannot be served and do not score. During this event timed orders carry the event marker on the order board, also before they are accepted, and half of the orders are timed instead of one in five.
       - Garden Bloom Festival: each plot with an eligible crop, on the harvest that empties it, also when harvested automatically.
       - Brothmaker's Weekend: each bowl cooked with an eligible broth whose batch was started during the event. A batch makes one broth, so this is the approved one point per batch. Bonus bowls do not score.
       - Shared Table Relay: everyone who contributed, when the leader completes an order with at least two contributors.
@@ -1661,6 +1661,13 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Made timed orders more common during Golden Ladle Rush (maintainer's request in the tester run)
+  - Date: 2027-01-02
+  - File(s): `content/specials.json`, `src/game/specials.js`, `src/commands/noodle.js`, `test/specials.test.js`, `test/specials-events.test.js`, both plans
+  - Change: The event sets `timed_order_chance` to 0.5. It replaces `LIMITED_TIME_CHANCE` (0.2) while the event runs, unless a server set a higher value.
+  - Behavior impact: About half of the board is timed for the weekend. The board keeps the same orders, and orders that were already accepted do not change. Orders not yet accepted go back to normal when the event ends.
+  - Risk and mitigation: A timed order served quickly pays up to 20% more coins, as always, so this weekend pays slightly more. An order accepted but not served within two minutes expires, as always.
+  - Verification: A board of 100 orders has 20 timed orders without the event and 48 with it. The full suite and the other checks run on the commit with this entry.
 - [x] Golden Ladle Rush scores and marks timed orders only (maintainer's request in the tester run)
   - Date: 2027-01-02
   - File(s): `content/specials.json`, `src/game/specials.js`, `src/ui/specialsView.js`, `src/commands/noodle.js`, `test/specials-events.test.js`, both plans

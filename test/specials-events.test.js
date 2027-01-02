@@ -25,7 +25,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 10) });
 
-const { getPlayer, getPlayerLite, getServer, openDb, upsertPlayer, upsertServer } = await load("src/db/index.js");
+const { getPlayer, getPlayerLite, openDb, upsertPlayer } = await load("src/db/index.js");
 const { newPlayerProfile } = await load("src/game/player.js");
 const { noodleCommand } = await load("src/commands/noodle.js");
 const { noodleSocialCommand } = await load("src/commands/noodleSocial.js");
@@ -187,15 +187,15 @@ test("Golden Ladle Rush: timed orders are marked before they are accepted, only 
   save("browser");
   mock.timers.setTime(live.startsAt - MINUTE);
   await run("browser", "orders");
-  const server = getServer(db, home, { fresh: true });
-  const { settings } = server;
-  upsertServer(db, home, { ...server, settings: { ...settings, LIMITED_TIME_CHANCE: 0.5 } }, null); // both kinds on one page
-  assert.doesNotMatch(await run("browser", "accept"), marker);
+  const list = async () => [...(await run("browser", "accept")).matchAll(/`([A-Z0-9]+)` • \*\*[^*]+\*\*(.*?) — \*/g)]
+    .map(([, shortId, suffix]) => ({ shortId, marked: marker.test(suffix) }));
+  const before = await list();
+  assert.ok(before.length && before.every((entry) => !entry.marked));
 
   mock.timers.setTime(live.startsAt);
   await run("browser", "orders");
-  const listed = [...(await run("browser", "accept")).matchAll(/`([A-Z0-9]+)` • \*\*[^*]+\*\*(.*?) — \*/g)]
-    .map(([, shortId, suffix]) => ({ shortId, marked: marker.test(suffix) }));
+  const listed = await list();
+  assert.deepEqual(listed.map((entry) => entry.shortId), before.map((entry) => entry.shortId), "the event keeps the same orders");
   const marked = listed.filter((entry) => entry.marked);
   const plain = listed.filter((entry) => !entry.marked);
   assert.ok(marked.length && plain.length, JSON.stringify(listed));
@@ -209,7 +209,6 @@ test("Golden Ladle Rush: timed orders are marked before they are accepted, only 
   save("other-event");
   await run("other-event", "orders");
   assert.doesNotMatch(await run("other-event", "accept"), / Event/);
-  upsertServer(db, home, { ...getServer(db, home, { fresh: true }), settings }, null);
   mock.timers.setTime(live.startsAt);
 });
 

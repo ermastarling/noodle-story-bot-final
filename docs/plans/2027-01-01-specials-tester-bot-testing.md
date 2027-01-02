@@ -66,7 +66,7 @@ Each event:
 - [x] **Moonlit Night Market:** buy a marked item, cook with it, serve it: one point. A bowl made only from older stock gives none.
 - [x] **Forager's Moon:** forage a marked item: one point per trip. There is a two-minute wait between trips.
 - [~] **Community Cook-Off:** the goal starts at 0/25. Every bowl served adds one. At 25 the goal card appears. The community reward of 2,000c, 3,000 SXP, 200 REP and six items is part of the total after the end.
-- [ ] **Golden Ladle Rush:** each timed order served gives one point. Timed orders are marked on the order board before they are accepted. Other orders and expired ones give none.
+- [x] **Golden Ladle Rush:** each timed order served gives one point. Timed orders are marked on the order board before they are accepted. Other orders and expired ones give none.
 - [ ] **Garden Bloom Festival:** below level 25 a card says that the Garden is unlocked for now, with five Scallion seeds and five compost bags. Plant all five at once; they take one hour. Do Phase 2 while they grow. Each emptied plot gives one point. Garden upgrades stay locked.
   - [ ] After the end, the harvested Scallions are paid out at 25c per five, even some hours later, and the Garden is locked again.
 - [ ] **Brothmaker's Weekend:** below level 45 the Kitchen is unlocked for now. A broth takes 15 minutes, so start one in the first minutes. Cooking with it and serving the bowl gives one point. At least one broth is paid out after the end.
@@ -100,7 +100,7 @@ No slash command changes in #280, so the live bot needs no new registration.
 Write down the time, the account, what you pressed and what you saw.
 
 - [x] 2027-01-01, Moonlit Night Market: the five-point reward could be claimed during the event. The maintainer wants every event reward to wait for the end and to be claimed together, with progress-only cards during the event. Changed in #280 with tests.
-- [x] 2027-01-01, Golden Ladle Rush: every order of a batch scored, and a timed order could not be recognised before accepting it. Now only timed orders score, and they have the event marker while the event runs.
+- [x] 2027-01-01, Golden Ladle Rush: every order of a batch scored, and a timed order could not be recognised before accepting it. Now only timed orders score, and they have the event marker while the event runs. The maintainer confirmed both, and asked for more timed orders during the event: half of the board instead of one in five.
 - [x] 2027-01-01, claiming: the maintainer confirmed that the button disappears when everything fits, and that one claim pays two events.
 - [x] 2027-01-01, Forager's Moon: the maintainer confirmed the forage fix, the results and the message about pantry space. With a full pantry, the button changed from **Claim Rewards** to **Claim Reward** on the open page, so the page does refresh with the click.
 - [x] 2027-01-01, Forager's Moon: **Forage Stroll** returned the same finds on every trip of a day. The saved trips of all three accounts confirm it. The roll was seeded with the player and the day since the first version of the game, so the live bot has it too, and a player whose finds held no marked item could not score with it all day. Each trip now has its own roll, like fishing.
