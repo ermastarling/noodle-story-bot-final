@@ -44,17 +44,6 @@ function getDiffBase() {
   return parent || "HEAD";
 }
 
-function getChangedFiles() {
-  if (scanAll) return unique([...gitPaths(["ls-files"]), ...untracked]);
-
-  const nameOnly = ["--name-only", "--diff-filter=ACMRTUXB"];
-  return unique([
-    ...gitPaths(["diff", ...nameOnly, diffBase]),
-    ...gitPaths(["diff", "--cached", ...nameOnly, diffBase]),
-    ...untracked
-  ]);
-}
-
 function parseAddedLines(diff) {
   const lines = [];
   let inHunk = false;
@@ -66,25 +55,42 @@ function parseAddedLines(diff) {
   return lines;
 }
 
-function getAddedLines(relPath) {
-  if (scanAll || untracked.has(relPath)) return (read(relPath) ?? "").split("\n");
-
-  const diffArgs = ["--no-color", "--no-ext-diff", "--unified=0", diffBase, "--", relPath];
-  const workingTree = git(["diff", ...diffArgs]);
-  const index = git(["diff", "--cached", ...diffArgs]);
-  // The index can hold lines the working tree no longer has, and they would still be committed.
-  return index === workingTree
-    ? parseAddedLines(workingTree)
-    : [...parseAddedLines(workingTree), ...parseAddedLines(index)];
-}
-
-function read(relPath) {
-  const abs = path.join(cwd, relPath);
+function readWorkingTree(relPath) {
   try {
-    return fs.readFileSync(abs, "utf8");
+    return fs.readFileSync(path.join(cwd, relPath), "utf8");
   } catch {
     return null;
   }
+}
+
+function readIndex(relPath) {
+  try {
+    return git(["show", `:${relPath}`]);
+  } catch {
+    return null;
+  }
+}
+
+// One state of the files: what changed in it, and how to read a whole file as it is there.
+function createSnapshot(read, diffFlags, untrackedFiles = []) {
+  const extra = new Set(untrackedFiles);
+  const files = scanAll
+    ? gitPaths(["ls-files"])
+    : gitPaths(["diff", ...diffFlags, "--name-only", "--diff-filter=ACMRTUXB", diffBase]);
+  const changed = unique([...files, ...extra]);
+  const changedJs = changed.filter((f) => /\.(js|mjs|cjs)$/.test(f));
+  const addedByFile = new Map(changedJs.map((f) => [f, scanAll || extra.has(f)
+    ? (read(f) ?? "").split("\n")
+    : parseAddedLines(git(["diff", ...diffFlags, "--no-color", "--no-ext-diff", "--unified=0", diffBase, "--", f]))]));
+  return { read, changed, changedJs, addedByFile };
+}
+
+// The index can differ from the working tree, and it is what gets committed. Each is checked on its own:
+// an unstaged fix must not hide a staged problem, and lines of both together can look like one that is in neither.
+function getSnapshots() {
+  const untracked = gitPaths(["ls-files", "--others", "--exclude-standard"]);
+  const workingTree = createSnapshot(readWorkingTree, [], untracked);
+  return scanAll ? [workingTree] : [workingTree, createSnapshot(readIndex, ["--cached"])];
 }
 
 function unique(arr) {
@@ -93,11 +99,10 @@ function unique(arr) {
 
 const errors = [];
 const warnings = [];
-const untracked = new Set(gitPaths(["ls-files", "--others", "--exclude-standard"]));
 const diffBase = scanAll ? null : getDiffBase();
-const changed = getChangedFiles();
-const changedJs = changed.filter((f) => /\.(js|mjs|cjs)$/.test(f));
-const addedByFile = new Map(changedJs.map((f) => [f, getAddedLines(f)]));
+const snapshots = getSnapshots();
+const changed = unique(snapshots.flatMap((snapshot) => snapshot.changed));
+const changedJs = unique(snapshots.flatMap((snapshot) => snapshot.changedJs));
 const scope = scanAll
   ? "full content of all tracked and untracked files"
   : `committed, staged, unstaged and untracked changes since ${diffBase.slice(0, 12)}`;
@@ -213,124 +218,128 @@ if (!changed.length) {
   warnings.push("No changed files detected. Run with --all to scan entire repository.");
 }
 
-// 1) Env var docs check (recurring PR feedback in #91/#93/#94).
-const envVarPattern = /process\.env\.([A-Z][A-Z0-9_]+)/g;
-const envVarBracketPattern = /process\.env\[("|')([A-Z][A-Z0-9_]+)\1\]/g;
-const helperEnvVarPattern = /\b(?:parseNumberEnv|parseStringEnv|parseBooleanEnv|readEnv|getEnv|[A-Za-z0-9_]*Env)\(\s*("|')([A-Z][A-Z0-9_]+)\1/g;
-const codeEnvVars = new Set();
-for (const file of changedJs) {
-  const added = addedByFile.get(file) || [];
-  const joined = added.join("\n");
-  for (const match of joined.matchAll(envVarPattern)) {
-    const name = match[1];
-    if (name.startsWith("NOODLE_")) codeEnvVars.add(name);
-  }
-  for (const match of joined.matchAll(envVarBracketPattern)) {
-    const name = match[2];
-    if (name.startsWith("NOODLE_")) codeEnvVars.add(name);
-  }
-  for (const match of joined.matchAll(helperEnvVarPattern)) {
-    const name = match[2];
-    if (name.startsWith("NOODLE_")) codeEnvVars.add(name);
-  }
-}
-
-const readme = read("README.md") || "";
-const undocumentedEnv = unique([...codeEnvVars].filter((name) => !readme.includes(name)));
-if (undocumentedEnv.length) {
-  errors.push(
-    `README.md is missing env var docs: ${undocumentedEnv.join(", ")}`
-  );
-}
-
-// 2) Stream safety checks (recurring PR feedback in #92/#94).
-for (const file of changedJs) {
-  const content = read(file);
-  if (!content) continue;
-  const added = addedByFile.get(file) || [];
-  const addedJoined = added.join("\n");
-
-  const streamDecls = [...addedJoined.matchAll(/(?:const|let)?\s*(\w+)\s*=\s*fs\.createWriteStream\(/g)];
-  for (const m of streamDecls) {
-    const varName = m[1];
-    const hasErrorListener = new RegExp(`${varName}\\.on\\(("|')error\\1`).test(content);
-    if (!hasErrorListener) {
-      errors.push(`${file}: ${varName} is missing an error listener.`);
+function checkSnapshot({ read, changedJs, addedByFile }) {
+  // 1) Env var docs check (recurring PR feedback in #91/#93/#94).
+  const envVarPattern = /process\.env\.([A-Z][A-Z0-9_]+)/g;
+  const envVarBracketPattern = /process\.env\[("|')([A-Z][A-Z0-9_]+)\1\]/g;
+  const helperEnvVarPattern = /\b(?:parseNumberEnv|parseStringEnv|parseBooleanEnv|readEnv|getEnv|[A-Za-z0-9_]*Env)\(\s*("|')([A-Z][A-Z0-9_]+)\1/g;
+  const codeEnvVars = new Set();
+  for (const file of changedJs) {
+    const added = addedByFile.get(file) || [];
+    const joined = added.join("\n");
+    for (const match of joined.matchAll(envVarPattern)) {
+      const name = match[1];
+      if (name.startsWith("NOODLE_")) codeEnvVars.add(name);
     }
+    for (const match of joined.matchAll(envVarBracketPattern)) {
+      const name = match[2];
+      if (name.startsWith("NOODLE_")) codeEnvVars.add(name);
+    }
+    for (const match of joined.matchAll(helperEnvVarPattern)) {
+      const name = match[2];
+      if (name.startsWith("NOODLE_")) codeEnvVars.add(name);
+    }
+  }
 
-    const writes = new RegExp(`${varName}\\.write\\(`).test(content);
-    if (writes) {
-      const hasBackpressureHandling =
-        new RegExp(`${varName}\\.on\\(("|')drain\\1`).test(content) ||
-        /writableNeedDrain/.test(content) ||
-        /needsDrain/.test(content);
-      if (!hasBackpressureHandling) {
-        errors.push(`${file}: ${varName}.write(...) has no visible backpressure handling.`);
+  const readme = read("README.md") || "";
+  const undocumentedEnv = unique([...codeEnvVars].filter((name) => !readme.includes(name)));
+  if (undocumentedEnv.length) {
+    errors.push(
+      `README.md is missing env var docs: ${undocumentedEnv.join(", ")}`
+    );
+  }
+
+  // 2) Stream safety checks (recurring PR feedback in #92/#94).
+  for (const file of changedJs) {
+    const content = read(file);
+    if (!content) continue;
+    const added = addedByFile.get(file) || [];
+    const addedJoined = added.join("\n");
+
+    const streamDecls = [...addedJoined.matchAll(/(?:const|let)?\s*(\w+)\s*=\s*fs\.createWriteStream\(/g)];
+    for (const m of streamDecls) {
+      const varName = m[1];
+      const hasErrorListener = new RegExp(`${varName}\\.on\\(("|')error\\1`).test(content);
+      if (!hasErrorListener) {
+        errors.push(`${file}: ${varName} is missing an error listener.`);
+      }
+
+      const writes = new RegExp(`${varName}\\.write\\(`).test(content);
+      if (writes) {
+        const hasBackpressureHandling =
+          new RegExp(`${varName}\\.on\\(("|')drain\\1`).test(content) ||
+          /writableNeedDrain/.test(content) ||
+          /needsDrain/.test(content);
+        if (!hasBackpressureHandling) {
+          errors.push(`${file}: ${varName}.write(...) has no visible backpressure handling.`);
+        }
       }
     }
   }
-}
 
-// 3) Large-window analyzer safety check (recurring PR feedback in #94).
-for (const file of changedJs.filter((f) => f.startsWith("scripts/"))) {
-  const added = addedByFile.get(file) || [];
-  const joined = added.join("\n");
-  const spreadMinMax = [...joined.matchAll(/Math\.(min|max)\(\s*\.\.\.[^)]+\)/g)].map((m) => m[0]);
-  if (spreadMinMax.length) {
+  // 3) Large-window analyzer safety check (recurring PR feedback in #94).
+  for (const file of changedJs.filter((f) => f.startsWith("scripts/"))) {
+    const added = addedByFile.get(file) || [];
+    const joined = added.join("\n");
+    const spreadMinMax = [...joined.matchAll(/Math\.(min|max)\(\s*\.\.\.[^)]+\)/g)].map((m) => m[0]);
+    if (spreadMinMax.length) {
+      errors.push(
+        `${file}: avoid spread with Math.min/Math.max on dynamic arrays (${unique(spreadMinMax).join(" | ")}).`
+      );
+    }
+  }
+
+  // 4) Components V2 contract safety check (PR #169 regression class).
+  for (const file of changedJs) {
+    const added = addedByFile.get(file) || [];
+    const joined = added.join("\n");
+    if (!joined) continue;
+    if (!hasV2BuilderOverwritePattern(joined)) continue;
     errors.push(
-      `${file}: avoid spread with Math.min/Math.max on dynamic arrays (${unique(spreadMinMax).join(" | ")}).`
+      `${file}: avoid overwriting components after spreading a buildComponentsV2* payload. Compose action rows into mainComponents/notices before building the V2 payload.`
+    );
+  }
+
+  // 5) Channel-type compatibility safety check (mixed string/numeric runtime support).
+  for (const file of changedJs) {
+    const added = addedByFile.get(file) || [];
+    const joined = added.join("\n");
+    if (!joined) continue;
+    if (!hasChannelTypeCoercionRisk(joined)) continue;
+    errors.push(
+      `${file}: numeric-only voice channel type checks detected. Include string/numeric compatibility handling (for example via a shared helper).`
+    );
+  }
+
+  // 6) Conversion-helper short-circuit safety check (avoid re-wrapping prebuilt V2 payloads).
+  for (const file of changedJs.filter((f) => f.startsWith("src/commands/") && f.endsWith(".js"))) {
+    const added = addedByFile.get(file) || [];
+    const joined = added.join("\n");
+    if (!joined.includes("convertPayloadToComponentsV2")) continue;
+
+    const content = read(file) || "";
+    if (!hasConversionShortCircuitRegression(content)) continue;
+    errors.push(
+      `${file}: convertPayloadToComponentsV2 must short-circuit prebuilt Components V2 payloads via isComponentsV2Payload(payload).`
+    );
+  }
+
+  // 7) No-embed runtime invariant (ban reintroducing legacy embed/runtime patterns in src code).
+  for (const file of changedJs.filter((f) => f.startsWith("src/") && f.endsWith(".js"))) {
+    const added = addedByFile.get(file) || [];
+    const joined = added.join("\n");
+    if (!joined) continue;
+
+    const bannedMatches = getBannedEmbedRuntimePatternMatches(joined);
+    if (bannedMatches.length === 0) continue;
+
+    errors.push(
+      `${file}: banned embed runtime pattern(s) added: ${bannedMatches.join(", ")}. Use Components V2 native mainComponents/notices payload contracts instead.`
     );
   }
 }
 
-// 4) Components V2 contract safety check (PR #169 regression class).
-for (const file of changedJs) {
-  const added = addedByFile.get(file) || [];
-  const joined = added.join("\n");
-  if (!joined) continue;
-  if (!hasV2BuilderOverwritePattern(joined)) continue;
-  errors.push(
-    `${file}: avoid overwriting components after spreading a buildComponentsV2* payload. Compose action rows into mainComponents/notices before building the V2 payload.`
-  );
-}
-
-// 5) Channel-type compatibility safety check (mixed string/numeric runtime support).
-for (const file of changedJs) {
-  const added = addedByFile.get(file) || [];
-  const joined = added.join("\n");
-  if (!joined) continue;
-  if (!hasChannelTypeCoercionRisk(joined)) continue;
-  errors.push(
-    `${file}: numeric-only voice channel type checks detected. Include string/numeric compatibility handling (for example via a shared helper).`
-  );
-}
-
-// 6) Conversion-helper short-circuit safety check (avoid re-wrapping prebuilt V2 payloads).
-for (const file of changedJs.filter((f) => f.startsWith("src/commands/") && f.endsWith(".js"))) {
-  const added = addedByFile.get(file) || [];
-  const joined = added.join("\n");
-  if (!joined.includes("convertPayloadToComponentsV2")) continue;
-
-  const content = read(file) || "";
-  if (!hasConversionShortCircuitRegression(content)) continue;
-  errors.push(
-    `${file}: convertPayloadToComponentsV2 must short-circuit prebuilt Components V2 payloads via isComponentsV2Payload(payload).`
-  );
-}
-
-// 7) No-embed runtime invariant (ban reintroducing legacy embed/runtime patterns in src code).
-for (const file of changedJs.filter((f) => f.startsWith("src/") && f.endsWith(".js"))) {
-  const added = addedByFile.get(file) || [];
-  const joined = added.join("\n");
-  if (!joined) continue;
-
-  const bannedMatches = getBannedEmbedRuntimePatternMatches(joined);
-  if (bannedMatches.length === 0) continue;
-
-  errors.push(
-    `${file}: banned embed runtime pattern(s) added: ${bannedMatches.join(", ")}. Use Components V2 native mainComponents/notices payload contracts instead.`
-  );
-}
+for (const snapshot of snapshots) checkSnapshot(snapshot);
 
 if (warnings.length) {
   process.stdout.write(`Pre-review warnings:\n- ${warnings.join("\n- ")}\n`);
