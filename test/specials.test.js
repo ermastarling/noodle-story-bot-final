@@ -32,6 +32,8 @@ import {
   useSpecialIngredient
 } from "../src/game/specials.js";
 import {
+  buildSpecialClaimedCard,
+  buildSpecialClaimMessage,
   buildSpecialEndedCard,
   buildSpecialMilestoneCards,
   buildSpecialsPage,
@@ -307,6 +309,18 @@ test("event pages use the event banner and the approved states", () => {
   }));
   assert.equal(cards.match(/scene_banner_event_moonlit_night_market\.png/g)?.length, 2);
   assert.doesNotMatch(cards, /Market\.png/);
+});
+
+test("the claimed card names each bundle and says what still waits for room", () => {
+  const outcome = { status: "claimed", eventNames: ["Forager’s Moon"], coins: 750, sxp: 1500, rep: 0, items: { night_herbs: 10 }, badges: [], clues: [], pending: false };
+  const card = buildSpecialClaimedCard(outcome, bundle);
+  assert.deepEqual(card.details, ["Your **Forager’s Moon bundle** has been claimed!", "750c · 1500 SXP · Night Herbs × 10"]);
+  assert.match(JSON.stringify(buildComponentsV2PayloadWithNoticeCards({ mainComponents: [{ type: 10, content: "Done" }], notices: [card], ownerId: "1" })), /scene_banner_event_foragers_moon\.png/);
+  const two = buildSpecialClaimedCard({ ...outcome, eventNames: ["Forager’s Moon", "Golden Ladle Rush"], pending: true }, bundle);
+  assert.equal(two.details[0], "Your **Forager’s Moon bundle** and **Golden Ladle Rush bundle** have been claimed!");
+  assert.match(two.details[2], /waiting for room in your pantry/);
+  // When the page cannot be refreshed, a paid claim must not read as a failed one.
+  assert.match(buildSpecialClaimMessage(outcome, bundle), /^Your \*\*Forager’s Moon bundle\*\* has been claimed!/);
 });
 
 test("the fullest event message stays inside Discord's limits", () => {

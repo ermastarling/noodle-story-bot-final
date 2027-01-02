@@ -371,6 +371,7 @@ import { buildOrdersBoardV2Message } from "../ui/ordersBoardV2.js";
 import { buildDailyMenuV2Message } from "../ui/dailyMenuV2.js";
 import {
   buildSpecialClaimCards,
+  buildSpecialClaimedCard,
   buildSpecialClaimMessage,
   buildSpecialsLeaderboardPage,
   buildSpecialsPage,
@@ -883,6 +884,13 @@ function enqueuePersistentV2NoticeCards(player, notices = []) {
 
   notifications.pending_v2_notice_cards = pending.slice(-MAX_PERSISTENT_V2_NOTICE_CARDS);
   return true;
+}
+
+// Puts a card on the menu that is about to be refreshed. Queued cards wait for the next menu.
+function showV2NoticeCardOnMenu(player, notice, sub) {
+  const notifications = ensurePersistentV2NoticeState(player);
+  notifications.active_v2_notice_cards = [normalizePersistentV2NoticeCard(notice)];
+  notifications.active_v2_notice_menu_key = `noodle:${sub}`;
 }
 
 // Saves event points and queues milestone cards. Runs inside the transaction of the action that earned them.
@@ -17337,16 +17345,20 @@ if (kind === "action") {
           badges: badgesContent,
           getEffects: (player) => calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects),
           prepare: normalizePlayer,
-          onGranted: (player, granted) => enqueuePersistentV2NoticeCards(player, buildSpecialClaimCards(granted, content))
+          onGranted: (player, granted) => {
+            showV2NoticeCardOnMenu(player, buildSpecialClaimedCard(granted, content), "event");
+            enqueuePersistentV2NoticeCards(player, buildSpecialClaimCards(granted, content));
+          }
         });
       }
     } catch (error) {
       if (error?.code !== "ERR_LOCK_BUSY") console.error("[specials] Claim failed:", error?.stack ?? error);
     }
-    // Refresh the event page first, so its claim button disappears once nothing is left to claim.
+    // The refreshed event page shows the claim as a card, without a claim button once nothing is left.
     if (outcome) {
       try {
-        await runNoodle(interaction, { sub: "event" });
+        const page = await runNoodle(interaction, { sub: "event" });
+        if (outcome.status === "claimed") return page;
       } catch (error) {
         console.error("[specials] Event page refresh failed:", error?.stack ?? error);
       }

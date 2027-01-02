@@ -504,8 +504,8 @@ Ends {ends_at}.` (`{ends_at}` is a Discord timestamp, like the season dates; cha
   ```
   - [x] Approved
   - Delivery:
-    - [ ] Notice card
-    - [x] Ephemeral notice
+    - [x] Notice card, as part of the claimed card (2027-01-01)
+    - [x] Ephemeral notice, when nothing fitted
     - [ ] Edit current player container
 
 ### Daily order board menu copy
@@ -1476,7 +1476,7 @@ Implementation notes (2027-01-01):
     - [x] Event page: `Your score: {score}/{next_milestone}` and `Your rank: {rank}`; leaderboard empty state `No entries yet.` (existing wording)
     - [x] Thirty-point card: the approved text without its last two sentences, because there is no next milestone
     - [x] Result card, extra line: ``Open `/noodle event` to claim any you haven't collected.``
-    - [x] Claimed: `Your {event_name} reward has been claimed!` followed by the reward list
+    - [x] Claimed: `Your **{event_name} bundle** has been claimed!` followed by the reward list, as a notice card on the refreshed Events page; recipe and clue cards follow on the next menu (changed by the maintainer 2027-01-01)
     - [x] Already claimed: `This event reward has already been claimed.`
     - [x] Nothing to claim: `You don't have an event reward to claim right now.`
     - [x] Claim error: `We couldn't claim this event reward right now. Please try again later.`

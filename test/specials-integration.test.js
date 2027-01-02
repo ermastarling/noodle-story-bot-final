@@ -356,7 +356,16 @@ test("first place gets the event badge once through the claim button", async () 
   const refreshed = replies.findIndex((payload) => /Specials Schedule/.test(JSON.stringify(payload)));
   assert.ok(refreshed >= 0, "the open event page is refreshed");
   assert.doesNotMatch(JSON.stringify(replies[refreshed]), /special_claim/);
-  assert.ok(replies.findIndex((payload) => /reward has been claimed!/.test(JSON.stringify(payload))) > refreshed);
+  // One update of the same message: the page with the claim on a card, and no separate private message.
+  assert.equal(replies.length, 1);
+  const page = JSON.stringify(replies[0]);
+  assert.match(page, /scene_banner_event_moonlit_night_market\.png/);
+  assert.match(page, /Your \*\*Moonlit Night Market bundle\*\* has been claimed!/);
+  assert.doesNotMatch(page, /has ended!|Event Bundle Recipes Discovered/);
+  // The recipes follow on the next menu, where the claim is no longer shown.
+  const next = await run("leader", "help");
+  assert.match(next, /Your rewarded \*\*Moonlit Night Market bundle\*\* included ingredients/);
+  assert.doesNotMatch(next, /has been claimed!/);
   const after = profile("leader");
   assert.equal(after.coins, before.coins + 5750);
   const gained = (itemId) => (after.inv_ingredients[itemId] ?? 0) - (before.inv_ingredients[itemId] ?? 0);
@@ -366,7 +375,6 @@ test("first place gets the event badge once through the claim button", async () 
   assert.deepEqual(after.profile.badges, ["event_moonlit_night_market"]);
   assert.equal(Object.keys(after.clues_owned ?? {}).length, 0);
   assert.match(JSON.stringify(replies), /<:event_moonlit_night_market:\d+> Moonlit Night Market Emblem/);
-  assert.match(JSON.stringify(replies), /Your Moonlit Night Market reward has been claimed!/);
   await press("claim-2");
   assert.equal(profile("leader").coins, after.coins);
   assert.match(JSON.stringify(replies.at(-1)), /already been claimed/);

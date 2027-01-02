@@ -537,6 +537,8 @@ test("an old claim button pays a finished trial before the reward can unlock the
 
   mock.timers.setTime(live.endsAt);
   await press("noodle:action:special_claim:climbing");
+  assert.match(JSON.stringify(replies.at(-1)), /Your \*\*Garden Bloom Festival bundle\*\* has been claimed!/);
+  await press("noodle:nav:profile:climbing"); // the result card waits for the next menu
   const card = JSON.stringify(replies).match(/Garden Bloom Festival has ended!.+?Open `/)?.[0];
   assert.match(card, /Rewards: 5875c .+ Garden Bloom Festival Emblem/);
   assert.doesNotMatch(card, /recipe clue/, "the card shows what the claim paid");

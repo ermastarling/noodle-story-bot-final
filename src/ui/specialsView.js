@@ -276,14 +276,27 @@ export function buildSpecialClaimCards(outcome, bundle) {
   ];
 }
 
-export function buildSpecialClaimMessage(outcome, bundle) {
-  const waiting = "Some of your rewards are waiting for room in your pantry. Free up space, then claim the rest.";
-  if (outcome?.status === "claimed") {
-    const summary = formatSpecialRewardSummary([outcome], bundle);
-    return [`Your ${joinNames(outcome.eventNames)} reward has been claimed!`, summary, outcome.pending ? waiting : ""].filter(Boolean).join("\n");
-  }
+const WAITING_FOR_ROOM = "Some of your rewards are waiting for room in your pantry. Free up space, then claim the rest.";
+
+// Names the bundle like the recipe card that follows it.
+export function buildSpecialClaimedCard(outcome, bundle) {
+  const names = outcome.eventNames;
   return {
-    no_room: waiting,
+    title: `${names[0]} bundle claimed`,
+    details: [
+      `Your ${joinNames(names.map((name) => `**${name} bundle**`))} ${names.length > 1 ? "have" : "has"} been claimed!`,
+      formatSpecialRewardSummary([outcome], bundle),
+      ...(outcome.pending ? [WAITING_FOR_ROOM] : [])
+    ],
+    tone: "success"
+  };
+}
+
+// For a claim that paid nothing, or when the page with the claimed card could not be shown.
+export function buildSpecialClaimMessage(outcome, bundle) {
+  if (outcome?.status === "claimed") return buildSpecialClaimedCard(outcome, bundle).details.join("\n");
+  return {
+    no_room: WAITING_FOR_ROOM,
     already_claimed: "This event reward has already been claimed.",
     none: "You don't have an event reward to claim right now."
   }[outcome?.status] ?? "We couldn't claim this event reward right now. Please try again later.";

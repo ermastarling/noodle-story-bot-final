@@ -100,6 +100,7 @@ No slash command changes in #280, so the live bot needs no new registration.
 Write down the time, the account, what you pressed and what you saw.
 
 - [x] 2027-01-01, Moonlit Night Market: the five-point reward could be claimed during the event. The maintainer wants every event reward to wait for the end and to be claimed together, with progress-only cards during the event. Changed in #280 with tests.
+- [x] 2027-01-01, claiming: the maintainer claimed on three accounts after Moonlit. Coins, badge, items and recipes were right. The claim button stayed visible until the next menu. The log shows no error, and the cause was not found. The claim is now one update of the menu: the page without the button and a card that names the bundle. The recipe card follows on the next menu.
 - [x] 2027-01-01, Events page: "Scoring rules" and "Points eligible" are bold now.
 - [x] 2027-01-01: the maintainer confirmed the layout, the star in the market and how points are counted.
 
