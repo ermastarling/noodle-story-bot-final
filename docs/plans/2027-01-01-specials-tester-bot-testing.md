@@ -10,31 +10,31 @@ Progress: `[ ]` not started, `[~]` in progress, `[x]` complete, `[!]` blocked.
 - Branch: `feature/release-e`
 - PR: #280
 - Owner: Repository maintainer
-- Start date: 2027-01-01, 5:45 pm Pacific (2027-01-02 01:45 UTC)
+- Start date: 2027-01-01, 6:00 pm Pacific (2027-01-02 02:00 UTC)
 - Target merge date: #280 merges after Phase 3, before Community Cook-Off on 2027-01-16
 - Scope summary: the eight Specials, temporary skill access, rewards, and the 0.7.1 News entry and post preview
 - Non-goals summary: no test on the live bot, no balance changes, no new features
 
 ## Pre-Implementation Checklist
 
-- [ ] The tester bot has its own Discord token and its own empty or test database. It never opens the production database.
-- [ ] The test calendar is only on the tester bot. On the live bot it would give real players real rewards every day.
-- [ ] `NOODLE_RELEASE_RESTART_UPDATE_ID` is not set on the tester bot.
+- [x] The tester bot has its own Discord token and its own empty or test database. It never opens the production database.
+- [x] The test calendar is only on the tester bot. On the live bot it would give real players real rewards every day.
+- [x] `NOODLE_RELEASE_RESTART_UPDATE_ID` is not set on the tester bot.
 
 ## Test calendar
 
-The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the repository on purpose. It is the real content with other dates. Every event runs for 30 minutes, in the order below. Garden Bloom is last and runs for 75 minutes, because Scallions need an hour to grow. The round repeats twice: the second starts at 10:30 pm and the third at 3:15 am, in the same order.
+The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the repository on purpose. It is the real content with other dates. Every event runs for 30 minutes, in the order below. Garden Bloom is last and runs for 75 minutes, because Scallions need an hour to grow. The round repeats twice: the second starts at 10:45 pm and the third at 3:30 am, in the same order.
 
 | Pacific, January 1 | UTC, January 2 | Event |
 |---|---|---|
-| 5:45–6:15 pm | 01:45–02:15 | Moonlit Night Market |
-| 6:15–6:45 pm | 02:15–02:45 | Forager's Moon |
-| 6:45–7:15 pm | 02:45–03:15 | Community Cook-Off |
-| 7:15–7:45 pm | 03:15–03:45 | Golden Ladle Rush |
-| 7:45–8:15 pm | 03:45–04:15 | Brothmaker's Weekend |
-| 8:15–8:45 pm | 04:15–04:45 | Shared Table Relay |
-| 8:45–9:15 pm | 04:45–05:15 | Dockside Derby |
-| 9:15–10:30 pm | 05:15–06:30 | Garden Bloom Festival |
+| 6:00–6:30 pm | 02:00–02:30 | Moonlit Night Market |
+| 6:30–7:00 pm | 02:30–03:00 | Forager's Moon |
+| 7:00–7:30 pm | 03:00–03:30 | Community Cook-Off |
+| 7:30–8:00 pm | 03:30–04:00 | Golden Ladle Rush |
+| 8:00–8:30 pm | 04:00–04:30 | Brothmaker's Weekend |
+| 8:30–9:00 pm | 04:30–05:00 | Shared Table Relay |
+| 9:00–9:30 pm | 05:00–05:30 | Dockside Derby |
+| 9:30–10:45 pm | 05:30–06:45 | Garden Bloom Festival |
 
 ## Phase 0 - Set up the tester bot
 
@@ -43,11 +43,11 @@ Exit criteria: all items [x]
 - [x] The test calendar is made and loads with the code of #280.
 - [x] #280 has no open review comments, so the branch does not need a second deploy.
 
-- [ ] Deploy the branch `feature/release-e` to the tester bot.
-- [ ] Replace `content/specials.json` on the tester bot with the test calendar.
-- [ ] Settings on the tester bot: its own `DISCORD_TOKEN`, `NOODLE_COMPONENTS_V2_ENABLED=1`, and `NOODLE_OFFICIAL_GUILD_ID` set to the test server, so `/noodle-dev` works there. Leave counting, work pings, giveaways and game updates off. Set `NOODLE_FORCE_UNICODE_EMOJI=1` only if icons show as text.
-- [ ] Run the **Register Slash Commands** action: branch `feature/release-e`, bot `tester`, mode `guild`, and the test server's ID.
-- [ ] Restart the tester bot. The log must not contain `Specials are unavailable`.
+- [x] Merge `feature/release-e` into `develop` (#281) and run that code as the tester bot, locally in the Codespace: `/workspaces/noodle-story-tester/start.sh run`. The script refuses the live bot's token and switches off scheduled posts, webhooks, bot-list updates and the release restart.
+- [x] Replace `content/specials.json` on the tester bot with the test calendar.
+- [x] Settings are in `tester.env` in the project folder: the tester's `DISCORD_TOKEN` and `DISCORD_CLIENT_ID`, `NOODLE_OFFICIAL_GUILD_ID` set to the test server, and the maintainer's user ID. The file is ignored by git in this Codespace only. Never commit it.
+- [x] Register the slash commands with `start.sh register`.
+- [x] Start the tester bot. The log must not contain `Specials are unavailable`. It uses standard emoji, because it has no custom icons, so icons cannot be checked here.
 - [ ] `/noodle event`, then **Specials Schedule**, lists the events in the order above.
 - [ ] Account A finishes the tutorial. Temporary access stays off until then.
 - [ ] Account B, for the Shared Table Relay, finishes the tutorial and joins A's party.
@@ -103,6 +103,15 @@ Write down the time, the account, what you pressed and what you saw.
 - None yet.
 
 ## Change Log (update after every code change)
+
+- [x] Started the tester bot locally and moved the round to 6:00 pm Pacific
+  - Timestamp: 2027-01-02 01:36 UTC
+  - File(s): this plan
+  - Checklist item(s) updated: the Pre-Implementation Checklist and the setup items of Phase 0
+  - Behavior impact statement: No gameplay behavior change
+  - Verification run: bot log, command registration, and the calendar loaded with the code of #280
+  - Result: logged in to the test server, Specials loaded, 24 occurrences in the right order
+  - Next step: tutorial on both accounts, then Phase 1
 
 - [x] Moved the test to the evening and fixed one review finding in #280
   - Timestamp: 2027-01-02 01:00 UTC
