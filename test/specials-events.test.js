@@ -39,7 +39,7 @@ const { cleanupOldServeActivity } = await load("src/jobs/dbMaintenance.js");
 const { SUBSCRIPTION_PERKS, ensureSubscriptionState } = await load("src/game/subscriptions.js");
 const { ensureTakeoutState } = await load("src/game/takeout.js");
 const { dayKeyUTC } = await load("src/util/time.js");
-const { TUTORIAL_QUESTS } = await load("src/constants.js");
+const { TUTORIAL_QUESTS, sxpToNext } = await load("src/constants.js");
 db = openDb();
 
 const { bundle, badges } = getSpecialsOptions();
@@ -505,4 +505,40 @@ test("an old contribution button cannot spend harvests of a finished trial befor
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM shared_order_contributions WHERE shared_order_id=?").get(sharedOrderId).n, 0);
   await run("helper", "help");
   assert.equal(profile("helper").coins, coins + 4 * 25);
+});
+
+test("an old claim button pays a finished trial before the reward can unlock the skill for good", async () => {
+  const live = event("garden_bloom_festival");
+  // Earlier tests already closed this event.
+  for (const table of ["special_instances", "special_scores", "special_results"]) db.prepare(`DELETE FROM ${table}`).run();
+  mock.timers.setTime(live.startsAt);
+  save("climbing", (player) => { player.shop_level = 24; });
+  await run("climbing", "garden");
+  for (let plot = 0; plot < 5; plot += 1) await run("climbing", "plant", { strings: { seed: "scallions" } });
+  mock.timers.setTime(live.startsAt + 2 * HOUR);
+  await run("climbing", "harvest");
+  const replies = [];
+  const respond = async (payload) => { replies.push(payload); return { id: "message" }; };
+  const user = { id: "climbing", username: "tester" };
+  const press = (customId) => noodleCommand.handleComponent({
+    id: `climb-${sequence += 1}`, guildId: home, channelId: "channel", user, customId,
+    member: { id: "climbing", user, displayName: "tester" }, message: { id: "message", flags: 0 },
+    deferred: true, replied: false,
+    isButton: () => true, isModalSubmit: () => false, isMessageComponent: () => true, isSelectMenu: () => false,
+    reply: respond, editReply: respond, update: respond, followUp: respond, deferUpdate: async () => {}, deleteReply: async () => {}
+  });
+  await press("noodle:nav:event:climbing"); // the channel is known, so the claim saves nothing beforehand
+  edit("climbing", (player) => { player.coins = 0; player.sxp_progress = sxpToNext(24) - 1; });
+
+  mock.timers.setTime(live.endsAt);
+  await press("noodle:action:special_claim:climbing");
+  const card = JSON.stringify(replies).match(/Garden Bloom Festival has ended!.+?Open `/)?.[0];
+  assert.match(card, /Rewards: 5875c .+ Garden Bloom Festival Emblem/);
+  assert.doesNotMatch(card, /recipe clue/, "the card shows what the claim paid");
+  const player = profile("climbing");
+  assert.ok(player.shop_level >= 25, `level ${player.shop_level}`);
+  const reward = db.prepare("SELECT reward_json FROM special_claims WHERE user_id=?").all("climbing")
+    .reduce((sum, row) => sum + JSON.parse(row.reward_json).coins, 0);
+  assert.equal(player.coins, reward + 5 * 25);
+  assert.equal(player.special_trial, undefined);
 });

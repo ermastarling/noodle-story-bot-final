@@ -310,9 +310,12 @@ function grantRecipeClue(player, clue, { bundle, instanceId, userId }) {
 
 // Claims everything available. Currency, recipes and clues are paid once with the first claim row;
 // only bundle items that did not fit stay claimable. `onGranted(player, outcome)` may queue notices.
-export async function claimSpecialRewards(db, { serverId, userId, bundle, badges, getEffects, onGranted, now = nowTs() }) {
+// `prepare` runs on the locked profile first. It settles a finished skill trial, because the claimed SXP can
+// unlock the skill for good, and a trial that is still open would then no longer be paid.
+export async function claimSpecialRewards(db, { serverId, userId, bundle, badges, getEffects, prepare, onGranted, now = nowTs() }) {
   const storageServerId = getPlayerStorageServerId(serverId);
   return mutatePlayerWithLock(db, { serverId, userId, createIfMissing: true, retryBusy: true }, (player) => {
+    prepare?.(player);
     finalizeDueSpecials(db, now);
     const claimable = listClaimableSpecialRewards(db, { serverId, userId });
     if (!claimable.length) {
@@ -381,14 +384,20 @@ export function takeEndedSpecialResults(db, player, { serverId, userId, now = no
     WHERE r.server_id=? AND r.user_id=? AND r.notified_at IS NULL ORDER BY i.ends_at`).all(storageServerId, userId);
   if (!rows.length) return [];
   const communityGoals = new Set(listReachedCommunityGoals(db, { serverId, userId }).map((row) => row.instance_id));
+  const getClaim = db.prepare("SELECT reward_json FROM special_claims WHERE instance_id=? AND server_id=? AND user_id=? AND component=?");
   return rows.map((row) => {
+    // A reward that was claimed before this card is shown as it was paid: the winner owns the badge by now.
+    const settle = (component, reward) => {
+      const claim = getClaim.get(row.instance_id, storageServerId, userId, component);
+      return claim ? JSON.parse(claim.reward_json) : settleReward(player, reward);
+    };
     db.prepare("UPDATE special_results SET notified_at=? WHERE instance_id=? AND server_id=? AND user_id=?")
       .run(now, row.instance_id, storageServerId, userId);
     const config = JSON.parse(row.config_json);
     const rewards = [];
-    if (row.score >= config.participation_minimum) rewards.push(settleReward(player, config.participation));
-    if (row.reward_json) rewards.push(settleReward(player, JSON.parse(row.reward_json)));
-    if (communityGoals.has(row.instance_id)) rewards.push(settleReward(player, config.community.reward));
+    if (row.score >= config.participation_minimum) rewards.push(settle("participation", config.participation));
+    if (row.reward_json) rewards.push(settle("rank", JSON.parse(row.reward_json)));
+    if (communityGoals.has(row.instance_id)) rewards.push(settle("community", config.community.reward));
     return {
       instanceId: row.instance_id,
       eventName: config.name,

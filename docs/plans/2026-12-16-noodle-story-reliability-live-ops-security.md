@@ -1663,6 +1663,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Paid out a finished trial before an old claim button grants its reward (#280 review finding)
+  - Date: 2027-01-02
+  - File(s): `src/game/specialsLedger.js`, `src/commands/noodle.js`, `test/specials-events.test.js`, both plans
+  - Change: The claim prepares the locked profile like every other action. The result card shows a reward that is already claimed as it was paid.
+  - Behavior impact: A player who reaches the skill's level through the claimed SXP still gets the coins for the finished trial. A winner who claims before seeing the card no longer reads "recipe clue" instead of the emblem.
+  - Risk and mitigation: None known. The preparation is the one that every command already runs.
+  - Verification: The new test fails against the previous source. On a clean clone, 980 tests passed and 0 failed, with lint, syntax, action pinning and `review:guard`.
+
 - [x] Fixed two more #280 review findings and planned the tester bot phase
   - Date: 2027-01-01
   - File(s): `src/commands/noodle.js`, `src/commands/noodleSocial.js`, `src/game/specials.js`, `test/specials.test.js`, `test/specials-events.test.js`, `docs/plans/2027-01-01-specials-tester-bot-testing.md` (new), this plan
@@ -2055,7 +2063,7 @@ Done on 2027-01-01 for everything built under this plan. Repeat it only for late
 Result for the last release, on a clean clone on 2027-01-01. Earlier results are in the Change Log.
 
 - [x] `npm run lint`: passed.
-- [x] `npm test`, run in three parts: 979 passed, 0 failed.
+- [x] `npm test`, run in three parts: 980 passed, 0 failed.
 - [x] `npm run review:guard`: passed.
 - [x] `npm run check:syntax` and `npm run check:actions-pinned`: passed.
 - [ ] Manual canary for touched critical flows: open until each Special starts.

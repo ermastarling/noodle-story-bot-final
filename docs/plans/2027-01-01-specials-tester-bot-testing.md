@@ -10,7 +10,7 @@ Progress: `[ ]` not started, `[~]` in progress, `[x]` complete, `[!]` blocked.
 - Branch: `feature/release-e`
 - PR: #280
 - Owner: Repository maintainer
-- Start date: 2027-01-01, 8:00 am Pacific (16:00 UTC)
+- Start date: 2027-01-01, 5:30 pm Pacific (2027-01-02 01:30 UTC)
 - Target merge date: #280 merges after Phase 3, before Community Cook-Off on 2027-01-16
 - Scope summary: the eight Specials, temporary skill access, rewards, and the 0.7.1 News entry and post preview
 - Non-goals summary: no test on the live bot, no balance changes, no new features
@@ -23,22 +23,25 @@ Progress: `[ ]` not started, `[~]` in progress, `[x]` complete, `[!]` blocked.
 
 ## Test calendar
 
-The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the repository on purpose. It is the real content with other dates: every event runs once a day, in this order, on January 1, 2 and 3. A missed event comes back at the same time the next day.
+The file is `/workspaces/noodle-story-tester/specials.json`. It is outside the repository on purpose. It is the real content with other dates. Every event runs for 30 minutes, in the order below. Garden Bloom is last and runs for 75 minutes, because Scallions need an hour to grow. The round repeats twice: the second starts at 10:15 pm and the third at 3:00 am, in the same order.
 
-| Pacific | UTC | Event |
+| Pacific, January 1 | UTC, January 2 | Event |
 |---|---|---|
-| 8:00–9:30 am | 16:00–17:30 | Moonlit Night Market |
-| 9:30–10:30 am | 17:30–18:30 | Forager's Moon |
-| 10:30–11:30 am | 18:30–19:30 | Community Cook-Off |
-| 11:30 am–12:30 pm | 19:30–20:30 | Golden Ladle Rush |
-| 12:30–3:00 pm | 20:30–23:00 | Garden Bloom Festival |
-| 3:00–4:30 pm | 23:00–00:30 | Brothmaker's Weekend |
-| 4:30–5:30 pm | 00:30–01:30 | Shared Table Relay |
-| 5:30–6:30 pm | 01:30–02:30 | Dockside Derby |
+| 5:30–6:00 pm | 01:30–02:00 | Moonlit Night Market |
+| 6:00–6:30 pm | 02:00–02:30 | Forager's Moon |
+| 6:30–7:00 pm | 02:30–03:00 | Community Cook-Off |
+| 7:00–7:30 pm | 03:00–03:30 | Golden Ladle Rush |
+| 7:30–8:00 pm | 03:30–04:00 | Brothmaker's Weekend |
+| 8:00–8:30 pm | 04:00–04:30 | Shared Table Relay |
+| 8:30–9:00 pm | 04:30–05:00 | Dockside Derby |
+| 9:00–10:15 pm | 05:00–06:15 | Garden Bloom Festival |
 
 ## Phase 0 - Set up the tester bot
 
 Exit criteria: all items [x]
+
+- [x] The test calendar is made and loads with the code of #280.
+- [x] #280 has no open review comments, so the branch does not need a second deploy.
 
 - [ ] Deploy the branch `feature/release-e` to the tester bot.
 - [ ] Replace `content/specials.json` on the tester bot with the test calendar.
@@ -62,12 +65,12 @@ For every event:
 
 Each event:
 - [ ] **Moonlit Night Market:** buy a marked item, cook with it, serve it: one point. A bowl made only from older stock gives none.
-- [ ] **Forager's Moon:** forage a marked item: one point per trip. There is a five-minute wait between trips.
+- [ ] **Forager's Moon:** forage a marked item: one point per trip. There is a five-minute wait between trips, so start at once to reach five points in 30 minutes.
 - [ ] **Community Cook-Off:** the goal starts at 0/25. Every bowl served adds one. At 25 the goal card appears, and the community reward is 2,000c, 3,000 SXP, 200 REP and six items.
 - [ ] **Golden Ladle Rush:** each accepted order served gives one point. An expired order gives none.
-- [ ] **Garden Bloom Festival:** below level 25 a card says that the Garden is unlocked for now, with five Scallion seeds and five compost bags. Plant all five early; they take one hour. Each emptied plot gives one point. Garden upgrades stay locked.
+- [ ] **Garden Bloom Festival:** below level 25 a card says that the Garden is unlocked for now, with five Scallion seeds and five compost bags. Plant all five at once; they take one hour. Do Phase 2 while they grow. Each emptied plot gives one point. Garden upgrades stay locked.
   - [ ] After the end, the harvested Scallions are paid out at 25c per five, even some hours later, and the Garden is locked again.
-- [ ] **Brothmaker's Weekend:** below level 45 the Kitchen is unlocked for now. A broth takes 15 minutes. Cooking with it and serving the bowl gives one point. At least one broth is paid out after the end.
+- [ ] **Brothmaker's Weekend:** below level 45 the Kitchen is unlocked for now. A broth takes 15 minutes, so start one in the first minutes. Cooking with it and serving the bowl gives one point. At least one broth is paid out after the end.
 - [ ] **Shared Table Relay:** A starts a shared order, A and B both add ingredients, A completes it: one point for each. Claiming the five-point reward needs five orders; one or two are enough to check the score.
 - [ ] **Dockside Derby:** below level 65 Fishing is unlocked for now. Each trip with a marked catch gives one point. No fish recipe is learned, and the reward has no fish. Caught fish are paid out after the end.
 
@@ -100,6 +103,15 @@ Write down the time, the account, what you pressed and what you saw.
 - None yet.
 
 ## Change Log (update after every code change)
+
+- [x] Moved the test to the evening and fixed one review finding in #280
+  - Timestamp: 2027-01-02 01:00 UTC
+  - File(s): this plan, `src/game/specialsLedger.js`, `src/commands/noodle.js`, `test/specials-events.test.js`
+  - Checklist item(s) updated: the first two of Phase 0
+  - Behavior impact statement: Claiming a reward pays out a finished skill trial first. Before, SXP from the claim could unlock the skill and the trial's coins were lost. The result card now shows a claimed reward as it was paid
+  - Verification run: the new test on the old and new source, then the full suite on a clean clone
+  - Result: fails on the old source; 980 tests passed and 0 failed
+  - Next step: the remaining items of Phase 0
 
 - [x] Created the plan and the test calendar
   - Timestamp: 2027-01-01

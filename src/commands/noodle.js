@@ -17336,6 +17336,7 @@ if (kind === "action") {
           bundle: content,
           badges: badgesContent,
           getEffects: (player) => calculateCombinedEffects(player, upgradesContent, staffContent, calculateStaffEffects),
+          prepare: normalizePlayer,
           onGranted: (player, granted) => enqueuePersistentV2NoticeCards(player, buildSpecialClaimCards(granted, content))
         });
       }
