@@ -1661,6 +1661,14 @@ Scope index only; completion status is tracked in the implementation phases and 
 
 Entries through 2026-12-30 are in [the archive](2026-12-16-noodle-story-reliability-live-ops-security-changelog.md), moved verbatim. Newest first.
 
+- [x] Moved every event reward to the end of the event (maintainer's finding in the tester run)
+  - Date: 2027-01-02
+  - File(s): `src/game/specialsLedger.js`, `src/game/specialsNotices.js`, `src/ui/specialsView.js`, `src/commands/noodle.js`, `src/commands/noodleSocial.js`, five `test/specials*.test.js` files, both plans
+  - Change: The five-point, community and rank rewards become claimable only when the event's result is final. Cards during the event tell progress only. Recipes learned from one event's rewards share one card. The labels "Scoring rules" and "Points eligible" are bold.
+  - Behavior impact: No claim button for a running event, and an old claim button pays nothing early. After the end, one claim pays everything. Values are unchanged.
+  - Risk and mitigation: A five-point reward that was already claimed during an event, which the code before #280 allows, is not paid again. A test covers it. The result card still lists the full total, with the approved "claim any you haven't collected".
+  - Verification: On a clean clone of `c41e476`, 981 tests passed and 0 failed, with lint, syntax, action pinning and `review:guard`.
+
 - [x] Paid out a finished trial before an old claim button grants its reward (#280 review finding)
   - Date: 2027-01-02
   - File(s): `src/game/specialsLedger.js`, `src/commands/noodle.js`, `test/specials-events.test.js`, both plans

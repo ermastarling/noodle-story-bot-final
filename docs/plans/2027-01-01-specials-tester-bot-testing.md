@@ -105,6 +105,15 @@ Write down the time, the account, what you pressed and what you saw.
 
 ## Change Log (update after every code change)
 
+- [x] Event rewards wait for the end of the event; bold labels on the Events page
+  - Timestamp: 2027-01-02 02:10 UTC
+  - File(s): see the change log of the main plan
+  - Checklist item(s) updated: three items of Phase 1, and Findings
+  - Behavior impact statement: All rewards of an event are claimed together after it ends
+  - Verification run: the full suite on a clean clone
+  - Result: 981 tests passed and 0 failed
+  - Next step: check the result card and the combined claim after Moonlit
+
 - [x] Started the tester bot locally and moved the round to 6:00 pm Pacific
   - Timestamp: 2027-01-02 01:36 UTC
   - File(s): this plan
