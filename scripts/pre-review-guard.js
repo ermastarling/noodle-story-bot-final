@@ -89,9 +89,8 @@ function createSnapshot(read, diffFlags, untrackedFiles = []) {
 // an unstaged fix must not hide a staged problem, and lines of both together can look like one that is in neither.
 function getSnapshots() {
   const untracked = gitPaths(["ls-files", "--others", "--exclude-standard"]);
-  const snapshots = [createSnapshot(readWorkingTree, [], untracked)];
-  if (!scanAll && gitPaths(["diff", "--name-only"]).length) snapshots.push(createSnapshot(readIndex, ["--cached"]));
-  return snapshots;
+  const workingTree = createSnapshot(readWorkingTree, [], untracked);
+  return scanAll ? [workingTree] : [workingTree, createSnapshot(readIndex, ["--cached"])];
 }
 
 function unique(arr) {

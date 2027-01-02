@@ -178,6 +178,9 @@ test("guard checks a staged env var against the staged README", (t) => {
   assertViolation(repo.guard());
   repo.git("add", "README.md");
   assertPass(repo.guard());
+  // Removed from the index but still on disk, so the next commit has no README.
+  repo.git("rm", "-q", "--cached", "README.md");
+  assertViolation(repo.guard());
 });
 
 test("guard ignores violations already on origin/main unless --all is used", (t) => {

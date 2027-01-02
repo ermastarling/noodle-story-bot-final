@@ -179,6 +179,14 @@ Exit criteria: all items [x]
   - Verification run: four new tests on the new and the previous guard, then all checks on a clean clone
   - Result: the previous guard fails all four; 1006 tests passed and 0 failed
   - Next step: pull request
+- [x] Always check the staged files (#283 review)
+  - Timestamp: 2027-01-02
+  - File(s): `scripts/pre-review-guard.js`, `test/pre-review-guard.test.js`, this plan
+  - Checklist item(s) updated: none
+  - Behavior impact statement: No gameplay behavior change. The staged files were skipped when Git listed no unstaged change, which is also the case for a `README.md` that was removed from the index but is still on disk.
+  - Verification run: the extended env var test on both versions, then all checks on a clean clone
+  - Result: fails before, passes now; 1006 tests passed and 0 failed
+  - Next step: merge
 
 ## Existing Violations (reported, not fixed)
 
