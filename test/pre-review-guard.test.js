@@ -119,6 +119,67 @@ test("guard accepts a committed violation fixed in the working tree once the fix
   assertPass(repo.guard());
 });
 
+test("guard checks a staged stream against the staged file, not an unstaged repair", (t) => {
+  const repo = createRepo(t);
+  const unsafe = `${CLEAN}const out = ${["fs", "createWriteStream"].join(".")}("out.txt");\nout.write("line");\n`;
+  const safe = `${unsafe}out.on("error", () => {});\nout.on("drain", () => {});\n`;
+  const assertUnsafe = ({ status, output }) => {
+    assert.equal(status, 1, output);
+    assert.match(output, /out is missing an error listener/);
+    assert.match(output, /out\.write\(\.\.\.\) has no visible backpressure handling/);
+  };
+  repo.write(FILE, unsafe);
+  repo.git("add", FILE);
+  repo.write(FILE, safe);
+  assertUnsafe(repo.guard());
+  fs.rmSync(path.join(repo.dir, FILE));
+  assertUnsafe(repo.guard());
+  repo.write(FILE, safe);
+  repo.git("add", FILE);
+  assertPass(repo.guard());
+  // The other way round: the staged file is safe, the working tree is not.
+  repo.write(FILE, unsafe);
+  assertUnsafe(repo.guard());
+});
+
+test("guard does not let an unstaged line hide a staged problem", (t) => {
+  const repo = createRepo(t);
+  const numericOnly = `${CLEAN}export const isVoice = (channel) => ${"Number"}(channel.type) === VOICE_TYPE;\n`;
+  repo.write(FILE, numericOnly);
+  repo.git("add", FILE);
+  repo.write(FILE, `${numericOnly}export const names = ["GUILD_VOICE"];\n`);
+  const { status, output } = repo.guard();
+  assert.equal(status, 1, output);
+  assert.match(output, /numeric-only voice channel type checks/);
+  repo.git("add", FILE);
+  assertPass(repo.guard());
+});
+
+test("guard does not combine staged and unstaged lines into a problem that is in neither", (t) => {
+  const file = (...lines) => `${CLEAN}export const payload = {\n${lines.join("")}  done: true\n};\n`;
+  const spread = `  ...${"buildComponentsV2"}MenuPayload(menu),\n`;
+  const row = "  components: rows,\n";
+  const repo = createRepo(t, { baseSource: file() });
+  repo.write(FILE, file(row));
+  repo.git("add", FILE);
+  repo.write(FILE, file(spread));
+  assertPass(repo.guard());
+  repo.write(FILE, file(spread, row));
+  const { status, output } = repo.guard();
+  assert.equal(status, 1, output);
+  assert.match(output, /avoid overwriting components/);
+});
+
+test("guard checks a staged env var against the staged README", (t) => {
+  const repo = createRepo(t);
+  repo.write(FILE, CLEAN + VIOLATION);
+  repo.git("add", FILE);
+  repo.write("README.md", "Documented: NOODLE_DOCUMENTED, NOODLE_TOTALLY_UNDOCUMENTED\n");
+  assertViolation(repo.guard());
+  repo.git("add", "README.md");
+  assertPass(repo.guard());
+});
+
 test("guard ignores violations already on origin/main unless --all is used", (t) => {
   const repo = createRepo(t, { baseSource: VIOLATION });
   repo.write(FILE, VIOLATION + CLEAN);

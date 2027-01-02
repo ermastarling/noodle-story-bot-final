@@ -36,8 +36,8 @@ Execution protocol (run after every code change):
 ## Plan Metadata
 
 - Title: Make `review:guard` check unstaged, untracked and committed changes
-- Branch: `chore/review-guard-coverage`, from `main` after #280
-- PR: none yet
+- Branch: `chore/review-guard-coverage`, then `fix/guard-snapshots` for the review comments
+- PR: #282 (merged 2027-01-02); the review comments are fixed in a follow-up
 - Owner: ermastarling
 - Start date: 2026-12-31
 - Target merge date: not set
@@ -45,7 +45,7 @@ Execution protocol (run after every code change):
 - Non-goals summary: no new or changed guard rules, no changes under `src/`, and no fixes for existing violations the corrected guard reveals (report only).
 - Design decisions:
   - Always compare against the merge-base with `origin/main`, not only when the tree is clean. Otherwise one stray untracked file would stop the pre-push hook from checking the commits being pushed.
-  - Check both the index and the working tree, so a staged violation that is only fixed in the working tree is still reported.
+  - Check both the index and the working tree, so a staged violation that is only fixed in the working tree is still reported. Each is checked on its own, against its own full files and its own `README.md`.
   - `--all` checks the full current content of every tracked and untracked (not ignored) JavaScript file. It is an audit that also reports legacy code, not a merge gate.
   - A git failure stops the guard with an error instead of being treated as "no changes".
 
@@ -127,7 +127,7 @@ Exit criteria: all items [x]
 - [x] Lint passes at project baseline or better.
 - [x] Residual scan for banned patterns is clean (if applicable). Clean for this branch; `--all` reports legacy findings, listed below.
 - [x] Manual canary checks pass for user-critical flows (if applicable). N/A: developer tooling only.
-- [ ] PR notes include behavior-parity and validation evidence. No PR exists yet.
+- [x] PR notes include behavior-parity and validation evidence.
 
 ## File Scope Checklist
 
@@ -171,6 +171,14 @@ Exit criteria: all items [x]
   - Verification run: lint, syntax check, pinned-actions check, guard and the full suite on a clean clone
   - Result: all passed; 1002 tests passed and 0 failed
   - Next step: pull request. `CLAUDE.md` no longer says that `noodle-staff:` components are not deferred; they are since #274.
+- [x] Check the staged files and the working tree separately (#282 review)
+  - Timestamp: 2027-01-02
+  - File(s): `scripts/pre-review-guard.js`, `test/pre-review-guard.test.js`, this plan
+  - Checklist item(s) updated: the PR notes item of Phase 5
+  - Behavior impact statement: No gameplay behavior change. An unstaged repair no longer hides a staged problem in the stream, channel type, conversion helper and env var rules. Staged and unstaged lines are no longer mixed, which could report a problem that was in neither. The rules are unchanged.
+  - Verification run: four new tests on the new and the previous guard, then all checks on a clean clone
+  - Result: the previous guard fails all four; 1006 tests passed and 0 failed
+  - Next step: pull request
 
 ## Existing Violations (reported, not fixed)
 
